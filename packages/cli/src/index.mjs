@@ -1,0 +1,159 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Command } from 'commander';
+import { devCommand } from './commands/dev.mjs';
+import { doctorCommand } from './commands/doctor.mjs';
+import { newCommand } from './commands/new.mjs';
+import { runCommand } from './commands/run.mjs';
+import { convertChoice, skillInstallCommand } from './commands/skill.mjs';
+import { startCommand } from './commands/start.mjs';
+import { trialCommand } from './commands/trial.mjs';
+import { validateCommand } from './commands/validate.mjs';
+
+/**
+ * @param {import('commander').Command} command
+ * @returns {string}
+ */
+function resolveDir(command) {
+  /** @type {import('commander').Command | null | undefined} */
+  let current = command;
+  while (current) {
+    const dir = current.opts?.().dir;
+    if (typeof dir === 'string' && dir.length > 0) return path.resolve(dir);
+    current = current.parent ?? null;
+  }
+  return path.resolve(process.cwd());
+}
+
+/**
+ * @param {import('commander').Command} command
+ */
+function addDir(command) {
+  return command.option('--dir <path>', 'agent directory');
+}
+
+/**
+ * @param {unknown} err
+ * @returns {never}
+ */
+function usageExit(err) {
+  const code = err && typeof err === 'object' && 'exitCode' in err
+    ? /** @type {{ exitCode?: number }} */ (err).exitCode
+    : 1;
+  process.exit(code === 0 ? 0 : 2);
+}
+
+/**
+ * @returns {Command}
+ */
+export function buildProgram() {
+  const program = new Command();
+  program
+    .name('doot')
+    .description('Run and manage a Doot agent')
+    .option('--dir <path>', 'agent directory', process.cwd())
+    .exitOverride(usageExit)
+    .showHelpAfterError();
+
+  addDir(program.command('start').description('Run the agent'))
+    .action(async function action() {
+      const code = await startCommand(resolveDir(this));
+      if (typeof code === 'number') process.exitCode = code;
+    });
+
+  addDir(program.command('dev').description('Run the agent and reload on file changes'))
+    .action(async function action() {
+      process.exitCode = await devCommand(resolveDir(this));
+    });
+
+  addDir(program.command('validate').description('Validate the agent folder'))
+    .action(async function action() {
+      process.exitCode = await validateCommand(resolveDir(this));
+    });
+
+  addDir(program.command('doctor').description('Check Node, the brain CLI, and login'))
+    .action(async function action() {
+      process.exitCode = await doctorCommand(resolveDir(this));
+    });
+
+  addDir(
+    program.command('new')
+      .description('Scaffold a tool, skill, or workflow')
+      .argument('<kind>', 'tool, skill, or workflow')
+      .argument('<name>', 'name matching /^[a-z][a-z0-9-]{0,63}$/'),
+  ).action(async function action(kind, name) {
+    process.exitCode = await newCommand({
+      dir: resolveDir(this),
+      kind,
+      name,
+    });
+  });
+
+  const skill = program.command('skill').description('Install and manage skills');
+  addDir(
+    skill.command('install')
+      .description('Copy a skill into this agent')
+      .argument('<source>', 'local directory or git URL')
+      .option('--convert', 'scaffold each script as a tool for review')
+      .option('--no-convert', 'leave scripts unconverted'),
+  ).action(async function action(source) {
+    const choice = convertChoice(process.argv);
+    if (choice === 'both') {
+      console.error('pass only one of --convert or --no-convert');
+      process.exit(2);
+    }
+    process.exitCode = await skillInstallCommand({
+      dir: resolveDir(this),
+      source,
+      convert: choice,
+    });
+  });
+
+  addDir(
+    program.command('run')
+      .description('Run one workflow')
+      .argument('<workflow>', 'workflow name')
+      .option('--input <file.json>', 'JSON object passed as workflow input')
+      .option('--yes', 'sign off irreversible tools'),
+  ).action(async function action(workflow, options) {
+    /** @type {Record<string, unknown>} */
+    let input = {};
+    if (options.input) {
+      const text = await fs.readFile(path.resolve(String(options.input)), 'utf8');
+      const parsed = JSON.parse(text);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('--input must be a JSON object');
+      }
+      input = /** @type {Record<string, unknown>} */ (parsed);
+    }
+    process.exitCode = await runCommand({
+      dir: resolveDir(this),
+      workflow,
+      input,
+      yes: options.yes === true,
+    });
+  });
+
+  addDir(program.command('trial').description('Run the agent trials'))
+    .action(function action() {
+      process.exitCode = trialCommand();
+    });
+
+  return program;
+}
+
+/**
+ * @param {string[]} [argv]
+ */
+export async function main(argv = process.argv) {
+  const program = buildProgram();
+  try {
+    await program.parseAsync(argv);
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && String(err.code).startsWith('commander.')) {
+      usageExit(err);
+    }
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  }
+}

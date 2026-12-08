@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const cliDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(cliDir, '../..');
+const bin = path.join(cliDir, 'bin', 'doot.mjs');
+const exampleDir = path.join(repoRoot, 'examples', 'hello-agent');
+const scriptPath = path.join(exampleDir, 'test', 'mock-script.json');
+
+const SHEBANG = '#!/usr/bin/env -S node --disable-warning=ExperimentalWarning';
+
+/**
+ * @param {string[]} args
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, timeoutMs?: number }} [opts]
+ */
+function runCli(args, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [bin, ...args], {
+      cwd: opts.cwd ?? repoRoot,
+      env: opts.env ?? process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    /** @type {boolean} */
+    let settled = false;
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    /**
+     * @param {{ code: number | null, stdout: string, stderr: string }} result
+     */
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.stdin?.end();
+    child.on('error', (err) => {
+      finish({ code: null, stdout, stderr: stderr + String(err) });
+    });
+    child.on('close', (code) => {
+      finish({ code, stdout, stderr });
+    });
+  });
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function copyHello(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-cli-'));
+  await fs.cp(exampleDir, dir, {
+    recursive: true,
+    filter: (src) => path.basename(src) !== 'node_modules',
+  });
+  await fs.symlink(
+    path.join(repoRoot, 'node_modules'),
+    path.join(dir, 'node_modules'),
+    'dir',
+  );
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+/**
+ * @param {string} dir
+ */
+async function noteFiles(dir) {
+  const jobs = path.join(dir, 'bench', 'jobs');
+  /** @type {string[]} */
+  const notes = [];
+  /** @type {import('node:fs').Dirent[]} */
+  let entries;
+  try {
+    entries = await fs.readdir(jobs, { withFileTypes: true });
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return notes;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = path.join(jobs, entry.name, 'note.txt');
+    try {
+      notes.push(await fs.readFile(file, 'utf8'));
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
+    }
+  }
+  return notes;
+}
+
+test('bin shebang disables ExperimentalWarning', async () => {
+  let text = '';
+  try {
+    text = await fs.readFile(bin, 'utf8');
+  } catch (err) {
+    text = err instanceof Error ? err.message : String(err);
+  }
+  assert.equal(text.split('\n')[0], SHEBANG);
+});
+
+test('cli package depends on commander ^14', async () => {
+  const pkg = JSON.parse(await fs.readFile(path.join(cliDir, 'package.json'), 'utf8'));
+  const range = pkg.dependencies?.commander;
+  assert.equal(typeof range, 'string', 'commander dependency missing');
+  assert.match(range, /^\^14/);
+});
+
+test('validate exits 0 on hello-agent, 1 on broken with problem text', async (t) => {
+  const ok = await runCli(['validate', '--dir', exampleDir]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(
+    ok.stdout.trim(),
+    '✓ hello-agent is valid (2 tools, 1 skills, 1 workflows)',
+  );
+
+  const broken = await copyHello(t);
+  await fs.writeFile(
+    path.join(broken, 'AGENT.md'),
+    `---
+format: 2
+name: hello-agent
+brains:
+  maker: claude-code/sonnet
+  checker: claude-code/opus
+  fast: claude-code/haiku
+---
+# Who you are
+Broken format.
+`,
+  );
+  const bad = await runCli(['validate', '--dir', broken]);
+  assert.equal(bad.code, 1, bad.stderr);
+  assert.match(bad.stdout, /✗ hello-agent has problems:/);
+  assert.match(bad.stdout, /AGENT\.md format 2 not supported \(expected 1\)/);
+});
+
+test('new tool creates a file that validates', async (t) => {
+  const dir = await copyHello(t);
+  const created = await runCli(['new', 'tool', 'ping', '--dir', dir]);
+  assert.equal(created.code, 0, created.stderr);
+  const file = path.join(dir, 'tools', 'ping', 'tool.mjs');
+  const text = await fs.readFile(file, 'utf8');
+  assert.match(text, /reversible:\s*false/);
+  assert.match(text, /sign-off/);
+
+  const validated = await runCli(['validate', '--dir', dir]);
+  assert.equal(validated.code, 0, validated.stderr);
+  assert.equal(
+    validated.stdout.trim(),
+    '✓ hello-agent is valid (3 tools, 1 skills, 1 workflows)',
+  );
+});
+
+test('run note-day --yes writes note and prints title', async (t) => {
+  const dir = await copyHello(t);
+  await fs.writeFile(
+    path.join(dir, 'agent.config.mjs'),
+    `import { defineConfig } from '@logichuddle/doot-runtime';
+export default defineConfig({ port: 0, bench: { keepJobs: true } });
+`,
+  );
+  const input = path.join(dir, 'input.json');
+  await fs.writeFile(input, JSON.stringify({ topic: 'tea' }));
+
+  const result = await runCli(
+    ['run', 'note-day', '--yes', '--input', input, '--dir', dir],
+    {
+      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      timeoutMs: 30_000,
+    },
+  );
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { title: 'Tea' });
+  assert.deepEqual(await noteFiles(dir), ['Tea\n\ntea']);
+});
+
+test('run without --yes in non-TTY denies and exits 1', async (t) => {
+  const dir = await copyHello(t);
+  await fs.writeFile(
+    path.join(dir, 'agent.config.mjs'),
+    `import { defineConfig } from '@logichuddle/doot-runtime';
+export default defineConfig({ port: 0, bench: { keepJobs: true } });
+`,
+  );
+  const input = path.join(dir, 'input.json');
+  await fs.writeFile(input, JSON.stringify({ topic: 'tea' }));
+
+  const result = await runCli(
+    ['run', 'note-day', '--input', input, '--dir', dir],
+    {
+      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      timeoutMs: 30_000,
+    },
+  );
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.deepEqual(await noteFiles(dir), []);
+  assert.match(result.stderr, /signoff_denied/);
+});
+
+test('doctor reports missing token', async () => {
+  const env = { ...process.env };
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  delete env.ANTHROPIC_API_KEY;
+  const result = await runCli(['doctor', '--dir', exampleDir], { env });
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(
+    result.stdout,
+    /✗ CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is not set/,
+  );
+  assert.match(result.stdout, /✓ Node /);
+});
+
+test('skill install --no-convert lists scripts', async (t) => {
+  const dir = await copyHello(t);
+  const source = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  t.after(async () => {
+    await fs.rm(source, { recursive: true, force: true });
+  });
+  await fs.mkdir(path.join(source, 'scripts'), { recursive: true });
+  await fs.writeFile(
+    path.join(source, 'SKILL.md'),
+    `---
+name: helper
+description: A helper skill with a script.
+---
+Use the script when asked to ping.
+`,
+  );
+  await fs.writeFile(path.join(source, 'scripts', 'ping.py'), 'print("hi")\n');
+
+  const result = await runCli(
+    ['skill', 'install', source, '--no-convert', '--dir', dir],
+  );
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /scripts\/ping\.py/);
+  const installed = await fs.readFile(
+    path.join(dir, 'skills', 'helper', 'scripts', 'ping.py'),
+    'utf8',
+  );
+  assert.equal(installed, 'print("hi")\n');
+  await assert.rejects(
+    fs.access(path.join(dir, 'tools', 'helper-ping')),
+    (err) => /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT',
+  );
+});
