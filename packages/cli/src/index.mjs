@@ -135,8 +135,8 @@ export function buildProgram() {
   });
 
   addDir(program.command('trial').description('Run the agent trials'))
-    .action(function action() {
-      process.exitCode = trialCommand();
+    .action(async function action() {
+      process.exitCode = await trialCommand({ dir: resolveDir(this) });
     });
 
   return program;

@@ -1,8 +1,21 @@
+import { start } from '@logichuddle/doot-runtime';
+import { runTrials } from '@logichuddle/doot-testing';
+
 /**
- * Trials runner arrives in Task 24. Exit 1 until `runTrials` exists.
- * @returns {number}
+ * @param {{ dir: string }} opts
+ * @returns {Promise<number>}
  */
-export function trialCommand() {
-  console.error('doot trial is not available yet; trials land in Task 24');
-  return 1;
+export async function trialCommand({ dir }) {
+  const report = await runTrials({ dir, start, env: process.env });
+  for (const row of report.results) {
+    if (row.ok) {
+      console.log(`✓ ${row.name}`);
+    } else {
+      console.log(`✗ ${row.name}: ${row.message}`);
+    }
+  }
+  if (report.results.length > 0) {
+    console.log(`${report.passed} passed, ${report.failed} failed`);
+  }
+  return report.failed > 0 ? 1 : 0;
 }
