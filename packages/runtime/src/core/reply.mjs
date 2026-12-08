@@ -1,8 +1,8 @@
 /**
  * Pull a JSON value out of a brain reply.
  * A ```json or bare ``` fence wins when present; otherwise the first
- * balanced top-level `{…}` is taken (string-aware). Task 9 covers the
- * remaining prompt builders in this module.
+ * balanced top-level `{…}` is taken (string-aware). Prompt text lives in
+ * `core/prompts/`.
  *
  * @param {string} text
  * @returns {{ ok: true, value: unknown } | { ok: false, error: string }}
@@ -80,4 +80,64 @@ function balancedFrom(text, start) {
     }
   }
   return null;
+}
+
+/**
+ * First three zod issues, as `path: message` joined by `; `.
+ * A string or an Error without `issues` is used as the message itself
+ * (the brain registry already formats BrainError that way).
+ *
+ * @param {unknown} error
+ * @returns {string}
+ */
+function formatIssues(error) {
+  if (typeof error === 'string') return error;
+  const issues = /** @type {{ issues?: Array<{ path?: Array<string | number>, message?: string }> } | null} */ (
+    error
+  )?.issues;
+  if (Array.isArray(issues) && issues.length > 0) {
+    return issues
+      .slice(0, 3)
+      .map((issue) => {
+        const path = (issue.path ?? []).map((segment) => String(segment)).join('.');
+        const message = issue.message ?? 'invalid';
+        return path ? `${path}: ${message}` : message;
+      })
+      .join('; ');
+  }
+  if (error instanceof Error && error.message) return error.message;
+  if (
+    error &&
+    typeof error === 'object' &&
+    typeof /** @type {{ message?: unknown }} */ (error).message === 'string'
+  ) {
+    return /** @type {{ message: string }} */ (error).message;
+  }
+  return String(error ?? 'invalid reply');
+}
+
+/**
+ * Appendix B.10. Appended once when a reply fails schema validation.
+ * @param {unknown} zodError ZodError, BrainError, or an already formatted message
+ * @returns {string}
+ */
+export function correctionPrompt(zodError) {
+  const message = formatIssues(zodError);
+  return `Your previous reply was not valid: ${message}.\nReply again with JSON matching the required shape exactly.`;
+}
+
+/**
+ * Extract JSON from a reply and validate it. Drivers without native
+ * structured output use this after appending the B.9 fallback prompt.
+ *
+ * @param {string} text
+ * @param {{ safeParse: (value: unknown) => { success: true, data: unknown } | { success: false, error: unknown } }} schema
+ * @returns {{ ok: true, value: unknown } | { ok: false, error: string }}
+ */
+export function parseReply(text, schema) {
+  const extracted = extractJson(text);
+  if (!extracted.ok) return extracted;
+  const parsed = schema.safeParse(extracted.value);
+  if (!parsed.success) return { ok: false, error: formatIssues(parsed.error) };
+  return { ok: true, value: parsed.data };
 }
