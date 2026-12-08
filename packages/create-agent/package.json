@@ -1,0 +1,12 @@
+{
+  "name": "@logichuddle/create-doot-agent",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "bin": {
+    "create-doot-agent": "bin/create.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}

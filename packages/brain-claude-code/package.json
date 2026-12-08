@@ -1,0 +1,9 @@
+{
+  "name": "@logichuddle/doot-brain-claude-code",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}
