@@ -65,7 +65,7 @@ Design principles:
 | | Approach | Trade-off |
 |---|---|---|
 | A | Shell out to `claude -p` only | Smallest; Claude only; process/text plumbing |
-| B | Claude Agent SDK only | Structured results; still Claude only |
+| B | Claude Agent SDK only | Structured results; still Claude only; the owner chose the `claude -p` CLI for the driver |
 | C | Own multi-provider loop on raw APIs | Any provider; must build file/shell tools and context handling; no subscription logins |
 | **D** | **Brain drivers behind one interface** | **Chosen.** Each vendor's own harness, subscription or API key, any provider via OpenCode; more drivers to test |
 
@@ -230,6 +230,7 @@ name: website-generator
 brains:
   maker:   claude-code/sonnet
   checker: claude-code/opus
+  fast:    claude-code/haiku
 ---
 # Who you are
 …
@@ -341,20 +342,38 @@ One interface:
 
 ```js
 brain.ask({
-  role: 'maker' | 'checker',
-  system,           // AGENT.md + skill body
+  role: 'maker' | 'checker' | 'fast',
+  system,           // AGENT.md + skill body + tool list
   prompt,
-  session,          // maker: job session id to resume; checker: null
+  session,          // maker: job session id to resume; checker/fast: null
   cwd,              // bench folder
   hands,            // 'none' (default) | 'files'
-  schema,           // optional structured output (for decide())
+  readDirs,         // optional folders the brain may read (active skill folder)
+  schema,           // optional structured output (for decide(), triage)
   attachments,      // optional [{ type: 'image', path }], e.g. screenshots
+  onEvent,          // optional live stream: thinking text, tool use, usage
   signal, timeoutMs,
 }) → { text, data?, session, usage: { inputTokens, outputTokens, costUsd } }
 ```
 
-- **v1 driver: `claude-code`** (Claude Agent SDK or `claude -p --output-format
-  json`; builder's choice). Auth by subscription token or `ANTHROPIC_API_KEY`.
+**Way 2 is the model:** the brain only produces text; Doot runs the loop and
+every tool. Brains never act on their own (except fenced file writing via
+`hands: files`).
+
+- **v1 driver: `claude-code`, built on the `claude -p` CLI** (not the Agent
+  SDK). One process per call:
+  `claude -p <prompt> --output-format stream-json --verbose
+  --include-partial-messages --model <m> --system-prompt <system> --tools ""`
+  plus `--resume <id>` for the maker. Replacing Claude Code's own system
+  prompt and disabling its tools keeps every call small and cache-friendly.
+  `hands: files` allows only `Read`, `Write`, `Edit` and installs a
+  pre-tool hook (via `--settings`) that blocks paths outside the bench.
+  The stream is parsed into `onEvent` callbacks and the final result message
+  into `AskResult`. Exact flags are verified against the installed CLI
+  version. Auth by subscription token or `ANTHROPIC_API_KEY`.
+- **Roles:** `maker` (does the work), `checker` (independent review),
+  `fast` (cheap model for triage and summaries; default
+  `claude-code/haiku`).
 - **Next:** `gemini-cli` (`gemini -p --output-format json`; Google login or API
   key) and `opencode` (`opencode serve` via its SDK; 75+ providers).
 - **Thinking only by default:** every driver disables the vendor's built-in
@@ -421,6 +440,46 @@ skill or workflow; otherwise the agent says it can't.
    exact value `'signed'` permits.
 5. Tool inputs are validated against `inputSchema` before running.
 6. A skill or workflow sees only the tools it lists.
+
+### 5.12 Live progress (pulse)
+
+Because Doot runs the loop, everything that happens is streamed live to the
+chat UI and the `/api/pulse` stream. The event list is open-ended (new kinds
+can be added without changing clients, which ignore unknown kinds). v1 emits:
+
+| Event | Shows |
+|---|---|
+| `thinking` | maker/checker/fast text as it streams, word by word |
+| `plan` | the plan as a checklist; updated as steps start, finish, fail |
+| `step` | step started / done / failed, with its goal |
+| `tool_call` | tool name and exact arguments |
+| `tool_result` | result (collapsed in UI), or the gate denial and reason |
+| `check` | checker verdict and feedback |
+| `signoff` | waiting for sign-off, with tool and arguments, Sign/Deny |
+| `decide` | a workflow decision: question, proposal, verdict |
+| `build` | files written by `build()` |
+| `compact` | a large result was summarised (§5.13) |
+| `cost` | running cost/tokens against caps |
+| `answer` / `error` | final outcome |
+
+Every event carries `runId`, `seq`, `at`, and `role` where relevant.
+
+### 5.13 Context compaction
+
+Goal: small prompts every turn, so long jobs stay cheap.
+
+a. **Compact turn state, not full history.** Each maker turn receives: the
+   task, the plan with ticks, a one-paragraph summary per finished step, and
+   only the latest tool result in full. Full history is never re-sent.
+b. **Shrink large results.** A tool result over `compact.maxResultChars`
+   (default 4000) is summarised by the `fast` role before it enters the
+   maker's context; the full result is saved in the bench
+   (`bench/.../results/<seq>.json`) and its path is mentioned so a later step
+   can ask for it.
+c. **Backstop:** the maker's resumed Claude session auto-compacts when long.
+
+The system prompt (AGENT.md + skill + tools) stays identical across turns of a
+job so the provider's prompt cache applies.
 
 ### 5.11 Startup validation
 
@@ -492,7 +551,6 @@ website-generator/
 
 ## 9. Left to the builder
 
-- Agent SDK vs `claude -p` inside the `claude-code` driver.
 - Retry counts and backoff; idle timeout for chat folders.
 - Exact `doot` CLI flags.
 - How triage scores matches.
