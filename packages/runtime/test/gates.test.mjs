@@ -262,6 +262,36 @@ test('explicit allow overrides defaultPolicy deny', async () => {
   });
 });
 
+test('defaultPolicy deny rejects tool named constructor', async () => {
+  await withBench(async ({ bench, benchDir }) => {
+    const tool = makeTool({ name: 'constructor', reversible: true });
+    const r = await createGates({
+      bench,
+      defaultPolicy: 'deny',
+    }).execute(tool, { args: { x: 1 }, benchDir });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'gate_denied');
+    assert.equal(r.reason, 'policy_denied');
+    assert.equal(tool.calls, 0);
+
+    const irreversible = makeTool({ name: 'constructor', reversible: false });
+    let signoffCalls = 0;
+    const afterSign = await createGates({
+      bench,
+      defaultPolicy: 'deny',
+      signoff: async () => {
+        signoffCalls += 1;
+        return 'signed';
+      },
+    }).execute(irreversible, { args: { x: 1 }, benchDir });
+    assert.equal(afterSign.ok, false);
+    assert.equal(afterSign.error, 'gate_denied');
+    assert.equal(afterSign.reason, 'policy_denied');
+    assert.equal(irreversible.calls, 0);
+    assert.equal(signoffCalls, 1);
+  });
+});
+
 test('invalid args → invalid_input, run not called', async () => {
   await withBench(async ({ bench, benchDir }) => {
     const schema = z.object({
@@ -352,6 +382,16 @@ test('outside_bench for ../ and absolute paths in nested args', async () => {
       });
       assert.equal(linked.reason, 'outside_bench');
       assert.equal(viaLink.calls, 0);
+
+      const relativeLink = makeTool({ schema });
+      const relativeLinked = await createGates({ bench }).execute(relativeLink, {
+        args: { label: 'note', files: [{ path: 'link/x' }] },
+        benchDir,
+      });
+      assert.equal(relativeLinked.ok, false);
+      assert.equal(relativeLinked.error, 'gate_denied');
+      assert.equal(relativeLinked.reason, 'outside_bench');
+      assert.equal(relativeLink.calls, 0);
     } finally {
       await fs.rm(outside, { recursive: true, force: true });
     }

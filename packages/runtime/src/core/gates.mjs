@@ -33,6 +33,9 @@ function issueLine(issue) {
 function isEscapingString(value) {
   if (path.isAbsolute(value)) return true;
   if (value.startsWith('~/')) return true;
+  // Relative paths with a separator can leave the bench through a symlink
+  // (`link/x` where `link` points outside). `bench.contains` decides.
+  if (value.includes('/') || value.includes('\\')) return true;
   return value.split(/[/\\]/).includes('..');
 }
 
@@ -115,7 +118,9 @@ export function createGates({
         return deny('lockdown', `lockdown denies irreversible tool ${tool.name}`);
       }
 
-      const policy = policies[tool.name];
+      const policy = Object.hasOwn(policies, tool.name)
+        ? policies[tool.name]
+        : undefined;
       if (policy === 'deny') {
         return deny('policy_denied', `policy denies ${tool.name}`);
       }
