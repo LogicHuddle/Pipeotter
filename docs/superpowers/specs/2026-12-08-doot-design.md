@@ -379,10 +379,11 @@ every tool. Brains never act on their own (except fenced file writing via
 - **Thinking only by default:** every driver disables the vendor's built-in
   tools. `hands: 'files'` enables only read/write/edit restricted to `cwd`;
   never shell, network or other built-ins.
-- **Tool requests use a text protocol:** the maker replies with fenced blocks
-  (`plan`, `tool_call`, `done`, …); the runtime parses them and runs the tool
-  through gates. This works identically for every brain. Native function
-  calling can come later behind the same interface.
+- **Tool requests are structured replies:** the maker replies with JSON in a
+  fixed shape (plan, step action, tool name + arguments, final answer),
+  enforced with `--json-schema` on Claude and a JSON-only instruction on other
+  brains; the runtime validates it and runs the tool through gates. Native
+  function calling can come later behind the same interface.
 - Drivers that don't support `attachments` reject them clearly.
 - Cost: drivers that report only tokens convert via a price table, so caps
   work for every brain.
