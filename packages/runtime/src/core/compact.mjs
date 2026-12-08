@@ -1,7 +1,30 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { summaryPrompt } from './prompts/index.mjs';
 import { SummaryReply } from './schemas.mjs';
+
+/**
+ * @param {string | number} seq
+ * @returns {boolean}
+ */
+function isSafePathSegment(seq) {
+  const s = String(seq);
+  if (!s || s === '.' || s === '..') return false;
+  if (s.includes('/') || s.includes('\\')) return false;
+  return true;
+}
+
+/**
+ * Map a logical result id to a single filename segment under results/.
+ * @param {string | number} seq
+ * @returns {string}
+ */
+export function resultFileSeq(seq) {
+  const s = String(seq);
+  if (isSafePathSegment(s)) return s;
+  return crypto.createHash('sha256').update(s).digest('hex').slice(0, 32);
+}
 
 /**
  * @param {unknown} value
@@ -52,8 +75,17 @@ export function createCompactor({
         return { text: text0, full: true };
       }
 
-      const savedTo = `results/${seq}.json`;
+      const fileSeq = resultFileSeq(seq);
+      const savedTo = `results/${fileSeq}.json`;
       const filePath = path.join(benchDir, savedTo);
+      const resolvedBench = path.resolve(benchDir);
+      const resolvedFile = path.resolve(filePath);
+      if (
+        resolvedFile !== resolvedBench
+        && !resolvedFile.startsWith(resolvedBench + path.sep)
+      ) {
+        throw new Error('refusing to write compacted result outside bench');
+      }
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       await fs.writeFile(filePath, text0, 'utf8');
 

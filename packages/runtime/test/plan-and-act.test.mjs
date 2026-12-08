@@ -113,7 +113,10 @@ async function setup(t, options) {
     drivers: [driver],
     sleep: async () => {},
   });
-  const config = resolveConfig({ cycle: options.cycle ?? {} });
+  const config = resolveConfig({
+    cycle: options.cycle ?? {},
+    ...(options.config ?? {}),
+  });
   const caps = options.caps ?? createCaps(config.caps);
   const compactor = createCompactor({
     brains,
@@ -714,4 +717,44 @@ test('resume after abandoned sign-off runs the tool once', async (t) => {
   assert.equal(toolRows.length, 1);
   assert.equal(toolRows[0].value.ok, true);
   abandoned.catch(() => {});
+});
+
+test('hostile step id cannot write compacted tool result outside bench', async (t) => {
+  const hostileId = '../../../../tmp/pwned';
+  const largeText = 'x'.repeat(5000);
+  const escapePath = path.join(os.tmpdir(), 'tmp', `${hostileId}:0:echo.json`);
+  const echo = makeTool({
+    run(ctx) {
+      return { text: /** @type {{ text?: string }} */ (ctx.args).text };
+    },
+  });
+  const ctx = await setup(t, {
+    tools: [echo.tool],
+    config: { compact: { maxResultChars: 100 } },
+    fast: [{
+      thinking: 'sum',
+      summary: 'brief',
+    }],
+    maker: [
+      {
+        thinking: 'plan',
+        steps: [{ id: hostileId, goal: 'Echo a large payload' }],
+      },
+      stepReply('tool_call', { tool: 'echo', args: { text: largeText } }),
+      stepReply('step_done', { summary: 'echoed' }),
+      { answer: 'done' },
+    ],
+    checker: [verdict(true, 'plan ok')],
+  });
+
+  const result = await ctx.cycle();
+  assert.equal(result.status, 'done');
+  assert.equal(fs.existsSync(escapePath), false);
+  const resultsDir = path.join(ctx.benchDir, 'results');
+  assert.equal(fs.existsSync(resultsDir), true);
+  const saved = fs.readdirSync(resultsDir);
+  assert.equal(saved.length, 1);
+  assert.ok(!saved[0].includes('..'));
+  const savedBody = fs.readFileSync(path.join(resultsDir, saved[0]), 'utf8');
+  assert.ok(savedBody.includes(largeText));
 });

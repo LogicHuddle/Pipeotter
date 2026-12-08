@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createBrains } from '../src/brains/registry.mjs';
-import { createCompactor } from '../src/core/compact.mjs';
+import { createCompactor, resultFileSeq } from '../src/core/compact.mjs';
 import { summaryPrompt } from '../src/core/prompts/index.mjs';
 import { SummaryReply } from '../src/core/schemas.mjs';
 import { BrainError } from '../src/errors.mjs';
@@ -32,6 +33,49 @@ async function withBenchDir(fn) {
     await fs.rm(benchDir, { recursive: true, force: true });
   }
 }
+
+test('resultFileSeq rejects path traversal in seq', () => {
+  const hostile = '../../../../tmp/pwned:0:echo';
+  const safe = resultFileSeq(hostile);
+  assert.equal(safe.includes('/') || safe.includes('\\'), false);
+  assert.equal(safe, resultFileSeq(hostile));
+  assert.equal(resultFileSeq('greet:0:echo'), 'greet:0:echo');
+});
+
+test('hostile seq writes only inside bench', async () => {
+  const large = 'w'.repeat(50);
+  const hostileSeq = 'results/../../../../tmp/pwned';
+  const escapePath = path.join(os.tmpdir(), 'tmp', 'pwned.json');
+  const brains = createBrains({
+    drivers: [
+      driver(() => ({
+        text: '{"summary":"ok"}',
+        session: null,
+        usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+      })),
+    ],
+    sleep: async () => {},
+  });
+
+  await withBenchDir(async (benchDir) => {
+    const compactor = createCompactor({
+      brains,
+      fastSpec: 'claude-code/haiku',
+      maxResultChars: 10,
+    });
+    const out = await compactor.shrink({
+      value: large,
+      benchDir,
+      seq: hostileSeq,
+      stepGoal: 'g',
+    });
+
+    assert.equal(existsSync(escapePath), false);
+    assert.equal(out.savedTo, `results/${resultFileSeq(hostileSeq)}.json`);
+    const filePath = path.join(benchDir, out.savedTo);
+    assert.equal(await fs.readFile(filePath, 'utf8'), large);
+  });
+});
 
 test('small result passes through without brain call', async () => {
   let calls = 0;
