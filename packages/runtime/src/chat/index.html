@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4efe6;
+    --panel: #fffaf3;
+    --ink: #241c14;
+    --muted: #6e6256;
+    --line: #e2d5c4;
+    --accent: #b85c38;
+    --accent-ink: #fff8f3;
+    --you: #efe4d4;
+    --agent: #f7f1e8;
+    --card: #fff4e8;
+    --live: #fbf6ef;
+    --ok: #2f6b45;
+    --warn: #8a3d12;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16130f;
+      --panel: #211c17;
+      --ink: #f3eadf;
+      --muted: #b3a394;
+      --line: #3a322a;
+      --accent: #e08a62;
+      --accent-ink: #2a140c;
+      --you: #3a2e22;
+      --agent: #2a241d;
+      --card: #3a2a1c;
+      --live: #1c1814;
+      --ok: #8fceab;
+      --warn: #f0b089;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+  }
+  .app {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    height: 100%;
+  }
+  .thread {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    min-width: 0;
+    min-height: 0;
+    border-right: 1px solid var(--line);
+  }
+  header, #composer, aside {
+    background: var(--panel);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1, h2, h3 { margin: 0; font-weight: 650; }
+  h1 { font-size: 1.15rem; }
+  h2 { font-size: 0.95rem; letter-spacing: 0.02em; }
+  h3 { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .cost-wrap { display: flex; align-items: center; gap: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .meter {
+    display: inline-block;
+    width: 72px;
+    height: 10px;
+    border: 1px solid var(--ink);
+    background: transparent;
+  }
+  .meter > span { display: block; height: 100%; width: 0; background: var(--accent); }
+  #transcript, #live { overflow: auto; }
+  #transcript { padding: 16px 18px 8px; background: var(--bg); }
+  .turn, .card, .live-row, .plan-step { margin: 0 0 10px; }
+  .turn { padding: 8px 10px; background: var(--agent); }
+  .turn.user { background: var(--you); }
+  .who { font-weight: 650; }
+  .card {
+    padding: 10px 12px;
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+  .card .actions { display: flex; gap: 8px; margin-top: 8px; }
+  .wait-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .wait-form > div { flex: 1 0 100%; }
+  #composer { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
+  input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 12px;
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    font: inherit;
+  }
+  button {
+    padding: 8px 12px;
+    color: var(--accent-ink);
+    background: var(--accent);
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  button.ghost {
+    color: var(--ink);
+    background: transparent;
+    border: 1px solid var(--line);
+  }
+  aside {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    min-height: 0;
+    padding: 14px 14px 8px;
+  }
+  #plan {
+    margin: 12px 0;
+    padding: 10px;
+    background: var(--live);
+    border: 1px solid var(--line);
+    max-height: 220px;
+    overflow: auto;
+  }
+  .plan-step { font-variant-numeric: tabular-nums; }
+  .live-row {
+    display: block;
+    width: 100%;
+    padding: 6px 0;
+    color: var(--ink);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    cursor: pointer;
+  }
+  .live-row pre, .card pre {
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--muted);
+    font: 12px/1.4 ui-monospace, monospace;
+  }
+  .err { color: var(--warn); }
+  @media (max-width: 800px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 280px; }
+    .thread { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="thread">
+    <header>
+      <h1 id="agent-name">agent</h1>
+      <div class="cost-wrap">
+        <span id="cost">cost $0.00</span>
+        <span class="meter" aria-hidden="true"><span id="cost-fill"></span></span>
+      </div>
+    </header>
+    <div id="transcript"></div>
+    <form id="composer">
+      <input id="message" type="text" placeholder="message …" autocomplete="off">
+      <button type="submit">Send</button>
+    </form>
+  </section>
+  <aside>
+    <h2>Live</h2>
+    <section id="plan">
+      <h3>Plan</h3>
+      <div id="plan-steps"></div>
+    </section>
+    <div id="live"></div>
+  </aside>
+</div>
+<script>
+(function () {
+  const chatKey = 'doot.chatId';
+  const transcript = document.getElementById('transcript');
+  const live = document.getElementById('live');
+  const planSteps = document.getElementById('plan-steps');
+  const costEl = document.getElementById('cost');
+  const costFill = document.getElementById('cost-fill');
+  const agentName = document.getElementById('agent-name');
+  const message = document.getElementById('message');
+  let chatId = localStorage.getItem(chatKey) || '';
+  let source = null;
+  const thoughts = new Map();
+  const streams = new Map();
+  const openPrompts = new Set();
+  const promptNodes = new Map();
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function scroll(node) {
+    node.scrollTop = node.scrollHeight;
+  }
+
+  function addTurn(role, text) {
+    const row = el('div', role === 'user' ? 'turn user' : 'turn');
+    row.append(el('span', 'who', role === 'user' ? 'You: ' : 'Agent: '), el('span', 'text', text));
+    transcript.append(row);
+    scroll(transcript);
+    return row.querySelector('.text');
+  }
+
+  function liveRow(icon, summary) {
+    const row = el('button', 'live-row');
+    row.type = 'button';
+    row.append(el('span', '', icon + ' ' + summary));
+    live.append(row);
+    scroll(live);
+    return row;
+  }
+
+  function togglePre(row, text) {
+    const existing = row.querySelector('pre');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    row.append(el('pre', '', text));
+  }
+
+  function promptKey(runId, kind) {
+    return String(runId || '') + ':' + kind;
+  }
+
+  function clearPrompt(runId, kind) {
+    const key = promptKey(runId, kind);
+    openPrompts.delete(key);
+    const node = promptNodes.get(key);
+    if (!node) return;
+    promptNodes.delete(key);
+    node.remove();
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (err) { data = null; }
+    return { ok: res.ok, status: res.status, data: data };
+  }
+
+  function showSignoff(runId, tool, args) {
+    const key = promptKey(runId, 'signoff');
+    if (!runId || openPrompts.has(key)) return;
+    openPrompts.add(key);
+    const box = el('div', 'card');
+    promptNodes.set(key, box);
+    box.append(el('div', '', '✋ Sign-off needed: ' + (tool || '') + ' ' + JSON.stringify(args ?? {})));
+    const actions = el('div', 'actions');
+    const sign = el('button', '', 'Sign');
+    sign.type = 'button';
+    const deny = el('button', 'ghost', 'Deny');
+    deny.type = 'button';
+    sign.addEventListener('click', function () { decide(runId, 'signed', key, box); });
+    deny.addEventListener('click', function () { decide(runId, 'denied', key, box); });
+    actions.append(sign, deny);
+    box.append(actions);
+    transcript.append(box);
+    scroll(transcript);
+  }
+
+  async function decide(runId, decision, key, box) {
+    const result = await postJson('/api/runs/' + encodeURIComponent(runId) + '/signoff', { decision: decision });
+    if (result.ok) {
+      openPrompts.delete(key);
+      promptNodes.delete(key);
+      box.remove();
+      return;
+    }
+    const messageText = result.data && result.data.message ? result.data.message : 'sign-off failed';
+    box.append(el('div', 'err', messageText));
+  }
+
+  function showInput(runId, question) {
+    const key = promptKey(runId, 'input');
+    if (!runId || openPrompts.has(key)) return;
+    openPrompts.add(key);
+    const box = el('form', 'card wait-form');
+    promptNodes.set(key, box);
+    const field = document.createElement('input');
+    field.type = 'text';
+    const go = el('button', '', 'Send');
+    go.type = 'submit';
+    box.append(el('div', '', question || 'Input needed'), field, go);
+    box.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const result = await postJson('/api/runs/' + encodeURIComponent(runId) + '/answer', { value: field.value });
+      if (result.ok) {
+        openPrompts.delete(key);
+        promptNodes.delete(key);
+        box.remove();
+        return;
+      }
+      const messageText = result.data && result.data.message ? result.data.message : 'answer failed';
+      box.append(el('div', 'err', messageText));
+    });
+    transcript.append(box);
+    scroll(transcript);
+  }
+
+  function renderPlan(steps) {
+    planSteps.replaceChildren();
+    for (const step of steps || []) {
+      const state = step && step.state;
+      let mark = '[ ]';
+      if (state === 'done') mark = '[x]';
+      else if (state === 'current') mark = '[>]';
+      else if (state === 'failed') mark = '[!]';
+      const row = el('div', 'plan-step', mark + ' ' + (step.id != null ? step.id : '') + ' ' + (step.goal || ''));
+      planSteps.append(row);
+    }
+  }
+
+  function renderThinking(event) {
+    const key = String(event.runId || '') + ':' + String(event.role || '') + ':' + String(event.callId || '');
+    let span = thoughts.get(key);
+    if (!span) {
+      const row = el('div', 'live-row');
+      row.append(el('span', '', '🧠 ' + (event.role || 'thinking') + ': '), el('span', 'delta', ''));
+      span = row.querySelector('.delta');
+      live.append(row);
+      thoughts.set(key, span);
+    }
+    span.textContent = (span.textContent || '') + (event.text || '');
+    if (event.role === 'maker' || !event.role) {
+      let bubble = streams.get(event.runId);
+      if (!bubble) bubble = addTurn('assistant', '');
+      streams.set(event.runId, bubble);
+      bubble.textContent = (bubble.textContent || '') + (event.text || '');
+    }
+    scroll(live);
+  }
+
+  function renderAnswer(event) {
+    let bubble = streams.get(event.runId);
+    if (!bubble) bubble = addTurn('assistant', '');
+    bubble.textContent = event.text || '';
+    streams.delete(event.runId);
+    liveRow('✅', event.text || '');
+  }
+
+  function renderCost(event) {
+    const usd = Number(event.costUsd);
+    const shown = Number.isFinite(usd) ? usd : 0;
+    costEl.textContent = 'cost $' + shown.toFixed(2);
+    const cap = Number(event.caps && event.caps.maxCostUsd);
+    const ratio = cap > 0 ? Math.max(0, Math.min(1, shown / cap)) : 0;
+    costFill.style.width = Math.round(ratio * 100) + '%';
+    liveRow('💰', costEl.textContent);
+  }
+
+  function renderRun(event) {
+    const waiting = event.waiting;
+    if (waiting && waiting.kind === 'signoff') {
+      const payload = waiting.payload || {};
+      showSignoff(event.runId, payload.tool, payload.args);
+    } else {
+      clearPrompt(event.runId, 'signoff');
+    }
+    if (waiting && waiting.kind === 'input') {
+      showInput(event.runId, waiting.question);
+    } else {
+      clearPrompt(event.runId, 'input');
+    }
+    const summary = (event.status || 'run') + (waiting && waiting.kind ? ' ' + waiting.kind : '');
+    const row = liveRow('•', 'run ' + summary);
+    row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+  }
+
+  function renderEvent(event) {
+    const type = event.type;
+    if (type === 'run') return renderRun(event);
+    if (type === 'thinking') return renderThinking(event);
+    if (type === 'plan') {
+      renderPlan(event.steps || []);
+      const goals = (event.steps || []).map(function (step) { return step.goal || step.id || ''; }).join(', ');
+      liveRow('📋', goals || 'plan');
+      return;
+    }
+    if (type === 'tool_call') {
+      liveRow('🔧', (event.tool || '') + ' ' + JSON.stringify(event.args ?? {}));
+      return;
+    }
+    if (type === 'tool_result') {
+      const row = liveRow('📦', (event.tool || 'result') + ' ▸');
+      row.addEventListener('click', function () { togglePre(row, String(event.preview ?? '')); });
+      return;
+    }
+    if (type === 'check') {
+      const verdict = event.approved ? 'approved' : 'rejected';
+      liveRow('🔍', (event.target || 'check') + ' ' + verdict + (event.feedback ? ' ' + event.feedback : ''));
+      return;
+    }
+    if (type === 'signoff') {
+      showSignoff(event.runId, event.tool, event.args);
+      liveRow('✋', (event.tool || '') + ' ' + JSON.stringify(event.args ?? {}));
+      return;
+    }
+    if (type === 'compact') {
+      liveRow('🗜', String(event.from) + ' → ' + String(event.to));
+      return;
+    }
+    if (type === 'cost') return renderCost(event);
+    if (type === 'answer') return renderAnswer(event);
+    if (type === 'error') {
+      liveRow('⚠️', (event.code ? event.code + ' ' : '') + (event.message || ''));
+      return;
+    }
+    if (type === 'step') {
+      const row = liveRow('•', 'step ' + (event.stepId || '') + ' ' + (event.state || '') + (event.summary ? ' ' + event.summary : ''));
+      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+      return;
+    }
+    if (type === 'decide') {
+      const row = liveRow('•', 'decide ' + (event.question || ''));
+      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+      return;
+    }
+    if (type === 'build') {
+      const files = Array.isArray(event.files) ? event.files.join(', ') : '';
+      const row = liveRow('•', 'build ' + files);
+      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+      return;
+    }
+    const row = liveRow('•', type || 'event');
+    row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+  }
+
+  function subscribe() {
+    if (source) source.close();
+    source = null;
+    if (!chatId) return;
+    source = new EventSource('/api/pulse?chatId=' + encodeURIComponent(chatId));
+    source.addEventListener('pulse', function (ev) {
+      let event;
+      try { event = JSON.parse(ev.data); } catch (err) { return; }
+      if (!event || typeof event !== 'object') return;
+      renderEvent(event);
+    });
+  }
+
+  async function loadAgent() {
+    try {
+      const res = await fetch('/api/agent');
+      if (!res.ok) return;
+      const data = await res.json();
+      const name = data && data.name ? data.name : 'agent';
+      agentName.textContent = name;
+      document.title = name;
+    } catch (err) {
+      agentName.textContent = 'agent';
+    }
+  }
+
+  async function loadTurns() {
+    if (!chatId) return;
+    try {
+      const res = await fetch('/api/chats/' + encodeURIComponent(chatId));
+      if (!res.ok) return;
+      const data = await res.json();
+      transcript.replaceChildren();
+      for (const turn of (data && data.turns) || []) {
+        addTurn(turn.role, turn.text || '');
+      }
+    } catch (err) {
+      return;
+    }
+  }
+
+  document.getElementById('composer').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const text = message.value;
+    if (!text.trim()) return;
+    message.value = '';
+    addTurn('user', text);
+    const payload = chatId ? { text: text, chatId: chatId } : { text: text };
+    const result = await postJson('/api/requests', payload);
+    if (!result.ok) {
+      const messageText = result.data && result.data.message ? result.data.message : 'request failed';
+      transcript.append(el('div', 'err', messageText));
+      return;
+    }
+    if (result.data && result.data.chatId && result.data.chatId !== chatId) {
+      chatId = result.data.chatId;
+      localStorage.setItem(chatKey, chatId);
+      subscribe();
+    }
+  });
+
+  loadAgent();
+  loadTurns().finally(subscribe);
+})();
+</script>
+</body>
+</html>
