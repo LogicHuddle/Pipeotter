@@ -1,5 +1,7 @@
 node_modules/
 bench/
+!packages/runtime/src/bench/
+!packages/runtime/src/bench/**
 .DS_Store
 *.log
 .env
