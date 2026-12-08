@@ -1,0 +1,21 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "doot dev",
+    "start": "doot start",
+    "validate": "doot validate",
+    "trial": "doot trial"
+  },
+  "dependencies": {
+    "@logichuddle/doot-runtime": "{{version}}",
+    "@logichuddle/doot-brain-claude-code": "{{version}}",
+    "@logichuddle/doot-cli": "{{version}}"
+  },
+  "devDependencies": {
+    "@logichuddle/doot-testing": "{{version}}"
+  }
+}
