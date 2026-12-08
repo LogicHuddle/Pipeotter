@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { QueueFullError } from '../src/errors.mjs';
+import { openStore } from '../src/store/db.mjs';
+import { createRuns } from '../src/store/runs.mjs';
+
+const log = {
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+};
+
+const API_KEYS = [
+  'chatId',
+  'createdAt',
+  'error',
+  'id',
+  'input',
+  'kind',
+  'name',
+  'output',
+  'status',
+  'updatedAt',
+  'waiting',
+];
+
+function tempDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-runs-'));
+  return path.join(dir, 'store.sqlite');
+}
+
+/**
+ * @param {() => unknown} fn
+ * @param {string} label
+ */
+async function until(fn, label) {
+  const start = Date.now();
+  while (Date.now() - start < 2000) {
+    const value = fn();
+    if (value) return value;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+test('runs respects concurrency and FIFO', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  /** @type {{ id: string, resolve: (value: unknown) => void }[]} */
+  const deferred = [];
+  /** @type {{ id: string, kind: string, name: string | null, input: object, status: string, chatId: string | null }[]} */
+  const started = [];
+  /** @type {{ id: string, status: string, keys: string[] }[]} */
+  const updates = [];
+
+  const runs = createRuns({
+    store,
+    concurrency: 2,
+    maxQueue: 20,
+    log,
+    execute(run) {
+      started.push({
+        id: run.id,
+        kind: run.kind,
+        name: run.name,
+        input: run.input,
+        status: run.status,
+        chatId: run.chatId,
+      });
+      return new Promise((resolve) => {
+        deferred.push({ id: run.id, resolve });
+      });
+    },
+  });
+
+  runs.on('update', (run) => {
+    updates.push({ id: run.id, status: run.status, keys: Object.keys(run).sort() });
+  });
+
+  const a = runs.submit({ kind: 'skill', name: 'a', input: { text: '1' } });
+  const b = runs.submit({ kind: 'skill', name: 'b', input: { text: '2' } });
+  const c = runs.submit({
+    kind: 'workflow',
+    name: 'c',
+    input: { n: 3 },
+    chatId: 'chat-1',
+  });
+
+  await until(() => started.length >= 2, 'two runs to start');
+
+  assert.deepEqual(
+    [a, b, c].map(({ id }) => runs.get(id).status),
+    ['running', 'running', 'queued'],
+  );
+  assert.deepEqual(started.map((run) => run.id), [a.id, b.id]);
+  assert.equal(started[0].status, 'running');
+  assert.equal(started[0].kind, 'skill');
+  assert.equal(started[0].name, 'a');
+  assert.deepEqual(started[0].input, { text: '1' });
+  assert.equal(started[0].chatId, null);
+  assert.equal(runs.get(a.id).output, null);
+  assert.equal(runs.get(a.id).error, null);
+  assert.equal(runs.get(a.id).waiting, null);
+  assert.deepEqual(runs.list().map((run) => run.id), [c.id, b.id, a.id]);
+  assert.deepEqual(runs.list({ limit: 2 }).map((run) => run.id), [c.id, b.id]);
+  assert.ok(updates.some((update) => update.id === a.id && update.status === 'running'));
+  assert.ok(updates.some((update) => update.id === c.id && update.status === 'queued'));
+  for (const update of updates) {
+    assert.deepEqual(update.keys, API_KEYS);
+  }
+
+  deferred[0].resolve({ status: 'done', output: { answer: 'ok' }, error: null });
+
+  await until(() => runs.get(c.id).status === 'running', 'third run to start');
+
+  assert.deepEqual(started.map((run) => run.id), [a.id, b.id, c.id]);
+  assert.equal(started[2].kind, 'workflow');
+  assert.equal(started[2].name, 'c');
+  assert.deepEqual(started[2].input, { n: 3 });
+  assert.equal(started[2].chatId, 'chat-1');
+  assert.equal(runs.get(a.id).status, 'done');
+  assert.deepEqual(runs.get(a.id).output, { answer: 'ok' });
+  assert.equal(runs.get(a.id).error, null);
+  assert.equal(runs.get(b.id).status, 'running');
+  assert.deepEqual(runs.list().map((run) => run.id), [c.id, b.id, a.id]);
+  assert.equal(runs.get('missing'), null);
+});
+
+test('queue full throws QueueFullError', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  /** @type {{ id: string, resolve: (value: unknown) => void }[]} */
+  const deferred = [];
+  const runs = createRuns({
+    store,
+    concurrency: 2,
+    maxQueue: 1,
+    log,
+    execute(run) {
+      return new Promise((resolve) => {
+        deferred.push({ id: run.id, resolve });
+      });
+    },
+  });
+
+  const first = runs.submit({ kind: 'auto' });
+  const second = runs.submit({ kind: 'skill', name: 'kept' });
+  const third = runs.submit({ kind: 'workflow', name: 'queued-one', input: { ok: true } });
+
+  assert.deepEqual(
+    [first, second, third].map(({ id }) => runs.get(id).status),
+    ['running', 'running', 'queued'],
+  );
+  assert.equal(runs.get(first.id).name, null);
+  assert.deepEqual(runs.get(first.id).input, {});
+  assert.equal(runs.get(first.id).chatId, null);
+
+  assert.throws(
+    () => runs.submit({ kind: 'auto', name: 'dropped' }),
+    (err) => {
+      assert.ok(err instanceof QueueFullError);
+      assert.equal(err.code, 'queue_full');
+      return true;
+    },
+  );
+
+  assert.equal(runs.list().length, 3);
+  assert.equal(runs.list().filter((run) => run.status === 'queued').length, 1);
+  assert.equal(runs.list().some((run) => run.name === 'dropped'), false);
+  assert.equal(runs.get(third.id).status, 'queued');
+
+  const running = deferred.find((item) => item.id === first.id);
+  running.resolve({ status: 'done', output: null, error: null });
+
+  await until(() => runs.get(third.id).status === 'running', 'queued run to start');
+  assert.equal(runs.list().filter((run) => run.status === 'queued').length, 0);
+
+  const fourth = runs.submit({ kind: 'chat', name: 'after' });
+  assert.equal(runs.get(fourth.id).status, 'queued');
+  assert.equal(runs.list().length, 4);
+});
+
+test('waitFor sets waiting; answer resumes', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  /** @type {unknown} */
+  let got;
+  /** @type {object[]} */
+  const emitted = [];
+  /** @type {string[]} */
+  const statuses = [];
+
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 5,
+    log,
+    async execute(_run, ctl) {
+      ctl.setSession('maker-1');
+      ctl.saveCaps({ iterations: 2, tokens: 30, costUsd: 0.5, elapsedMs: 40 });
+      ctl.emit({ type: 'thinking', role: 'maker', text: 'looking' });
+      const answer = await ctl.waitFor({
+        kind: 'signoff',
+        question: 'Run write-note?',
+        payload: { tool: 'write-note', args: { text: 'hi' } },
+      });
+      got = answer;
+      return { status: 'done', output: { answer }, error: null };
+    },
+  });
+
+  runs.on('emit', (event) => emitted.push(event));
+  runs.on('update', (run) => statuses.push(run.status));
+
+  const { id } = runs.submit({
+    kind: 'workflow',
+    name: 'note-day',
+    input: { text: 'hi' },
+    chatId: 'c1',
+  });
+
+  await until(() => runs.get(id).status === 'waiting', 'waiting status');
+
+  const waiting = runs.get(id);
+  assert.equal(waiting.kind, 'workflow');
+  assert.equal(waiting.name, 'note-day');
+  assert.equal(waiting.chatId, 'c1');
+  assert.deepEqual(waiting.input, { text: 'hi' });
+  assert.deepEqual(waiting.waiting, {
+    kind: 'signoff',
+    question: 'Run write-note?',
+    payload: { tool: 'write-note', args: { text: 'hi' } },
+  });
+  assert.equal(waiting.output, null);
+  assert.equal(waiting.error, null);
+  assert.equal(typeof waiting.createdAt, 'string');
+  assert.equal(typeof waiting.updatedAt, 'string');
+  assert.ok(statuses.includes('waiting'));
+  assert.deepEqual(emitted, [{ type: 'thinking', role: 'maker', text: 'looking' }]);
+
+  const row = store.db.prepare('SELECT session, caps FROM runs WHERE id = ?').get(id);
+  assert.equal(row.session, 'maker-1');
+  assert.deepEqual(JSON.parse(row.caps), {
+    iterations: 2,
+    tokens: 30,
+    costUsd: 0.5,
+    elapsedMs: 40,
+  });
+
+  const held = runs.submit({ kind: 'skill', name: 'held' });
+  assert.equal(runs.get(held.id).status, 'queued');
+
+  runs.answer(id, 'signed');
+
+  await until(() => runs.get(id).status === 'done', 'run to finish');
+  assert.equal(got, 'signed');
+  assert.equal(runs.get(id).waiting, null);
+  assert.deepEqual(runs.get(id).output, { answer: 'signed' });
+  assert.equal(runs.get(id).error, null);
+  await until(() => runs.get(held.id).status === 'waiting', 'held run to take the slot');
+});
+
+test('answer on non-waiting throws not_waiting', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 5,
+    log,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+
+  const running = runs.submit({ kind: 'skill', name: 'running' });
+  await until(() => runs.get(running.id).status === 'running', 'running status');
+
+  assert.throws(
+    () => runs.answer(running.id, 'signed'),
+    (err) => err instanceof Error && err.message === 'not_waiting',
+  );
+  assert.throws(
+    () => runs.answer('missing', 'x'),
+    (err) => err instanceof Error && err.message === 'not_waiting',
+  );
+
+  const queued = runs.submit({ kind: 'skill', name: 'queued' });
+  assert.equal(runs.get(queued.id).status, 'queued');
+  assert.throws(
+    () => runs.answer(queued.id, 'nope'),
+    (err) => err instanceof Error && err.message === 'not_waiting',
+  );
+
+  assert.equal(runs.get(running.id).status, 'running');
+  assert.equal(runs.get(queued.id).status, 'queued');
+});
+
+test('resumeAll requeues running and waiting in seq order', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  const now = '2026-12-08T10:00:00.000Z';
+  const insert = store.db.prepare(`
+    INSERT INTO runs (
+      id, seq, kind, name, input, chat_id, status, waiting, output, error, caps, session, created_at, updated_at
+    ) VALUES (?, ?, 'skill', ?, '{}', NULL, ?, ?, NULL, NULL, ?, ?, ?, ?)
+  `);
+  insert.run(
+    'r1',
+    1,
+    'first',
+    'waiting',
+    JSON.stringify({ kind: 'signoff', question: 'Q?', payload: { tool: 'write-note' } }),
+    null,
+    null,
+    now,
+    now,
+  );
+  insert.run(
+    'r2',
+    2,
+    'second',
+    'running',
+    null,
+    JSON.stringify({ iterations: 4, tokens: 9, costUsd: 1, elapsedMs: 20 }),
+    'sess-2',
+    now,
+    now,
+  );
+  insert.run('r3', 3, 'third', 'queued', null, null, null, now, now);
+  insert.run('r4', 4, 'done-one', 'done', null, null, null, now, now);
+  insert.run('r5', 5, 'paused-one', 'paused', null, null, null, now, now);
+  insert.run(
+    'r6',
+    6,
+    'failed-one',
+    'failed',
+    null,
+    null,
+    null,
+    now,
+    now,
+  );
+
+  /** @type {string[]} */
+  const started = [];
+  /** @type {Map<string, { status: string, waiting: unknown, caps: unknown, session: string | null }>} */
+  const seen = new Map();
+
+  const runs = createRuns({
+    store,
+    concurrency: 10,
+    maxQueue: 20,
+    log,
+    execute(run) {
+      started.push(run.id);
+      seen.set(run.id, {
+        status: run.status,
+        waiting: run.waiting,
+        caps: run.caps,
+        session: run.session,
+      });
+      return new Promise(() => {});
+    },
+  });
+
+  assert.deepEqual(started, []);
+  runs.resumeAll();
+  await until(() => started.length === 3, 'three resumed runs');
+
+  assert.deepEqual(started, ['r1', 'r2', 'r3']);
+  assert.equal(seen.get('r1').status, 'running');
+  assert.equal(seen.get('r1').waiting, null);
+  assert.equal(seen.get('r1').caps, null);
+  assert.equal(seen.get('r1').session, null);
+  assert.equal(seen.get('r2').status, 'running');
+  assert.equal(seen.get('r2').waiting, null);
+  assert.deepEqual(seen.get('r2').caps, {
+    iterations: 4,
+    tokens: 9,
+    costUsd: 1,
+    elapsedMs: 20,
+  });
+  assert.equal(seen.get('r2').session, 'sess-2');
+  assert.equal(runs.get('r1').status, 'running');
+  assert.equal(runs.get('r1').waiting, null);
+  assert.equal('caps' in runs.get('r2'), false);
+  assert.equal('session' in runs.get('r2'), false);
+  assert.equal(runs.get('r4').status, 'done');
+  assert.equal(runs.get('r5').status, 'paused');
+  assert.equal(runs.get('r6').status, 'failed');
+
+  const seqs = store.db.prepare('SELECT id, seq, status FROM runs ORDER BY seq').all();
+  assert.deepEqual(
+    seqs.map((row) => [row.id, row.seq, row.status]),
+    [
+      ['r1', 1, 'running'],
+      ['r2', 2, 'running'],
+      ['r3', 3, 'running'],
+      ['r4', 4, 'done'],
+      ['r5', 5, 'paused'],
+      ['r6', 6, 'failed'],
+    ],
+  );
+});
+
+test('execute throw is stored as failed internal', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 5,
+    log,
+    execute(run) {
+      if (run.name === 'sync') throw new Error('sync-boom');
+      if (run.name === 'async') return Promise.reject(new Error('async-boom'));
+      return new Promise(() => {});
+    },
+  });
+
+  const sync = runs.submit({ kind: 'skill', name: 'sync' });
+  await until(() => runs.get(sync.id).status === 'failed', 'sync failure');
+  assert.deepEqual(runs.get(sync.id).error, { code: 'internal', message: 'sync-boom' });
+  assert.equal(runs.get(sync.id).output, null);
+
+  const asyncRun = runs.submit({ kind: 'skill', name: 'async' });
+  await until(() => runs.get(asyncRun.id).status === 'failed', 'async failure');
+  assert.deepEqual(runs.get(asyncRun.id).error, { code: 'internal', message: 'async-boom' });
+
+  const held = runs.submit({ kind: 'skill', name: 'held' });
+  await until(() => runs.get(held.id).status === 'running', 'next run after failures');
+});
