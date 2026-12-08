@@ -331,6 +331,21 @@ test('invalid AGENT.md frontmatter recorded', async () => {
   }
 });
 
+test('broken agent.config.mjs is recorded, not thrown', async () => {
+  const dir = path.join(oddRoot, 'bad-config');
+  await seedAgent(dir, 'bad-config-agent');
+  await write(path.join(dir, 'agent.config.mjs'), 'export default ;\n');
+  try {
+    const agent = await loadAgent(dir);
+    assert.equal(agent.config.port, 3000);
+    assert.equal(agent.config.host, '127.0.0.1');
+    assert.equal(agent.problems.length, 1);
+    assert.match(agent.problems[0], /^agent\.config\.mjs: /);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('workflow module throwing is recorded', async () => {
   const dir = path.join(oddRoot, 'bad-wf');
   await seedAgent(dir, 'bad-wf-agent');

@@ -8,6 +8,14 @@ import { loadTools } from './tools.mjs';
 import { loadWorkflows } from './workflows.mjs';
 
 /**
+ * @param {unknown} err
+ */
+function errorText(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * @typedef {Object} Agent
  * @property {string} dir
  * @property {{ format: unknown, name: unknown, brains: { maker: unknown, checker: unknown, fast: unknown } }} meta
@@ -21,6 +29,7 @@ import { loadWorkflows } from './workflows.mjs';
 
 /**
  * @param {string} dir
+ * @returns {Promise<{ config: Record<string, unknown>, problems: string[] }>}
  */
 async function loadConfig(dir) {
   const file = path.join(dir, 'agent.config.mjs');
@@ -30,13 +39,20 @@ async function loadConfig(dir) {
     st = await fs.stat(file);
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') {
-      return resolveConfig();
+      return { config: resolveConfig(), problems: [] };
     }
     throw err;
   }
-  const href = `${pathToFileURL(file).href}?v=${st.mtimeMs}`;
-  const mod = await import(href);
-  return resolveConfig(mod.default ?? {});
+  try {
+    const href = `${pathToFileURL(file).href}?v=${st.mtimeMs}`;
+    const mod = await import(href);
+    return { config: resolveConfig(mod.default ?? {}), problems: [] };
+  } catch (err) {
+    return {
+      config: resolveConfig(),
+      problems: [`agent.config.mjs: ${errorText(err)}`],
+    };
+  }
 }
 
 /**
@@ -47,7 +63,7 @@ async function loadConfig(dir) {
 export async function loadAgent(dir) {
   const resolved = path.resolve(dir);
   const md = await loadAgentMd(resolved);
-  const config = await loadConfig(resolved);
+  const { config, problems: configProblems } = await loadConfig(resolved);
   const tools = await loadTools(resolved);
   const skills = await loadSkills(resolved);
   const workflows = await loadWorkflows(resolved);
@@ -62,6 +78,7 @@ export async function loadAgent(dir) {
     workflows: workflows.workflows,
     problems: [
       ...md.problems,
+      ...configProblems,
       ...tools.problems,
       ...skills.problems,
       ...workflows.problems,
