@@ -1,0 +1,20 @@
+{
+  "name": "@logichuddle/doot-runtime",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./internal": "./src/internal.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "croner": "^9.1.0",
+    "express": "^5.3.0",
+    "gray-matter": "^4.0.3",
+    "zod": "^4.6.7"
+  }
+}

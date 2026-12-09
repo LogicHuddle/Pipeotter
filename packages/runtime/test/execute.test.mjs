@@ -1,0 +1,487 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { mockBrain } from '@logichuddle/doot-testing';
+import { createBench } from '../src/bench/local.mjs';
+import { createBrains } from '../src/brains/registry.mjs';
+import { createExecutor } from '../src/core/execute.mjs';
+import { buildSystem, chatPrompt } from '../src/core/prompts/index.mjs';
+import { createRecall } from '../src/core/recall.mjs';
+import { loadAgent } from '../src/loader/index.mjs';
+import { createEventLog } from '../src/store/events.mjs';
+import { openStore } from '../src/store/db.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const agentDir = path.join(here, 'fixtures', 'agent-basic');
+
+/**
+ * @param {string} action
+ * @param {object} [fields]
+ */
+function stepReply(action, fields = {}) {
+  return {
+    thinking: action,
+    action,
+    tool: null,
+    args: null,
+    summary: null,
+    reason: null,
+    ...fields,
+  };
+}
+
+/**
+ * @param {string} [goal]
+ */
+function planReply(goal = 'Echo a greeting') {
+  return {
+    thinking: 'plan',
+    steps: [{ id: 'greet', goal }],
+  };
+}
+
+/**
+ * @param {boolean} [approved]
+ * @param {string} [feedback]
+ */
+function verdict(approved = true, feedback = 'ok') {
+  return { approved, feedback };
+}
+
+/**
+ * @param {import('../src/store/db.mjs').Store} store
+ * @param {object} run
+ */
+function insertRun(store, run) {
+  const now = '2026-12-08T10:00:00.000Z';
+  store.db.prepare(`
+    INSERT INTO runs (
+      id, seq, kind, name, input, chat_id, status, waiting, output, error, caps, session, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, NULL, NULL, ?, ?, ?, ?)
+  `).run(
+    run.id,
+    run.seq ?? 1,
+    run.kind,
+    run.name ?? null,
+    JSON.stringify(run.input ?? {}),
+    run.chatId ?? null,
+    run.caps == null ? null : JSON.stringify(run.caps),
+    run.session ?? null,
+    now,
+    now,
+  );
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {{ maker?: unknown[], checker?: unknown[], fast?: unknown[] }} script
+ */
+async function setup(t, script) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-exec-'));
+  const store = openStore(path.join(root, 'doot.db'));
+  const agent = await loadAgent(agentDir);
+  const driver = mockBrain({
+    maker: script.maker ?? [],
+    checker: script.checker ?? [],
+    fast: script.fast ?? [],
+  });
+  const brains = createBrains({ drivers: [driver], sleep: async () => {} });
+  const bench = createBench({ root });
+  const recall = createRecall(store);
+  const events = createEventLog(store);
+  const executor = createExecutor({
+    agent,
+    config: agent.config,
+    brains,
+    bench,
+    store,
+    recall,
+    events,
+  });
+
+  t.after(() => {
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  return { root, store, agent, driver, bench, recall, events, executor };
+}
+
+/**
+ * @param {object} [hooks]
+ */
+function makeCtl(hooks = {}) {
+  /** @type {object[]} */
+  const emitted = [];
+  return {
+    emitted,
+    async waitFor(spec) {
+      if (hooks.waitFor) return hooks.waitFor(spec, emitted);
+      throw new Error(`unexpected wait: ${JSON.stringify(spec)}`);
+    },
+    setSession(id) {
+      hooks.setSession?.(id);
+    },
+    saveCaps(snapshot) {
+      hooks.saveCaps?.(snapshot);
+    },
+    emit(event) {
+      emitted.push(event);
+    },
+    signal: new AbortController().signal,
+  };
+}
+
+test('auto routes chat and records turns', async (t) => {
+  const chatId = 'chat-1';
+  const text = 'How are you?';
+  const answer = 'Doing well.';
+  const ctx = await setup(t, {
+    fast: [{
+      needsAction: false,
+      kind: 'none',
+      name: null,
+      input: null,
+      reason: 'just chatting',
+    }],
+    maker: [answer],
+  });
+  ctx.recall.addTurn(chatId, 'user', 'Earlier hello');
+  ctx.recall.remember({ scope: 'global', text: 'you prefer brief replies' });
+  const priorTurns = ctx.recall.turns(chatId);
+  const memories = ctx.recall.search(text);
+
+  const run = {
+    id: 'run-chat',
+    kind: 'auto',
+    name: null,
+    input: { text },
+    chatId,
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+
+  const result = await ctx.executor(run, makeCtl());
+
+  assert.deepEqual(result, { status: 'done', output: { answer } });
+  const maker = ctx.driver.calls.find((call) => call.role === 'maker');
+  assert.ok(maker);
+  assert.equal(maker.schemaName, undefined);
+  assert.equal(maker.hands, 'none');
+  assert.equal(maker.prompt, chatPrompt({ turns: priorTurns, memories, text }));
+  assert.equal(
+    maker.system,
+    buildSystem({ identity: ctx.agent.identity, skill: null, tools: [] }),
+  );
+  assert.deepEqual(
+    ctx.recall.turns(chatId).map((turn) => [turn.role, turn.text]),
+    [
+      ['user', 'Earlier hello'],
+      ['user', text],
+      ['assistant', answer],
+    ],
+  );
+  const remembered = ctx.recall.search('How', { scope: `chat:${chatId}` });
+  assert.deepEqual(
+    remembered.map((memory) => memory.text),
+    [`User: ${text}\nAssistant: ${answer}`],
+  );
+  const stored = ctx.events.list(run.id).find((event) => event.type === 'answer');
+  assert.equal(stored?.text, answer);
+  assert.equal(stored?.runId, run.id);
+});
+
+test('auto routes to greeter skill and answers', async (t) => {
+  const chatId = 'chat-greet';
+  const text = 'Please greet Asha';
+  const ctx = await setup(t, {
+    fast: [{
+      needsAction: true,
+      kind: 'skill',
+      name: 'greeter',
+      input: null,
+      reason: 'greet the user',
+    }],
+    maker: [
+      planReply('Echo a greeting for Asha'),
+      stepReply('tool_call', { tool: 'echo', args: { text: 'Hello Asha' } }),
+      stepReply('step_done', { summary: 'echoed the greeting' }),
+      { answer: 'Hello Asha' },
+    ],
+    checker: [verdict(true, 'plan is safe')],
+  });
+  const run = {
+    id: 'run-greet',
+    kind: 'auto',
+    name: null,
+    input: { text },
+    chatId,
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+
+  const result = await ctx.executor(run, makeCtl());
+
+  assert.deepEqual(result, { status: 'done', output: { answer: 'Hello Asha' } });
+  assert.equal(ctx.driver.calls[0].role, 'fast');
+  assert.equal(ctx.driver.calls[0].schemaName, 'TriageReply');
+  const toolCall = ctx.events.list(run.id).find((event) => event.type === 'tool_call');
+  assert.equal(toolCall?.tool, 'echo');
+  assert.deepEqual(toolCall?.args, { text: 'Hello Asha' });
+  assert.deepEqual(
+    ctx.recall.turns(chatId).map((turn) => [turn.role, turn.text]),
+    [
+      ['user', text],
+      ['assistant', 'Hello Asha'],
+    ],
+  );
+});
+
+test('skill run sees only its listed tools', async (t) => {
+  /** @type {string | null} */
+  let unknownPrompt = null;
+  const ctx = await setup(t, {
+    maker: [
+      planReply('Greet Asha'),
+      stepReply('tool_call', { tool: 'write-note', args: { text: 'Hello Asha' } }),
+      (req) => {
+        unknownPrompt = req.prompt;
+        return stepReply('step_done', { summary: 'that tool is not available' });
+      },
+      { answer: 'I could not write a note.' },
+    ],
+    checker: [verdict(true, 'plan is safe')],
+  });
+  const run = {
+    id: 'run-tools',
+    kind: 'skill',
+    name: 'greeter',
+    input: { text: 'Please greet Asha' },
+    chatId: null,
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+
+  const result = await ctx.executor(run, makeCtl());
+
+  assert.equal(result.status, 'done');
+  const system = ctx.driver.calls.find((call) => call.role === 'maker')?.system ?? '';
+  assert.match(system, /## echo/);
+  assert.equal(system.includes('write-note'), false);
+  assert.equal(
+    unknownPrompt?.includes('Unknown tool "write-note". Use only the listed tools.'),
+    true,
+  );
+  assert.equal(
+    ctx.events.list(run.id).some((event) => event.type === 'tool_call' || event.type === 'tool_result'),
+    false,
+  );
+});
+
+test("no match answers can't-do", async (t) => {
+  const reason = 'nothing matches this request';
+  const ctx = await setup(t, {
+    fast: [{
+      needsAction: true,
+      kind: 'none',
+      name: null,
+      input: null,
+      reason,
+    }],
+  });
+  const run = {
+    id: 'run-none',
+    kind: 'auto',
+    name: null,
+    input: { text: 'fold a paper crane' },
+    chatId: 'chat-none',
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+
+  const result = await ctx.executor(run, makeCtl());
+
+  const answer = `I can't do that yet: ${reason}`;
+  assert.deepEqual(result, { status: 'done', output: { answer } });
+  assert.equal(ctx.driver.calls.some((call) => call.role === 'maker'), false);
+  const stored = ctx.events.list(run.id).find((event) => event.type === 'answer');
+  assert.equal(stored?.text, answer);
+  assert.equal(stored?.runId, run.id);
+});
+
+test('brain_auth failure fails run with that code', async (t) => {
+  const ctx = await setup(t, {
+    maker: [{ throw: { code: 'brain_auth', message: 'login required' } }],
+  });
+  const run = {
+    id: 'run-auth',
+    kind: 'chat',
+    name: null,
+    input: { text: 'hello' },
+    chatId: 'chat-auth',
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+
+  const result = await ctx.executor(run, makeCtl());
+
+  assert.deepEqual(result, {
+    status: 'failed',
+    error: { code: 'brain_auth', message: 'login required' },
+  });
+  const stored = ctx.events.list(run.id).find((event) => event.type === 'error');
+  assert.equal(stored?.code, 'brain_auth');
+  assert.equal(stored?.message, 'login required');
+  assert.equal(stored?.runId, run.id);
+});
+
+test('signoff emits event and waits', async (t) => {
+  const ctx = await setup(t, {
+    maker: [{ title: 'Rainy day' }],
+    checker: [verdict(true, 'title is fine')],
+  });
+  const run = {
+    id: 'run-note',
+    kind: 'workflow',
+    name: 'note-day',
+    input: { topic: 'rain' },
+    chatId: null,
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, run);
+  const note = 'Rainy day\n\nrain';
+  /** @type {object | null} */
+  let waited = null;
+  const ctl = makeCtl({
+    async waitFor(spec, emitted) {
+      waited = spec;
+      const signoff = emitted.find((event) => event.type === 'signoff');
+      assert.ok(signoff, 'signoff event is emitted before the run waits');
+      assert.equal(signoff.tool, 'write-note');
+      assert.deepEqual(signoff.args, { text: note });
+      assert.equal(signoff.runId, run.id);
+      const stored = ctx.events.list(run.id).find((event) => event.type === 'signoff');
+      assert.deepEqual(stored, signoff);
+      return 'signed';
+    },
+  });
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.deepEqual(waited, {
+    kind: 'signoff',
+    question: 'Sign off write-note?',
+    payload: { tool: 'write-note', args: { text: note } },
+  });
+  assert.deepEqual(result, { status: 'done', output: { title: 'Rainy day' } });
+});
+
+test('job bench removed after done; chat bench kept', async (t) => {
+  /** @type {string | null} */
+  let jobDir = null;
+  /** @type {string | null} */
+  let chatDir = null;
+  const ctx = await setup(t, {
+    maker: [
+      (req) => {
+        jobDir = req.cwd;
+        assert.equal(fs.existsSync(req.cwd), true);
+        return planReply('Echo a greeting for Asha');
+      },
+      stepReply('tool_call', { tool: 'echo', args: { text: 'Hello Asha' } }),
+      stepReply('step_done', { summary: 'echoed the greeting' }),
+      { answer: 'Hello Asha' },
+      (req) => {
+        chatDir = req.cwd;
+        assert.equal(fs.existsSync(req.cwd), true);
+        return 'Hi there';
+      },
+    ],
+    checker: [verdict(true, 'plan is safe')],
+  });
+  const job = {
+    id: 'run-job',
+    kind: 'skill',
+    name: 'greeter',
+    input: { text: 'Please greet Asha' },
+    chatId: null,
+    caps: null,
+    session: null,
+  };
+  const chat = {
+    id: 'run-chat-bench',
+    seq: 2,
+    kind: 'chat',
+    name: null,
+    input: { text: 'hello' },
+    chatId: 'chat-kept',
+    caps: null,
+    session: null,
+  };
+  insertRun(ctx.store, job);
+  insertRun(ctx.store, chat);
+
+  const jobResult = await ctx.executor(job, makeCtl());
+  assert.equal(jobResult.status, 'done');
+  assert.equal(jobResult.output?.answer, 'Hello Asha');
+  assert.ok(jobDir);
+  assert.equal(jobDir.includes(`${path.sep}jobs${path.sep}`), true);
+  assert.equal(fs.existsSync(jobDir), false);
+
+  const chatResult = await ctx.executor(chat, makeCtl());
+  assert.equal(chatResult.status, 'done');
+  assert.equal(chatResult.output?.answer, 'Hi there');
+  assert.ok(chatDir);
+  assert.equal(chatDir.includes(`${path.sep}chats${path.sep}`), true);
+  assert.equal(fs.existsSync(chatDir), true);
+  assert.equal(fs.existsSync(path.join(chatDir, '.active')), true);
+  assert.equal(fs.existsSync(jobDir), false);
+});
+
+test('finished workflow tells the user how it ended', async (t) => {
+  const ctx = await setup(t, {
+    maker: [{ title: 'Rainy day' }, { title: 'Sunny day' }],
+    checker: [verdict(true, 'ok'), verdict(true, 'ok')],
+  });
+  const signed = {
+    id: 'run-note-signed', kind: 'workflow', name: 'note-day',
+    input: { topic: 'rain' }, chatId: 'chat-note', caps: null, session: null,
+  };
+  insertRun(ctx.store, signed);
+  const ctl = makeCtl({ waitFor: async () => 'signed' });
+  const done = await ctx.executor(signed, ctl);
+  assert.deepEqual(done, { status: 'done', output: { title: 'Rainy day' } });
+  const answer = ctl.emitted.find((event) => event.type === 'answer');
+  assert.equal(answer?.text, 'Done: note-day — title: Rainy day');
+  assert.deepEqual(
+    ctx.recall.turns('chat-note').map((turn) => turn.text),
+    ['Run workflow note-day', 'Done: note-day — title: Rainy day'],
+  );
+
+  const denied = { ...signed, id: 'run-note-denied', seq: 2, chatId: null };
+  insertRun(ctx.store, denied);
+  const deniedCtl = makeCtl({ waitFor: async () => 'denied' });
+  const failed = await ctx.executor(denied, deniedCtl);
+  assert.equal(failed.status, 'failed');
+  const deniedAnswer = deniedCtl.emitted.find((event) => event.type === 'answer');
+  assert.match(deniedAnswer?.text ?? '', /^Couldn't finish note-day: /);
+});
+
+test('workflow may word its own answer', async () => {
+  const { workflowAnswer } = await import('../src/core/execute.mjs');
+  assert.equal(
+    workflowAnswer('w', { status: 'done', output: { answer: 'Saved it.', title: 'x' } }),
+    'Saved it.',
+  );
+  assert.equal(workflowAnswer('w', { status: 'done', output: null }), 'Done: w.');
+  assert.equal(workflowAnswer('w', { status: 'paused', error: { code: 'caps:cost' } }), 'Paused w: caps:cost');
+});

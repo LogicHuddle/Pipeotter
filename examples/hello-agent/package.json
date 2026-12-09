@@ -1,0 +1,13 @@
+{
+  "name": "hello-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@logichuddle/doot-runtime": "0.1.0"
+  },
+  "devDependencies": {
+    "@logichuddle/doot-testing": "0.1.0"
+  }
+}

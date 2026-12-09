@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","session_id":"s-1","model":"haiku","tools":[]}
+{"type":"system","subtype":"status"}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"o"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"k"}}}
+not-json
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}
+{"type":"rate_limit_event"}
+{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"ok","session_id":"s-1","total_cost_usd":0.0001,"usage":{"input_tokens":2,"cache_creation_input_tokens":597,"cache_read_input_tokens":0,"output_tokens":4},"permission_denials":[]}

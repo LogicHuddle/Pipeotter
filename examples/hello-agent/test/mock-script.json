@@ -1,0 +1,47 @@
+{
+  "fast": [
+    {
+      "needsAction": true,
+      "kind": "skill",
+      "name": "greeter",
+      "input": null,
+      "reason": "greet the user"
+    },
+    {
+      "needsAction": true,
+      "kind": "workflow",
+      "name": "note-day",
+      "input": { "topic": "tea" },
+      "reason": "write a note about the topic"
+    }
+  ],
+  "maker": [
+    {
+      "thinking": "plan one echo step",
+      "steps": [{ "id": "greet", "goal": "Echo a friendly greeting for Asha" }],
+      "title": "Tea"
+    },
+    {
+      "thinking": "echo a greeting",
+      "action": "tool_call",
+      "tool": "echo",
+      "args": { "text": "Hello Asha!" },
+      "summary": null,
+      "reason": null
+    },
+    {
+      "thinking": "the greeting was echoed",
+      "action": "step_done",
+      "tool": null,
+      "args": null,
+      "summary": "echoed the greeting",
+      "reason": null
+    },
+    { "answer": "Hello Asha!" },
+    { "title": "Tea" }
+  ],
+  "checker": [
+    { "approved": true, "feedback": "approved" },
+    { "approved": true, "feedback": "title is fine" }
+  ]
+}

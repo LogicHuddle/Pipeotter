@@ -1,0 +1,17 @@
+{
+  "name": "@logichuddle/doot-cli",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "bin": {
+    "doot": "bin/doot.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "dependencies": {
+    "@logichuddle/doot-runtime": "0.1.0",
+    "@logichuddle/doot-testing": "0.1.0",
+    "commander": "^14"
+  }
+}

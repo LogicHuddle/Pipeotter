@@ -1,0 +1,12 @@
+{
+  "name": "@logichuddle/doot-testing",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "UNLICENSED",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  }
+}
