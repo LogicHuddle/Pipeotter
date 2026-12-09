@@ -15,6 +15,7 @@ import {
   classifyError,
   createClaudeCodeBrain,
   parseStream,
+  toCliJsonSchema,
 } from '../src/index.mjs';
 
 const GUARD = '/opt/doot/hooks/bench-guard.mjs';
@@ -237,7 +238,19 @@ test('schema adds --json-schema', async () => {
   const args = fake.calls[0].args;
   const schemaAt = args.indexOf('--json-schema');
   assert.ok(schemaAt > args.indexOf('--no-session-persistence'));
-  assert.equal(args[schemaAt + 1], JSON.stringify(z.toJSONSchema(schema)));
+  const sent = JSON.parse(args[schemaAt + 1]);
+  assert.deepEqual(sent, toCliJsonSchema(schema));
+  assert.equal('$schema' in sent, false, 'CLI rejects the 2020-12 $schema URI');
+  assert.equal(sent.type, 'object');
+});
+
+test('CLI usage errors are not retried', () => {
+  const r = classifyError({
+    exitCode: 1,
+    sawResult: false,
+    stderr: 'Error: --json-schema is not a valid JSON Schema: no schema with key or ref',
+  });
+  assert.deepEqual(r, { retryable: false, code: 'brain_unavailable' });
 });
 
 test('buildEnv passes only allowed vars', () => {
@@ -254,6 +267,7 @@ test('buildEnv passes only allowed vars', () => {
     PATH: '/bin',
     HOME: '/h',
     LANG: 'C',
+    USER: 'me',
     CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
     ANTHROPIC_API_KEY: 'key',
   });
@@ -265,7 +279,7 @@ test('buildEnv passes only allowed vars', () => {
   assert.equal(files.DOOT_HANDS, 'files');
   assert.equal(files.DOOT_READ_DIRS, '/skills/a');
   assert.equal(files.SECRET, undefined);
-  assert.equal(files.USER, undefined);
+  assert.equal(files.USER, 'me');
   const read = buildEnv({ cwd: '/bench', hands: 'none', readDirs: ['/skills/a', '/skills/b'] }, env);
   assert.equal(read.DOOT_HANDS, 'read');
   assert.equal(read.DOOT_BENCH, '/bench');

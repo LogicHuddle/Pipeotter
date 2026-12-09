@@ -131,6 +131,7 @@ export function createBrains({
               model,
               attempt,
               waitMs,
+              message: String(err?.message ?? '').slice(0, 300),
               code: brainErr.code,
             });
             await sleep(waitMs, req?.signal);

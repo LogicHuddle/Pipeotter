@@ -20,10 +20,25 @@ const DEFAULT_GUARD = fileURLToPath(new URL('../hooks/bench-guard.mjs', import.m
 const KILL_GRACE_MS = 5000;
 const DEFAULT_TIMEOUT_MS = 300000;
 
-const PASSTHROUGH = ['PATH', 'HOME', 'LANG', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'];
+// USER and LOGNAME let the CLI find a macOS keychain login, so a local
+// 'claude' login works without exporting a token.
+const PASSTHROUGH = ['PATH', 'HOME', 'LANG', 'USER', 'LOGNAME', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'];
 
 const RETRYABLE_TEXT = /overloaded|rate.?limit|timed? ?out|ECONNRESET|ETIMEDOUT/i;
 const AUTH_TEXT = /login|invalid api key|authentication|unauthori[sz]ed|oauth/i;
+// The CLI refused its own arguments (bad flag or schema): retrying cannot help.
+const CLI_USAGE_TEXT = /is not a valid JSON Schema|unknown option|error: option|invalid value for/i;
+
+/**
+ * JSON Schema for `--json-schema`. The CLI validates it with a draft-07
+ * validator and rejects the 2020-12 `$schema` URI that zod emits, so the
+ * `$schema` key is dropped.
+ * @param {import('zod').ZodType} schema
+ */
+export function toCliJsonSchema(schema) {
+  const { $schema, ...rest } = /** @type {Record<string, unknown>} */ (z.toJSONSchema(schema));
+  return rest;
+}
 
 const MEDIA = {
   '.png': 'image/png',
@@ -98,7 +113,7 @@ export function buildArgs(req, { guardPath = DEFAULT_GUARD } = {}) {
   }
 
   if (req?.schema) {
-    args.push('--json-schema', JSON.stringify(z.toJSONSchema(req.schema)));
+    args.push('--json-schema', JSON.stringify(toCliJsonSchema(req.schema)));
   }
 
   if (Array.isArray(req?.attachments) && req.attachments.length > 0) {
@@ -226,6 +241,9 @@ export function classifyError({
     || status === 529
     || (status != null && status >= 500 && status <= 599);
 
+  if (CLI_USAGE_TEXT.test(blob)) {
+    return { retryable: false, code: 'brain_unavailable' };
+  }
   if (retryableStatus || RETRYABLE_TEXT.test(blob)) {
     return { retryable: true, code: 'brain_unavailable' };
   }
