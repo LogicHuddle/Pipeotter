@@ -3,203 +3,397 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent</title>
+<meta name="color-scheme" content="dark">
+<title>doot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap">
 <style>
   :root {
-    color-scheme: light dark;
-    --bg: #f4efe6;
-    --panel: #fffaf3;
-    --ink: #241c14;
-    --muted: #6e6256;
-    --line: #e2d5c4;
-    --accent: #b85c38;
-    --accent-ink: #fff8f3;
-    --you: #efe4d4;
-    --agent: #f7f1e8;
-    --card: #fff4e8;
-    --live: #fbf6ef;
-    --ok: #2f6b45;
-    --warn: #8a3d12;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #16130f;
-      --panel: #211c17;
-      --ink: #f3eadf;
-      --muted: #b3a394;
-      --line: #3a322a;
-      --accent: #e08a62;
-      --accent-ink: #2a140c;
-      --you: #3a2e22;
-      --agent: #2a241d;
-      --card: #3a2a1c;
-      --live: #1c1814;
-      --ok: #8fceab;
-      --warn: #f0b089;
-    }
+    color-scheme: dark;
+    --bg: #0b0b0a;
+    --side: #121211;
+    --panel: #161614;
+    --raised: #1a1a18;
+    --line: #23231f;
+    --line-2: #2c2b27;
+    --line-soft: #1c1c19;
+    --ink: #f2efe8;
+    --ink-2: #e6e2d9;
+    --ink-3: #c9c5bc;
+    --soft: #a19d94;
+    --muted: #8a867d;
+    --accent: #C9B79F;
+    --brand: #F7931E;
+    --danger: #e08a7a;
+    --font: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --brand-font: "Space Grotesk", var(--font);
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
-    color: var(--ink);
     background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 var(--font);
   }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: 0.6; }
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  textarea::placeholder, input::placeholder { color: var(--muted); }
+  .sr {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .mono { font-family: var(--mono); }
+
   .app {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 320px;
-    height: 100%;
+    grid-template-columns: 260px minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
   }
-  .thread {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    min-width: 0;
-    min-height: 0;
+
+  /* Sidebar */
+  .side {
+    background: var(--side);
     border-right: 1px solid var(--line);
-  }
-  header, #composer, aside {
-    background: var(--panel);
-  }
-  header {
+    padding: 16px 12px;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
     gap: 16px;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--line);
-  }
-  h1, h2, h3 { margin: 0; font-weight: 650; }
-  h1 { font-size: 1.15rem; }
-  h2 { font-size: 0.95rem; letter-spacing: 0.02em; }
-  h3 { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .cost-wrap { display: flex; align-items: center; gap: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .meter {
-    display: inline-block;
-    width: 72px;
-    height: 10px;
-    border: 1px solid var(--ink);
-    background: transparent;
-  }
-  .meter > span { display: block; height: 100%; width: 0; background: var(--accent); }
-  #transcript, #live { overflow: auto; }
-  #transcript { padding: 16px 18px 8px; background: var(--bg); }
-  .turn, .card, .live-row, .plan-step { margin: 0 0 10px; }
-  .turn { padding: 8px 10px; background: var(--agent); }
-  .turn.user { background: var(--you); }
-  .who { font-weight: 650; }
-  .card {
-    padding: 10px 12px;
-    background: var(--card);
-    border: 1px solid var(--line);
-  }
-  .card .actions { display: flex; gap: 8px; margin-top: 8px; }
-  .wait-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .wait-form > div { flex: 1 0 100%; }
-  #composer { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
-  input[type="text"] {
-    flex: 1;
-    min-width: 0;
-    padding: 10px 12px;
-    color: var(--ink);
-    background: var(--bg);
-    border: 1px solid var(--line);
-    font: inherit;
-  }
-  button {
-    padding: 8px 12px;
-    color: var(--accent-ink);
-    background: var(--accent);
-    border: 0;
-    font: inherit;
-    cursor: pointer;
-  }
-  button.ghost {
-    color: var(--ink);
-    background: transparent;
-    border: 1px solid var(--line);
-  }
-  aside {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
     min-height: 0;
-    padding: 14px 14px 8px;
   }
-  #plan {
-    margin: 12px 0;
-    padding: 10px;
-    background: var(--live);
-    border: 1px solid var(--line);
-    max-height: 220px;
-    overflow: auto;
+  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+  .brand-name { font-family: var(--brand-font); font-weight: 700; font-size: 22px; letter-spacing: -0.02em; }
+  .side-toggle { display: none; }
+  .side-body { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; }
+  .new-chat {
+    display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px;
+    border-radius: 12px; border: 1px solid var(--line-2); background: var(--raised);
+    font-size: 14px; font-weight: 500; text-align: left;
   }
-  .plan-step { font-variant-numeric: tabular-nums; }
-  .live-row {
-    display: block;
-    width: 100%;
-    padding: 6px 0;
-    color: var(--ink);
-    background: transparent;
-    border: 0;
-    border-bottom: 1px solid var(--line);
-    text-align: left;
-    cursor: pointer;
+  .new-chat:hover { background: #20201d; }
+  .search {
+    display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px;
+    border-radius: 10px; background: var(--bg); border: 1px solid var(--line);
+    color: var(--muted); font-size: 14px;
   }
-  .live-row pre, .card pre {
-    margin: 6px 0 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    color: var(--muted);
-    font: 12px/1.4 ui-monospace, monospace;
+  .search:focus-within { border-color: var(--accent); }
+  .search input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--ink); }
+  .recents { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: auto; }
+  .recents-label {
+    font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--muted); padding: 4px 10px 8px;
   }
-  .err { color: var(--warn); }
+  .recent {
+    display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; border-radius: 10px;
+    background: transparent; color: var(--ink-3); font-size: 14px; text-align: left;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .recent:hover { background: #1b1b18; }
+  .recent.active { background: #24231f; color: #ffffff; }
+  .recents-empty { padding: 4px 12px; color: var(--muted); font-size: 13px; }
+  .side-foot { display: flex; align-items: center; gap: 10px; padding: 10px; border-top: 1px solid var(--line); }
+  .initial {
+    width: 34px; height: 34px; border-radius: 50%; background: #2a2925; flex: none;
+    display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 14px;
+  }
+  .who { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+  .who-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who-sub { font-size: 12px; color: var(--muted); }
+
+  /* Main */
+  .main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+  .top {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 24px; border-bottom: 1px solid var(--line-soft);
+  }
+  .top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .top h1 {
+    margin: 0; font-family: var(--brand-font); font-size: 17px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; flex: none;
+    background: var(--raised); border: 1px solid var(--line-2); font-size: 12px; color: var(--ink-3);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .top-right { display: flex; align-items: center; gap: 8px; }
+  .costbox {
+    display: flex; align-items: center; gap: 6px; padding: 0 14px; min-height: 40px; border-radius: 10px;
+    background: var(--side); border: 1px solid var(--line);
+  }
+  .costbox .lbl { font-size: 12px; color: var(--muted); }
+  .costbox .val { font-family: var(--mono); font-size: 14px; font-weight: 600; }
+  .ghost-btn {
+    min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-2);
+    background: transparent; font-size: 14px;
+  }
+  .ghost-btn:hover:not(:disabled) { background: var(--raised); }
+
+  .scroller { overflow: auto; padding: 32px 24px 16px; }
+  .convo { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+  .empty { padding: 80px 0 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+  .empty h2 { margin: 0; font-family: var(--brand-font); font-size: 34px; font-weight: 600; letter-spacing: -0.02em; }
+  .empty p { margin: 0; color: var(--soft); }
+  .user-row { display: flex; justify-content: flex-end; }
+  .bubble {
+    max-width: 80%; padding: 12px 16px; border-radius: 18px 18px 4px 18px;
+    background: #1f1e1b; border: 1px solid var(--line-2); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .doot-row { display: flex; gap: 14px; align-items: flex-start; }
+  .doot-row > svg { flex: none; margin-top: 2px; }
+  .doot-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .reply { margin: 0; color: #ece8df; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .reply.pending { color: var(--muted); }
+  .note-err { margin: 0; color: var(--danger); font-size: 14px; }
+
+  /* Sign-off / input cards */
+  .ask {
+    border: 1px solid #3a3833; border-radius: 14px; background: var(--panel); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .ask-head { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; flex-wrap: wrap; }
+  .ask-head .mono { color: var(--accent); }
+  .code {
+    display: block; margin: 0; font-family: var(--mono); font-size: 12.5px; color: #d9d4ca; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word;
+    max-height: 240px; overflow: auto;
+  }
+  .ask-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .primary {
+    min-height: 40px; padding: 0 18px; border-radius: 10px; border: 0; background: var(--accent);
+    color: var(--bg); font-size: 14px; font-weight: 600;
+  }
+  .ask-field {
+    flex: 1 1 220px; min-width: 0; min-height: 40px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid var(--line-2); background: var(--bg); color: var(--ink);
+  }
+  .ask-field:focus { border-color: var(--accent); }
+  .ask-err { color: var(--danger); font-size: 13px; }
+
+  /* Activity card */
+  .act { border: 1px solid var(--line); border-radius: 14px; background: var(--side); overflow: hidden; }
+  .act-toggle {
+    width: 100%; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+    padding: 8px 14px; border: 0; background: transparent; color: var(--ink-3); font-size: 13px; text-align: left;
+  }
+  .act-toggle:focus-visible { outline-offset: -2px; }
+  .chev { transition: transform .15s; }
+  .act-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .act-title { font-weight: 600; color: var(--ink-2); }
+  .act-count { color: var(--muted); }
+  .grow { flex: 1; }
+  .status {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px;
+    font-size: 12px; font-weight: 600; background: #1d1d1a; color: var(--soft);
+  }
+  .status.hot { background: #23221f; color: var(--accent); }
+  .status.bad { background: #2a1d1a; color: var(--danger); }
+  .status.off { color: var(--muted); }
+  .act-cost { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--ink); }
+  .steps { border-top: 1px solid var(--line-soft); padding: 6px 0; }
+  .steps[hidden] { display: none; }
+  .step { display: flex; align-items: flex-start; gap: 12px; padding: 7px 14px; font-size: 13.5px; }
+  .chip {
+    flex: none; width: 72px; margin-top: 1px; padding: 1px 0; border-radius: 5px; text-align: center;
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em;
+    background: #1d1d1a; color: var(--soft);
+  }
+  .chip.strong { background: #23221f; color: #d9d4ca; }
+  .chip.accent { background: #23221f; color: var(--accent); }
+  .chip.bad { background: #2a1d1a; color: var(--danger); }
+  .step-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .step-label { color: var(--ink-2); overflow-wrap: anywhere; }
+  .step-args { font-family: var(--mono); font-size: 12px; color: var(--soft); white-space: pre-wrap; word-break: break-word; }
+  .more {
+    align-self: flex-start; padding: 0; min-height: 40px; border: 0; background: transparent;
+    color: var(--accent); font-size: 12px;
+  }
+  .step-cost {
+    flex: none; margin-left: auto; padding-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--muted);
+  }
+  .act-foot {
+    display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 14px; border-top: 1px solid var(--line-soft);
+    font-size: 12px; color: var(--muted);
+  }
+  .act-foot strong { color: var(--ink-2); font-weight: 600; }
+
+  /* Composer */
+  .composer-wrap { padding: 8px 24px 20px; }
+  .composer-inner { max-width: 760px; margin: 0 auto; }
+  .composer {
+    position: relative; border-radius: 20px; background: var(--panel); border: 1px solid #2f2e29;
+    padding: 14px 14px 10px 18px; display: flex; flex-direction: column; gap: 8px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  }
+  .composer:focus-within { border-color: #4a463e; }
+  .composer textarea {
+    width: 100%; resize: none; border: 0; background: transparent; color: var(--ink);
+    font-size: 15.5px; line-height: 1.5; max-height: 240px; outline: none;
+  }
+  .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tools-btn {
+    height: 38px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent;
+    color: var(--ink-3); font-size: 13px; display: flex; align-items: center; gap: 6px;
+  }
+  .tools-btn:hover { background: var(--raised); }
+  .send {
+    width: 40px; height: 40px; border-radius: 50%; border: 0; background: #3a3933; color: var(--bg);
+    display: flex; align-items: center; justify-content: center; transition: background .15s;
+  }
+  .send.ready { background: var(--accent); }
+  .pop {
+    position: absolute; left: 12px; bottom: 60px; width: min(360px, calc(100% - 24px)); max-height: 320px; overflow: auto;
+    background: var(--raised); border: 1px solid var(--line-2); border-radius: 12px; padding: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); z-index: 5;
+  }
+  .pop[hidden] { display: none; }
+  .pop-label {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--muted); padding: 6px 8px 4px;
+  }
+  .pop-item {
+    display: flex; flex-direction: column; width: 100%; min-height: 40px; padding: 6px 8px; border: 0;
+    border-radius: 8px; background: transparent; text-align: left;
+  }
+  .pop-item:hover { background: #24231f; }
+  .pop-name { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+  .pop-desc { font-size: 12px; color: var(--soft); }
+  .pop-empty { padding: 8px; color: var(--muted); font-size: 13px; }
+  .fine {
+    margin: 12px 0 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+    gap: 6px 14px; font-size: 12px; color: var(--muted);
+  }
+  .built { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); }
+  .built strong { font-weight: 600; color: #d9d4ca; }
+
   @media (max-width: 800px) {
-    .app { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 280px; }
-    .thread { border-right: 0; border-bottom: 1px solid var(--line); }
+    .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+    .side { border-right: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; gap: 8px; }
+    .side-head { display: flex; align-items: center; justify-content: space-between; }
+    .side-toggle {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+      padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent; font-size: 14px;
+    }
+    .side-body { display: none; max-height: 60vh; padding-bottom: 8px; }
+    .side.open .side-body { display: flex; }
+    .top { padding: 10px 16px; }
+    .scroller { padding: 20px 16px 12px; }
+    .composer-wrap { padding: 8px 12px 14px; }
+    .bubble { max-width: 92%; }
+    .empty { padding: 40px 0 10px; }
+    .empty h2 { font-size: 26px; }
+  }
+  @media (max-width: 600px) {
+    .act-title { white-space: nowrap; }
+    .act-count { order: 10; flex-basis: 100%; padding-left: 28px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
   }
 </style>
 </head>
 <body>
 <div class="app">
-  <section class="thread">
-    <header>
-      <h1 id="agent-name">agent</h1>
-      <div class="cost-wrap">
-        <span id="cost">cost $0.00</span>
-        <span class="meter" aria-hidden="true"><span id="cost-fill"></span></span>
+  <aside class="side" id="side" aria-label="Chats">
+    <div class="side-head">
+      <div class="brand" id="brand"><span class="brand-name">doot</span></div>
+      <button type="button" class="side-toggle" id="side-toggle" aria-expanded="false" aria-controls="side-body">Chats</button>
+    </div>
+    <div class="side-body" id="side-body">
+      <button type="button" class="new-chat" id="new-chat">New chat</button>
+      <label class="search" id="search-label">
+        <span class="sr">Search chats</span>
+        <input type="search" id="search" placeholder="Search chats" autocomplete="off">
+      </label>
+      <nav class="recents" aria-label="Recent chats">
+        <div class="recents-label">Recents</div>
+        <div id="recents"></div>
+      </nav>
+      <div class="side-foot">
+        <div class="initial" id="agent-initial" aria-hidden="true">A</div>
+        <div class="who">
+          <span class="who-name" id="agent-name">agent</span>
+          <span class="who-sub">Agent</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div class="top-left">
+        <h1 id="chat-title">New chat</h1>
+        <span class="pill"><span class="dot" aria-hidden="true"></span>Agent · online</span>
+      </div>
+      <div class="top-right">
+        <div class="costbox" aria-live="polite">
+          <span class="lbl">This chat</span>
+          <span class="val" id="session-cost">$0.0000</span>
+          <span class="lbl" id="run-count">· 0 runs</span>
+        </div>
+        <button type="button" class="ghost-btn" id="share" aria-label="Share: copy a link to this chat">Share</button>
       </div>
     </header>
-    <div id="transcript"></div>
-    <form id="composer">
-      <input id="message" type="text" placeholder="message …" autocomplete="off">
-      <button type="submit">Send</button>
-    </form>
-  </section>
-  <aside>
-    <h2>Live</h2>
-    <section id="plan">
-      <h3>Plan</h3>
-      <div id="plan-steps"></div>
+    <section class="scroller" id="scroller" aria-label="Conversation">
+      <div class="convo" id="convo" aria-live="polite"></div>
     </section>
-    <div id="live"></div>
-  </aside>
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <form class="composer" id="composer">
+          <label for="message" class="sr">Message Doot</label>
+          <textarea id="message" rows="2" placeholder="Give Doot a task…"></textarea>
+          <div class="composer-bar">
+            <button type="button" class="tools-btn" id="tools-btn" aria-haspopup="true" aria-expanded="false" aria-controls="tools-pop">Tools</button>
+            <button type="submit" class="send" id="send" aria-label="Send message"></button>
+          </div>
+          <div class="pop" id="tools-pop" role="region" aria-label="Skills and workflows" hidden></div>
+        </form>
+        <div class="fine">
+          <span>Doot can make mistakes. Check important work.</span>
+          <span class="built" id="built">Built by</span>
+        </div>
+      </div>
+    </div>
+  </main>
 </div>
 <script>
 (function () {
-  const chatKey = 'doot.chatId';
-  const transcript = document.getElementById('transcript');
-  const live = document.getElementById('live');
-  const planSteps = document.getElementById('plan-steps');
-  const costEl = document.getElementById('cost');
-  const costFill = document.getElementById('cost-fill');
-  const agentName = document.getElementById('agent-name');
-  const message = document.getElementById('message');
-  let chatId = localStorage.getItem(chatKey) || '';
-  let source = null;
-  const thoughts = new Map();
-  const streams = new Map();
-  const openPrompts = new Set();
-  const promptNodes = new Map();
+  'use strict';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const CHAT_KEY = 'doot.chatId';
+  const INDEX_KEY = 'doot.chats';
+  const PREVIEW_MAX = 400;
 
+  const $ = function (id) { return document.getElementById(id); };
+  const convo = $('convo');
+  const scroller = $('scroller');
+  const message = $('message');
+  const sendBtn = $('send');
+  const recentsEl = $('recents');
+  const searchEl = $('search');
+  const titleEl = $('chat-title');
+  const sessionCostEl = $('session-cost');
+  const runCountEl = $('run-count');
+  const shareBtn = $('share');
+  const toolsBtn = $('tools-btn');
+  const toolsPop = $('tools-pop');
+  const side = $('side');
+  const sideToggle = $('side-toggle');
+
+  let chatId = '';
+  let source = null;
+  let agent = { name: '', skills: [], workflows: [] };
+  let chats = [];
+  let runs = new Map();
+  let pendingTurn = null;
+  let emptyEl = null;
+  const replays = new Set();
+
+  // ---------- helpers ----------
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -207,258 +401,896 @@
     return node;
   }
 
-  function scroll(node) {
-    node.scrollTop = node.scrollHeight;
-  }
-
-  function addTurn(role, text) {
-    const row = el('div', role === 'user' ? 'turn user' : 'turn');
-    row.append(el('span', 'who', role === 'user' ? 'You: ' : 'Agent: '), el('span', 'text', text));
-    transcript.append(row);
-    scroll(transcript);
-    return row.querySelector('.text');
-  }
-
-  function liveRow(icon, summary) {
-    const row = el('button', 'live-row');
-    row.type = 'button';
-    row.append(el('span', '', icon + ' ' + summary));
-    live.append(row);
-    scroll(live);
-    return row;
-  }
-
-  function togglePre(row, text) {
-    const existing = row.querySelector('pre');
-    if (existing) {
-      existing.remove();
-      return;
+  function svg(width, height, viewBox, children, attrs) {
+    const root = document.createElementNS(SVG_NS, 'svg');
+    root.setAttribute('width', String(width));
+    root.setAttribute('height', String(height));
+    root.setAttribute('viewBox', viewBox);
+    root.setAttribute('aria-hidden', 'true');
+    root.setAttribute('focusable', 'false');
+    for (const key in attrs || {}) root.setAttribute(key, attrs[key]);
+    for (const child of children) {
+      const node = document.createElementNS(SVG_NS, child[0]);
+      for (const key in child[1]) node.setAttribute(key, child[1][key]);
+      root.append(node);
     }
-    row.append(el('pre', '', text));
+    return root;
   }
 
-  function promptKey(runId, kind) {
-    return String(runId || '') + ':' + kind;
+  function logo(size) {
+    return svg(size, size, '0 0 30 30', [
+      ['circle', { cx: 15, cy: 15, r: 15, fill: '#F7931E' }],
+      ['circle', { cx: 12, cy: 15, r: 5.5, fill: 'none', stroke: '#0b0b0a', 'stroke-width': 2.6 }],
+      ['line', { x1: 17.5, y1: 8, x2: 17.5, y2: 21, stroke: '#0b0b0a', 'stroke-width': 2.6, 'stroke-linecap': 'round' }],
+      ['circle', { cx: 22.5, cy: 20, r: 1.8, fill: '#0b0b0a' }],
+    ]);
   }
 
-  function clearPrompt(runId, kind) {
-    const key = promptKey(runId, kind);
-    openPrompts.delete(key);
-    const node = promptNodes.get(key);
-    if (!node) return;
-    promptNodes.delete(key);
-    node.remove();
+  function avatar() {
+    return svg(28, 28, '0 0 30 30', [
+      ['rect', { width: 30, height: 30, rx: 9, fill: '#23221f', stroke: '#34332e' }],
+      ['circle', { cx: 12, cy: 15, r: 5.5, fill: 'none', stroke: '#d9d4ca', 'stroke-width': 2.4 }],
+      ['line', { x1: 17.5, y1: 8, x2: 17.5, y2: 21, stroke: '#d9d4ca', 'stroke-width': 2.4, 'stroke-linecap': 'round' }],
+      ['circle', { cx: 22.5, cy: 20, r: 1.8, style: 'fill: var(--accent)' }],
+    ]);
+  }
+
+  function icon(size, d, extra) {
+    return svg(size, size, '0 0 24 24', d.map(function (path) {
+      return typeof path === 'string' ? ['path', { d: path }] : path;
+    }), Object.assign({ fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, extra || {}));
+  }
+
+  function store(key, value) {
+    try { localStorage.setItem(key, value); } catch (err) { /* storage unavailable */ }
+  }
+  function load(key) {
+    try { return localStorage.getItem(key); } catch (err) { return null; }
+  }
+
+  function money(n) { return '$' + (Number.isFinite(n) ? n : 0).toFixed(4); }
+  function tokensText(n) {
+    if (!Number.isFinite(n)) return '0';
+    return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+  }
+  function duration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return '—';
+    if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
+    return Math.floor(ms / 60000) + 'm ' + Math.round((ms % 60000) / 1000) + 's';
+  }
+  function compactJson(value) {
+    if (value === undefined) return '';
+    try { return JSON.stringify(value); } catch (err) { return String(value); }
+  }
+  function prettyJson(value) {
+    if (value === undefined) return '';
+    try { return JSON.stringify(value, null, 2); } catch (err) { return String(value); }
+  }
+  function clip(text, max) {
+    const s = String(text || '');
+    return s.length > max ? s.slice(0, max - 1) + '…' : s;
+  }
+  function newId() {
+    try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (err) { /* fall through */ }
+    return 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function nearBottom() {
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  }
+  function stick(fn) {
+    const atBottom = nearBottom();
+    fn();
+    if (atBottom) scroller.scrollTop = scroller.scrollHeight;
   }
 
   async function postJson(url, body) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let data = null;
-    try { data = await res.json(); } catch (err) { data = null; }
-    return { ok: res.ok, status: res.status, data: data };
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (err) { data = null; }
+      return { ok: res.ok, status: res.status, data: data };
+    } catch (err) {
+      return { ok: false, status: 0, data: { message: 'network error' } };
+    }
+  }
+  function errText(result, fallback) {
+    return result && result.data && result.data.message ? result.data.message : fallback;
   }
 
-  function showSignoff(runId, tool, args) {
-    const key = promptKey(runId, 'signoff');
-    if (!runId || openPrompts.has(key)) return;
-    openPrompts.add(key);
-    const box = el('div', 'card');
-    promptNodes.set(key, box);
-    box.append(el('div', '', '✋ Sign-off needed: ' + (tool || '') + ' ' + JSON.stringify(args ?? {})));
-    const actions = el('div', 'actions');
-    const sign = el('button', '', 'Sign');
-    sign.type = 'button';
-    const deny = el('button', 'ghost', 'Deny');
-    deny.type = 'button';
-    sign.addEventListener('click', function () { decide(runId, 'signed', key, box); });
-    deny.addEventListener('click', function () { decide(runId, 'denied', key, box); });
-    actions.append(sign, deny);
-    box.append(actions);
-    transcript.append(box);
-    scroll(transcript);
+  // ---------- static chrome ----------
+  $('brand').prepend(logo(30));
+  $('new-chat').prepend(icon(18, ['M12 5v14M5 12h14'], { style: 'stroke: var(--accent)' }));
+  $('search-label').prepend(icon(16, [['circle', { cx: 11, cy: 11, r: 7 }], 'm20 20-3.5-3.5']));
+  sideToggle.prepend(icon(16, ['M4 6h16M4 12h16M4 18h16']));
+  toolsBtn.prepend(icon(15, ['M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z']));
+  sendBtn.append(icon(18, ['M12 19V5M5 12l7-7 7 7'], { 'stroke-width': 2.6 }));
+  (function () {
+    const mark = document.createElementNS(SVG_NS, 'svg');
+    mark.setAttribute('width', '16');
+    mark.setAttribute('height', '16');
+    mark.setAttribute('viewBox', '0 0 1024 1024');
+    mark.setAttribute('aria-hidden', 'true');
+    const disc = document.createElementNS(SVG_NS, 'circle');
+    disc.setAttribute('cx', '512'); disc.setAttribute('cy', '512'); disc.setAttribute('r', '512'); disc.setAttribute('fill', '#F5F4F0');
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('transform', 'translate(134.737 134.737) scale(7.54526)');
+    const p1 = document.createElementNS(SVG_NS, 'path');
+    p1.setAttribute('fill', '#F7931E'); p1.setAttribute('d', 'M14 12h16v76h-16ZM30 72h56v16h-56Z');
+    const p2 = document.createElementNS(SVG_NS, 'path');
+    p2.setAttribute('fill', '#121210'); p2.setAttribute('d', 'M36 12h15v54h-15ZM71 12h15v54h-15ZM51 31h20v15h-20Z');
+    g.append(p1, p2);
+    mark.append(disc, g);
+    $('built').append(mark, el('strong', '', 'LogicHuddle'));
+  })();
+
+  sideToggle.addEventListener('click', function () {
+    const open = !side.classList.contains('open');
+    side.classList.toggle('open', open);
+    sideToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  function closeSide() {
+    side.classList.remove('open');
+    sideToggle.setAttribute('aria-expanded', 'false');
   }
 
-  async function decide(runId, decision, key, box) {
-    const result = await postJson('/api/runs/' + encodeURIComponent(runId) + '/signoff', { decision: decision });
-    if (result.ok) {
-      openPrompts.delete(key);
-      promptNodes.delete(key);
-      box.remove();
+  // ---------- recents index ----------
+  function readIndex() {
+    try {
+      const list = JSON.parse(load(INDEX_KEY) || '[]');
+      return Array.isArray(list) ? list.filter(function (c) { return c && typeof c.id === 'string'; }) : [];
+    } catch (err) {
+      return [];
+    }
+  }
+  function saveIndex() {
+    chats.sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });
+    store(INDEX_KEY, JSON.stringify(chats.slice(0, 200)));
+  }
+  function chatTitle(id) {
+    const found = chats.find(function (c) { return c.id === id; });
+    return found && found.title ? found.title : 'New chat';
+  }
+  function remember(id, text) {
+    let entry = chats.find(function (c) { return c.id === id; });
+    if (!entry) {
+      entry = { id: id, title: clip(String(text || '').trim().replace(/\s+/g, ' '), 60) || 'Untitled chat', at: '' };
+      chats.push(entry);
+    }
+    entry.at = new Date().toISOString();
+    saveIndex();
+    renderRecents();
+  }
+
+  function renderRecents() {
+    const q = searchEl.value.trim().toLowerCase();
+    const list = chats.filter(function (c) { return !q || String(c.title || '').toLowerCase().includes(q); });
+    recentsEl.replaceChildren();
+    if (!list.length) {
+      recentsEl.append(el('div', 'recents-empty', q ? 'No matching chats' : 'No chats yet'));
       return;
     }
-    const messageText = result.data && result.data.message ? result.data.message : 'sign-off failed';
-    box.append(el('div', 'err', messageText));
+    for (const c of list) {
+      const b = el('button', 'recent' + (c.id === chatId ? ' active' : ''), c.title || 'Untitled chat');
+      b.type = 'button';
+      b.title = c.title || '';
+      if (c.id === chatId) b.setAttribute('aria-current', 'page');
+      b.addEventListener('click', function () { closeSide(); go(c.id); });
+      recentsEl.append(b);
+    }
+  }
+  searchEl.addEventListener('input', renderRecents);
+
+  async function backfill() {
+    try {
+      const res = await fetch('/api/runs?limit=100');
+      if (!res.ok) return;
+      const list = await res.json();
+      if (!Array.isArray(list)) return;
+      let changed = false;
+      const ordered = list.slice().sort(function (a, b) { return String(a.createdAt || '').localeCompare(String(b.createdAt || '')); });
+      for (const run of ordered) {
+        if (!run || typeof run.chatId !== 'string' || !run.chatId) continue;
+        let entry = chats.find(function (c) { return c.id === run.chatId; });
+        const at = String(run.updatedAt || run.createdAt || '');
+        if (!entry) {
+          const text = run.input && typeof run.input.text === 'string' ? run.input.text : '';
+          entry = { id: run.chatId, title: clip(text.trim().replace(/\s+/g, ' '), 60) || 'Untitled chat', at: at };
+          chats.push(entry);
+          changed = true;
+        } else if (at > String(entry.at || '')) {
+          entry.at = at;
+          changed = true;
+        }
+      }
+      if (changed) { saveIndex(); renderRecents(); setTitle(); }
+    } catch (err) {
+      return;
+    }
   }
 
-  function showInput(runId, question) {
-    const key = promptKey(runId, 'input');
-    if (!runId || openPrompts.has(key)) return;
-    openPrompts.add(key);
-    const box = el('form', 'card wait-form');
-    promptNodes.set(key, box);
-    const field = document.createElement('input');
-    field.type = 'text';
-    const go = el('button', '', 'Send');
-    go.type = 'submit';
-    box.append(el('div', '', question || 'Input needed'), field, go);
-    box.addEventListener('submit', async function (ev) {
-      ev.preventDefault();
-      const result = await postJson('/api/runs/' + encodeURIComponent(runId) + '/answer', { value: field.value });
+  // ---------- header ----------
+  function setTitle() {
+    const t = chatId ? chatTitle(chatId) : 'New chat';
+    titleEl.textContent = t;
+    document.title = (t === 'New chat' ? '' : t + ' · ') + (agent.name || 'doot');
+  }
+  function updateSession() {
+    let total = 0;
+    runs.forEach(function (r) { total += r.costUsd || 0; });
+    sessionCostEl.textContent = money(total);
+    runCountEl.textContent = '· ' + runs.size + (runs.size === 1 ? ' run' : ' runs');
+  }
+  shareBtn.addEventListener('click', async function () {
+    if (!chatId) return;
+    const url = location.origin + location.pathname + '#chat=' + encodeURIComponent(chatId);
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+        ok = true;
+      }
+    } catch (err) { ok = false; }
+    if (!ok) {
+      const tmp = el('textarea');
+      tmp.value = url;
+      tmp.setAttribute('readonly', '');
+      tmp.className = 'sr';
+      document.body.append(tmp);
+      tmp.select();
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      tmp.remove();
+    }
+    shareBtn.textContent = ok ? 'Copied' : 'Copy failed';
+    setTimeout(function () { shareBtn.textContent = 'Share'; }, 1600);
+  });
+  function updateShare() { shareBtn.disabled = !chatId; }
+
+  // ---------- conversation ----------
+  function showEmpty() {
+    if (emptyEl || convo.children.length) return;
+    emptyEl = el('div', 'empty');
+    emptyEl.append(logo(52), el('h2', '', 'What should Doot do?'),
+      el('p', '', 'Give it a task. You’ll see each step and what the run cost, right under its reply.'));
+    convo.append(emptyEl);
+  }
+  function hideEmpty() {
+    if (emptyEl) { emptyEl.remove(); emptyEl = null; }
+  }
+
+  function addUser(text) {
+    hideEmpty();
+    stick(function () {
+      const row = el('div', 'user-row');
+      row.append(el('div', 'bubble', text));
+      convo.append(row);
+    });
+  }
+
+  function addPlainDoot(text) {
+    hideEmpty();
+    const row = el('div', 'doot-row');
+    const body = el('div', 'doot-body');
+    const reply = el('p', 'reply', text);
+    const asks = el('div', 'doot-asks');
+    asks.style.display = 'contents';
+    body.append(reply, asks);
+    row.append(avatar(), body);
+    convo.append(row);
+    return { row: row, body: body, reply: reply, asks: asks };
+  }
+
+  function makeTurn() {
+    hideEmpty();
+    const row = el('div', 'doot-row');
+    const body = el('div', 'doot-body');
+    const reply = el('p', 'reply pending', 'Working…');
+    const asks = el('div', 'doot-asks');
+    asks.style.display = 'contents';
+    body.append(reply, asks);
+    row.append(avatar(), body);
+    stick(function () { convo.append(row); });
+    return { row: row, body: body, reply: reply, asks: asks };
+  }
+
+  const STATUS = {
+    running: ['Running', 'hot'],
+    queued: ['Running', 'hot'],
+    signoff: ['Needs sign-off', 'hot'],
+    input: ['Needs input', 'hot'],
+    done: ['Done', ''],
+    paused: ['Stopped', 'off'],
+    failed: ['Failed', 'bad'],
+  };
+  const CHIP = {
+    plan: '', step: '', decide: '', tool: 'strong', result: '', check: '',
+    'sign-off': 'accent', compact: '', build: 'strong', error: 'bad', done: '',
+  };
+
+  function makeCard(run) {
+    const card = el('div', 'act');
+    const toggle = el('button', 'act-toggle');
+    toggle.type = 'button';
+    const stepsId = 'steps-' + run.id.replace(/[^a-zA-Z0-9_-]/g, '');
+    toggle.setAttribute('aria-controls', stepsId);
+    toggle.setAttribute('aria-expanded', 'true');
+    const count = el('span', 'act-count', '0 steps');
+    const status = el('span', 'status hot', 'Running');
+    const cost = el('span', 'act-cost', money(0));
+    toggle.append(icon(14, ['m9 6 6 6-6 6'], { 'stroke-width': 2.4, class: 'chev' }),
+      el('span', 'act-title', 'What Doot did'), count, el('span', 'grow'), status, cost);
+    const list = el('div', 'steps');
+    list.id = stepsId;
+    const foot = el('div', 'act-foot');
+    function stat(label) {
+      const s = el('span', '', label + ' ');
+      const v = el('strong', '', '—');
+      s.append(v);
+      foot.append(s);
+      return v;
+    }
+    const fCost = stat('Cost');
+    const fTokens = stat('Tokens');
+    const fTime = stat('Time');
+    const fTools = stat('Tool calls');
+    card.append(toggle, list, foot);
+    toggle.addEventListener('click', function () {
+      run.userSet = true;
+      run.open = !run.open;
+      paintOpen(run);
+    });
+    return { card: card, toggle: toggle, count: count, status: status, cost: cost, list: list,
+      fCost: fCost, fTokens: fTokens, fTime: fTime, fTools: fTools };
+  }
+
+  function paintOpen(run) {
+    run.ui.toggle.setAttribute('aria-expanded', run.open ? 'true' : 'false');
+    run.ui.list.hidden = !run.open;
+  }
+
+  function getRun(runId) {
+    const found = runs.get(runId);
+    if (found) return found;
+    const turn = pendingTurn || makeTurn();
+    pendingTurn = null;
+    return createRun(runId, turn);
+  }
+
+  function createRun(runId, turn) {
+    const run = {
+      id: runId, turn: turn, text: '', callId: null, answered: false, status: 'running', waitKind: '',
+      costUsd: 0, tokens: 0, toolCalls: 0, steps: 0, start: Date.now(), end: 0, fromHistory: false,
+      open: true, userSet: false, planRow: null, signRow: null, signPending: false, hadError: false,
+      lastStep: null, pendingCost: 0, seen: new Set(),
+      asks: { signoff: null, input: null },
+    };
+    run.ui = makeCard(run);
+    turn.body.append(run.ui.card);
+    runs.set(runId, run);
+    paintRun(run);
+    updateSession();
+    return run;
+  }
+
+  function terminal(run) {
+    return run.status === 'done' || run.status === 'failed' || run.status === 'paused';
+  }
+
+  function paintRun(run) {
+    const key = run.status === 'waiting' ? (run.waitKind === 'input' ? 'input' : 'signoff') : run.status;
+    const s = STATUS[key] || STATUS.running;
+    run.ui.status.textContent = s[0];
+    run.ui.status.className = 'status' + (s[1] ? ' ' + s[1] : '');
+    run.ui.count.textContent = run.steps + (run.steps === 1 ? ' step' : ' steps');
+    run.ui.cost.textContent = money(run.costUsd);
+    run.ui.fCost.textContent = money(run.costUsd);
+    run.ui.fTokens.textContent = tokensText(run.tokens);
+    run.ui.fTools.textContent = String(run.toolCalls);
+    run.ui.fTime.textContent = duration((run.end || run.pausedAt || Date.now()) - run.start);
+    if (!run.userSet) run.open = !terminal(run);
+    paintOpen(run);
+    if (!run.text && !run.answered) {
+      run.turn.reply.className = 'reply pending';
+      run.turn.reply.textContent = terminal(run) ? (run.status === 'failed' ? 'The run failed.' : 'No reply.') : 'Working…';
+    }
+  }
+
+  function addStep(run, kind, label, args, opts) {
+    const row = el('div', 'step');
+    const chipCls = CHIP[kind] || '';
+    row.append(el('span', 'chip' + (chipCls ? ' ' + chipCls : ''), kind.toUpperCase()));
+    const main = el('div', 'step-main');
+    const labelEl = el('span', 'step-label', label);
+    main.append(labelEl);
+    const argsEl = el('code', 'step-args');
+    argsEl.hidden = true;
+    main.append(argsEl);
+    const costEl = el('span', 'step-cost', '—');
+    row.append(main, costEl);
+    const handle = { row: row, label: labelEl, args: argsEl, main: main, more: null, costEl: costEl, cost: 0 };
+    setArgs(handle, args, opts && opts.expandable);
+    stick(function () { run.ui.list.append(row); });
+    run.steps += 1;
+    // Sign-off rows cost nothing themselves; model spend belongs to the step that asked.
+    if (kind !== 'sign-off') run.lastStep = handle;
+    if (run.pendingCost > 0 && kind !== 'sign-off') {
+      addStepCost(handle, run.pendingCost);
+      run.pendingCost = 0;
+    }
+    return handle;
+  }
+
+  function addStepCost(handle, usd) {
+    handle.cost += usd;
+    handle.costEl.textContent = money(handle.cost);
+  }
+
+  // The cost increase since the previous cost event goes to the latest step added before it.
+  function onCost(run, usd) {
+    const delta = usd - run.costUsd;
+    if (delta > 0) {
+      if (run.lastStep) addStepCost(run.lastStep, delta);
+      else run.pendingCost += delta;
+    }
+    run.costUsd = usd;
+  }
+
+  function setArgs(handle, args, expandable) {
+    const full = args == null ? '' : String(args);
+    if (handle.more) { handle.more.remove(); handle.more = null; }
+    handle.args.hidden = !full;
+    if (!full) { handle.args.textContent = ''; return; }
+    if (!expandable || full.length <= PREVIEW_MAX) {
+      handle.args.textContent = full;
+      return;
+    }
+    let expanded = false;
+    const more = el('button', 'more', 'Show all');
+    more.type = 'button';
+    more.setAttribute('aria-expanded', 'false');
+    function paint() {
+      handle.args.textContent = expanded ? full : full.slice(0, PREVIEW_MAX) + '…';
+      more.textContent = expanded ? 'Show less' : 'Show all';
+      more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+    more.addEventListener('click', function () { expanded = !expanded; paint(); });
+    handle.main.append(more);
+    handle.more = more;
+    paint();
+  }
+
+  // ---------- sign-off and input cards ----------
+  function openSign(run, tool, args) {
+    if (run.signRow && run.signPending) return;
+    run.signRow = addStep(run, 'sign-off', 'Waiting for you',
+      String(tool || '') + ' ' + compactJson(args === undefined ? {} : args));
+    run.signPending = true;
+  }
+  function settleSign(run, decision) {
+    if (!run.signRow || !run.signPending) return;
+    run.signPending = false;
+    run.signRow.label.textContent = decision === 'signed' ? 'Approved by you' : 'Denied by you';
+  }
+
+  function clearAsk(run, kind) {
+    const node = run.asks[kind];
+    if (!node) return;
+    run.asks[kind] = null;
+    node.remove();
+  }
+
+  function showSignoff(run, tool, args) {
+    if (run.asks.signoff) return;
+    if (!run.answered && !looksProse(run.text)) {
+      setReply(run, 'I’d like to run ' + String(tool || 'a tool') + '. Okay to go ahead?');
+    }
+    const box = el('div', 'ask');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'Sign-off needed');
+    const head = el('div', 'ask-head');
+    head.append(icon(16, ['M12 9v4M12 17h.01M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'], { style: 'stroke: var(--accent)', 'stroke-width': 2.2 }),
+      document.createTextNode('Doot wants to run '), el('span', 'mono', tool || 'a tool'));
+    const code = el('pre', 'code', prettyJson(args === undefined ? {} : args));
+    const actions = el('div', 'ask-actions');
+    const approve = el('button', 'primary', 'Approve');
+    approve.type = 'button';
+    const deny = el('button', 'ghost-btn', 'Deny');
+    deny.type = 'button';
+    const err = el('span', 'ask-err');
+    err.setAttribute('role', 'alert');
+    actions.append(approve, deny, err);
+    box.append(head, code, actions);
+    async function decide(decision) {
+      approve.disabled = true;
+      deny.disabled = true;
+      err.textContent = '';
+      const result = await postJson('/api/runs/' + encodeURIComponent(run.id) + '/signoff', { decision: decision });
       if (result.ok) {
-        openPrompts.delete(key);
-        promptNodes.delete(key);
-        box.remove();
+        settleSign(run, decision);
+        clearAsk(run, 'signoff');
         return;
       }
-      const messageText = result.data && result.data.message ? result.data.message : 'answer failed';
-      box.append(el('div', 'err', messageText));
+      err.textContent = errText(result, 'Sign-off failed');
+      approve.disabled = false;
+      deny.disabled = false;
+    }
+    approve.addEventListener('click', function () { decide('signed'); });
+    deny.addEventListener('click', function () { decide('denied'); });
+    run.asks.signoff = box;
+    stick(function () { run.turn.asks.append(box); });
+  }
+
+  function showInput(run, question, payload) {
+    if (run.asks.input) return;
+    if (!run.answered && !looksProse(run.text)) setReply(run, 'I need your input to continue.');
+    const box = el('form', 'ask');
+    box.setAttribute('aria-label', 'Input needed');
+    const head = el('div', 'ask-head', question || 'Doot needs your input');
+    box.append(head);
+    if (payload && payload.proposal !== undefined) {
+      box.append(el('pre', 'code', 'Proposal: ' + prettyJson(payload.proposal)));
+    }
+    if (payload && payload.feedback) box.append(el('div', 'ask-err', String(payload.feedback)));
+    const actions = el('div', 'ask-actions');
+    const fieldId = 'ans-' + run.id.replace(/[^a-zA-Z0-9_-]/g, '');
+    const label = el('label', 'sr', 'Your answer');
+    label.htmlFor = fieldId;
+    const field = el('input', 'ask-field');
+    field.type = 'text';
+    field.id = fieldId;
+    field.autocomplete = 'off';
+    field.placeholder = 'Your answer';
+    if (payload && payload.proposal !== undefined) field.value = compactJson(payload.proposal);
+    const go = el('button', 'primary', 'Send answer');
+    go.type = 'submit';
+    const err = el('span', 'ask-err');
+    err.setAttribute('role', 'alert');
+    actions.append(label, field, go);
+    box.append(actions, err);
+    box.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      go.disabled = true;
+      field.disabled = true;
+      err.textContent = '';
+      let value = field.value;
+      try { value = JSON.parse(field.value); } catch (parseErr) { value = field.value; }
+      const result = await postJson('/api/runs/' + encodeURIComponent(run.id) + '/answer', { value: value });
+      if (result.ok) { clearAsk(run, 'input'); return; }
+      err.textContent = errText(result, 'Answer failed');
+      go.disabled = false;
+      field.disabled = false;
     });
-    transcript.append(box);
-    scroll(transcript);
+    run.asks.input = box;
+    stick(function () { run.turn.asks.append(box); });
   }
 
-  function renderPlan(steps) {
-    planSteps.replaceChildren();
-    for (const step of steps || []) {
-      const state = step && step.state;
-      let mark = '[ ]';
-      if (state === 'done') mark = '[x]';
-      else if (state === 'current') mark = '[>]';
-      else if (state === 'failed') mark = '[!]';
-      const row = el('div', 'plan-step', mark + ' ' + (step.id != null ? step.id : '') + ' ' + (step.goal || ''));
-      planSteps.append(row);
-    }
+  // ---------- events ----------
+  function looksProse(text) {
+    const t = String(text || '').trim();
+    return t !== '' && t[0] !== '{' && t[0] !== '[';
   }
 
-  function renderThinking(event) {
-    const key = String(event.runId || '') + ':' + String(event.role || '') + ':' + String(event.callId || '');
-    let span = thoughts.get(key);
-    if (!span) {
-      const row = el('div', 'live-row');
-      row.append(el('span', '', '🧠 ' + (event.role || 'thinking') + ': '), el('span', 'delta', ''));
-      span = row.querySelector('.delta');
-      live.append(row);
-      thoughts.set(key, span);
-    }
-    span.textContent = (span.textContent || '') + (event.text || '');
-    if (event.role === 'maker' || !event.role) {
-      let bubble = streams.get(event.runId);
-      if (!bubble) bubble = addTurn('assistant', '');
-      streams.set(event.runId, bubble);
-      bubble.textContent = (bubble.textContent || '') + (event.text || '');
-    }
-    scroll(live);
+  function setReply(run, text) {
+    stick(function () {
+      run.turn.reply.className = 'reply';
+      run.turn.reply.textContent = text;
+    });
   }
 
-  function renderAnswer(event) {
-    let bubble = streams.get(event.runId);
-    if (!bubble) bubble = addTurn('assistant', '');
-    bubble.textContent = event.text || '';
-    streams.delete(event.runId);
-    liveRow('✅', event.text || '');
-  }
-
-  function renderCost(event) {
-    const usd = Number(event.costUsd);
-    const shown = Number.isFinite(usd) ? usd : 0;
-    costEl.textContent = 'cost $' + shown.toFixed(2);
-    const cap = Number(event.caps && event.caps.maxCostUsd);
-    const ratio = cap > 0 ? Math.max(0, Math.min(1, shown / cap)) : 0;
-    costFill.style.width = Math.round(ratio * 100) + '%';
-    liveRow('💰', costEl.textContent);
-  }
-
-  function renderRun(event) {
+  function onRun(run, event) {
+    if (typeof event.status === 'string') run.status = event.status;
     const waiting = event.waiting;
+    run.waitKind = waiting && waiting.kind ? waiting.kind : '';
     if (waiting && waiting.kind === 'signoff') {
       const payload = waiting.payload || {};
-      showSignoff(event.runId, payload.tool, payload.args);
+      openSign(run, payload.tool, payload.args);
+      showSignoff(run, payload.tool, payload.args);
     } else {
-      clearPrompt(event.runId, 'signoff');
+      clearAsk(run, 'signoff');
+      if (run.signPending && terminal(run)) settleSign(run, run.status === 'done' ? 'signed' : 'denied');
     }
-    if (waiting && waiting.kind === 'input') {
-      showInput(event.runId, waiting.question);
-    } else {
-      clearPrompt(event.runId, 'input');
+    if (waiting && waiting.kind === 'input') showInput(run, waiting.question, waiting.payload);
+    else clearAsk(run, 'input');
+    if (run.status === 'failed' && !run.hadError) {
+      const e = event.error || {};
+      addStep(run, 'error', (e.code ? e.code + ': ' : '') + (e.message || 'Run failed'));
+      run.hadError = true;
     }
-    const summary = (event.status || 'run') + (waiting && waiting.kind ? ' ' + waiting.kind : '');
-    const row = liveRow('•', 'run ' + summary);
-    row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+    if (terminal(run) && !run.end) run.end = Date.now();
+    if (!terminal(run)) run.end = 0;
+    // The clock stops while the run waits on the user.
+    if (run.status === 'waiting') { if (!run.pausedAt) run.pausedAt = Date.now(); }
+    else run.pausedAt = 0;
   }
 
-  function renderEvent(event) {
+  function eventTime(run, event) {
+    const t = run.fromHistory && event.at ? Date.parse(event.at) : NaN;
+    return Number.isFinite(t) ? t : Date.now();
+  }
+
+  function onEvent(event) {
+    if (!event || typeof event !== 'object' || typeof event.runId !== 'string') return;
+    if (event.chatId && chatId && event.chatId !== chatId) return;
+    const run = getRun(event.runId);
+    if (event.seq != null) {
+      const seq = Number(event.seq);
+      if (run.seen.has(seq)) return;
+      run.seen.add(seq);
+    }
     const type = event.type;
-    if (type === 'run') return renderRun(event);
-    if (type === 'thinking') return renderThinking(event);
-    if (type === 'plan') {
-      renderPlan(event.steps || []);
-      const goals = (event.steps || []).map(function (step) { return step.goal || step.id || ''; }).join(', ');
-      liveRow('📋', goals || 'plan');
-      return;
+    if (type === 'run') {
+      onRun(run, event);
+    } else if (type === 'thinking') {
+      if (event.role === 'maker' || !event.role) {
+        if (!run.answered) {
+          const callId = event.callId == null ? null : String(event.callId);
+          if (callId !== run.callId) {
+            run.callId = callId;
+            run.text = '';
+          }
+          run.text += String(event.text || '');
+          // Structured model output (plans, decisions) is JSON; it belongs in the step log, not the reply.
+          if (looksProse(run.text)) setReply(run, run.text);
+        }
+      }
+    } else if (type === 'answer') {
+      run.answered = true;
+      run.text = String(event.text || '');
+      setReply(run, run.text);
+      addStep(run, 'done', clip(run.text.replace(/\s+/g, ' '), 140) || 'Replied');
+      if (!run.end) run.end = eventTime(run, event);
+    } else if (type === 'cost') {
+      const usd = Number(event.costUsd);
+      const tok = Number(event.tokens);
+      if (Number.isFinite(usd)) onCost(run, usd);
+      if (Number.isFinite(tok)) run.tokens = tok;
+    } else if (type === 'plan') {
+      const steps = Array.isArray(event.steps) ? event.steps : [];
+      const lines = steps.map(function (s, i) {
+        const mark = s && s.state === 'done' ? '✓ ' : s && s.state === 'current' ? '→ ' : s && s.state === 'failed' ? '! ' : '· ';
+        return mark + (s && s.goal ? s.goal : String(i + 1));
+      }).join('\n');
+      const label = 'Planned ' + steps.length + (steps.length === 1 ? ' step' : ' steps');
+      if (run.planRow) {
+        run.planRow.label.textContent = label;
+        setArgs(run.planRow, lines, false);
+      } else {
+        run.planRow = addStep(run, 'plan', label, lines);
+      }
+    } else if (type === 'step') {
+      const id = event.stepId != null ? String(event.stepId) : '';
+      const label = event.state === 'done'
+        ? 'Finished step ' + id + (event.summary ? ': ' + event.summary : '')
+        : 'Started step ' + id;
+      addStep(run, 'step', label);
+    } else if (type === 'decide') {
+      addStep(run, 'decide', (event.final ? 'Decided: ' : 'Proposed: ') + (event.question || ''), compactJson(event.proposal));
+    } else if (type === 'tool_call') {
+      run.toolCalls += 1;
+      addStep(run, 'tool', String(event.tool || 'tool'), compactJson(event.args === undefined ? {} : event.args));
+    } else if (type === 'tool_result') {
+      let label = String(event.tool || 'result') + (event.ok ? ' ran' : ' failed');
+      if (event.denied && event.denied.reason) label = String(event.tool || 'tool') + ' denied: ' + event.denied.reason;
+      if (run.signPending) settleSign(run, event.denied && event.denied.reason === 'signoff_denied' ? 'denied' : 'signed');
+      addStep(run, 'result', label, String(event.preview == null ? '' : event.preview), { expandable: true });
+    } else if (type === 'check') {
+      addStep(run, 'check', (event.target ? event.target + ' ' : '') + (event.approved ? 'approved' : 'rejected'), event.feedback ? String(event.feedback) : '');
+    } else if (type === 'signoff') {
+      openSign(run, event.tool, event.args);
+      // Replayed runs show the card only if the run row says it is still waiting.
+      if (!run.fromHistory) showSignoff(run, event.tool, event.args);
+    } else if (type === 'compact') {
+      addStep(run, 'compact', 'Compacted context from ' + String(event.from) + ' to ' + String(event.to) + ' chars');
+    } else if (type === 'build') {
+      const files = Array.isArray(event.files) ? event.files.join('\n') : '';
+      addStep(run, 'build', 'Built ' + (Array.isArray(event.files) ? event.files.length : 0) + ' file(s)', files);
+    } else if (type === 'error') {
+      run.hadError = true;
+      run.status = 'failed';
+      addStep(run, 'error', (event.code ? event.code + ': ' : '') + (event.message || 'Error'));
     }
-    if (type === 'tool_call') {
-      liveRow('🔧', (event.tool || '') + ' ' + JSON.stringify(event.args ?? {}));
-      return;
-    }
-    if (type === 'tool_result') {
-      const row = liveRow('📦', (event.tool || 'result') + ' ▸');
-      row.addEventListener('click', function () { togglePre(row, String(event.preview ?? '')); });
-      return;
-    }
-    if (type === 'check') {
-      const verdict = event.approved ? 'approved' : 'rejected';
-      liveRow('🔍', (event.target || 'check') + ' ' + verdict + (event.feedback ? ' ' + event.feedback : ''));
-      return;
-    }
-    if (type === 'signoff') {
-      showSignoff(event.runId, event.tool, event.args);
-      liveRow('✋', (event.tool || '') + ' ' + JSON.stringify(event.args ?? {}));
-      return;
-    }
-    if (type === 'compact') {
-      liveRow('🗜', String(event.from) + ' → ' + String(event.to));
-      return;
-    }
-    if (type === 'cost') return renderCost(event);
-    if (type === 'answer') return renderAnswer(event);
-    if (type === 'error') {
-      liveRow('⚠️', (event.code ? event.code + ' ' : '') + (event.message || ''));
-      return;
-    }
-    if (type === 'step') {
-      const row = liveRow('•', 'step ' + (event.stepId || '') + ' ' + (event.state || '') + (event.summary ? ' ' + event.summary : ''));
-      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
-      return;
-    }
-    if (type === 'decide') {
-      const row = liveRow('•', 'decide ' + (event.question || ''));
-      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
-      return;
-    }
-    if (type === 'build') {
-      const files = Array.isArray(event.files) ? event.files.join(', ') : '';
-      const row = liveRow('•', 'build ' + files);
-      row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
-      return;
-    }
-    const row = liveRow('•', type || 'event');
-    row.addEventListener('click', function () { togglePre(row, JSON.stringify(event, null, 2)); });
+    paintRun(run);
+    updateSession();
+  }
+
+  setInterval(function () {
+    runs.forEach(function (run) {
+      if (!terminal(run) && !run.pausedAt) run.ui.fTime.textContent = duration(Date.now() - run.start);
+    });
+  }, 1000);
+
+  // ---------- streaming ----------
+  function parsePulse(ev) {
+    try { return JSON.parse(ev.data); } catch (err) { return null; }
   }
 
   function subscribe() {
-    if (source) source.close();
-    source = null;
-    if (!chatId) return;
-    source = new EventSource('/api/pulse?chatId=' + encodeURIComponent(chatId));
-    source.addEventListener('pulse', function (ev) {
-      let event;
-      try { event = JSON.parse(ev.data); } catch (err) { return; }
-      if (!event || typeof event !== 'object') return;
-      renderEvent(event);
+    return new Promise(function (resolve) {
+      if (source) source.close();
+      source = null;
+      if (!chatId) { resolve(); return; }
+      const es = new EventSource('/api/pulse?chatId=' + encodeURIComponent(chatId));
+      source = es;
+      let settled = false;
+      let opens = 0;
+      function done() { if (!settled) { settled = true; resolve(); } }
+      es.addEventListener('open', function () {
+        opens += 1;
+        done();
+        // After a reconnect, events may have been missed: re-read every unfinished run.
+        if (opens > 1 && source === es) refreshOpenRuns();
+      });
+      setTimeout(done, 1500);
+      es.addEventListener('pulse', function (ev) {
+        if (source !== es) return;
+        const event = parsePulse(ev);
+        if (event) onEvent(event);
+      });
     });
+  }
+
+  function applyRow(run, row) {
+    if (!row || runs.get(run.id) !== run) return;
+    onEvent({ type: 'run', runId: run.id, status: row.status, waiting: row.waiting || null, error: row.error || null });
+  }
+
+  async function refreshRun(run) {
+    const forChat = chatId;
+    try {
+      const res = await fetch('/api/runs/' + encodeURIComponent(run.id));
+      if (!res.ok) return;
+      const row = await res.json();
+      if (forChat !== chatId) return;
+      applyRow(run, row);
+    } catch (err) {
+      return;
+    }
+  }
+
+  function refreshOpenRuns() {
+    runs.forEach(function (run) { if (!terminal(run)) refreshRun(run); });
+  }
+
+  // Replays one run's stored events, then settles its state from the run row.
+  function replay(run, row) {
+    const startedTerminal = terminal(run);
+    const es = new EventSource('/api/pulse?runId=' + encodeURIComponent(run.id));
+    replays.add(es);
+    let timer = null;
+    let finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      es.close();
+      if (!replays.has(es)) return;
+      replays.delete(es);
+      if (startedTerminal) applyRow(run, row);
+      else refreshRun(run);
+    }
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(finish, 3000);
+    }
+    arm();
+    es.addEventListener('pulse', function (ev) {
+      if (!replays.has(es) || runs.get(run.id) !== run) return;
+      const event = parsePulse(ev);
+      if (!event || event.runId !== run.id) return;
+      onEvent(event);
+      arm();
+      if (!startedTerminal && terminal(run)) finish();
+    });
+    es.addEventListener('error', function () {
+      if (es.readyState === EventSource.CLOSED) finish();
+    });
+  }
+
+  function attachRun(row, turn, paired) {
+    const run = createRun(row.id, turn);
+    run.fromHistory = true;
+    const created = Date.parse(row.createdAt || '');
+    if (Number.isFinite(created)) run.start = created;
+    if (row.status === 'done' || row.status === 'failed' || row.status === 'paused') {
+      run.status = row.status;
+      const updated = Date.parse(row.updatedAt || '');
+      run.end = Number.isFinite(updated) ? updated : run.start;
+    } else if (row.status === 'waiting') {
+      const updated = Date.parse(row.updatedAt || '');
+      run.pausedAt = Number.isFinite(updated) ? updated : run.start;
+    }
+    // A paired turn already shows the reply text; replayed thinking must not overwrite it.
+    if (paired) {
+      run.answered = true;
+      run.text = turn.reply.textContent;
+    }
+    paintRun(run);
+    return run;
+  }
+
+  async function loadHistory() {
+    if (!chatId) return;
+    const forChat = chatId;
+    let turns = [];
+    let list = [];
+    try {
+      const res = await fetch('/api/chats/' + encodeURIComponent(forChat));
+      if (res.ok) {
+        const data = await res.json();
+        turns = data && Array.isArray(data.turns) ? data.turns : [];
+      }
+    } catch (err) { turns = []; }
+    if (forChat !== chatId) return;
+    try {
+      const res = await fetch('/api/runs?limit=100');
+      if (res.ok) {
+        const data = await res.json();
+        list = Array.isArray(data) ? data : [];
+      }
+    } catch (err) { list = []; }
+    if (forChat !== chatId) return;
+
+    // Oldest first. Only finished-ok runs record turns, so pair `done` runs with
+    // assistant turns from the end (turns are capped to the latest few).
+    const chatRuns = list.filter(function (r) { return r && typeof r.id === 'string' && r.chatId === forChat; }).reverse();
+    const assistants = [];
+    turns.forEach(function (t, i) { if (t && t.role !== 'user') assistants.push(i); });
+    const done = chatRuns.filter(function (r) { return r.status === 'done'; });
+    const k = Math.min(done.length, assistants.length);
+    const pairByTurn = new Map();
+    const paired = new Set();
+    for (let j = 0; j < k; j += 1) {
+      const row = done[done.length - k + j];
+      pairByTurn.set(assistants[assistants.length - k + j], row);
+      paired.add(row.id);
+    }
+    // Other runs (failed, stopped, still going, or done without a turn) get their own turn,
+    // placed before the first user turn recorded after they started.
+    const truncated = turns.length >= 20;
+    let cutoff = '';
+    if (truncated) {
+      const firstPaired = chatRuns.find(function (r) { return paired.has(r.id); });
+      cutoff = firstPaired ? String(firstPaired.createdAt || '') : String((turns[0] && turns[0].at) || '');
+    }
+    const before = new Map();
+    const tail = [];
+    for (const row of chatRuns) {
+      if (paired.has(row.id)) continue;
+      const created = String(row.createdAt || '');
+      if (truncated && created < cutoff) continue;
+      const idx = turns.findIndex(function (t) { return t && t.role === 'user' && String(t.at || '') > created; });
+      if (idx < 0) tail.push(row);
+      else {
+        if (!before.has(idx)) before.set(idx, []);
+        before.get(idx).push(row);
+      }
+    }
+
+    const replayed = [];
+    function orphan(row) {
+      const text = row.input && typeof row.input.text === 'string' ? row.input.text : '';
+      if (text) addUser(text);
+      replayed.push([attachRun(row, makeTurn(), false), row]);
+    }
+    if (turns.length || chatRuns.length) hideEmpty();
+    turns.forEach(function (turn, i) {
+      (before.get(i) || []).forEach(orphan);
+      if (turn.role === 'user') {
+        addUser(turn.text || '');
+        return;
+      }
+      const view = addPlainDoot(turn.text || '');
+      const row = pairByTurn.get(i);
+      if (row) replayed.push([attachRun(row, view, true), row]);
+    });
+    tail.forEach(orphan);
+    updateSession();
+    scroller.scrollTop = scroller.scrollHeight;
+    for (const pair of replayed) replay(pair[0], pair[1]);
   }
 
   async function loadAgent() {
@@ -466,51 +1298,203 @@
       const res = await fetch('/api/agent');
       if (!res.ok) return;
       const data = await res.json();
-      const name = data && data.name ? data.name : 'agent';
-      agentName.textContent = name;
-      document.title = name;
+      agent = {
+        name: data && data.name ? String(data.name) : 'agent',
+        skills: Array.isArray(data && data.skills) ? data.skills : [],
+        workflows: Array.isArray(data && data.workflows) ? data.workflows : [],
+      };
     } catch (err) {
-      agentName.textContent = 'agent';
+      agent.name = agent.name || 'agent';
     }
+    $('agent-name').textContent = agent.name || 'agent';
+    $('agent-initial').textContent = (agent.name || 'a').charAt(0).toUpperCase();
+    setTitle();
+    renderTools();
   }
 
-  async function loadTurns() {
-    if (!chatId) return;
+  // ---------- chat switching ----------
+  function resetView() {
+    if (source) source.close();
+    source = null;
+    replays.forEach(function (es) { es.close(); });
+    replays.clear();
+    runs = new Map();
+    pendingTurn = null;
+    emptyEl = null;
+    convo.replaceChildren();
+    updateSession();
+  }
+
+  function readHash() {
+    const m = /(?:^#|&)chat=([^&]+)/.exec(location.hash || '');
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch (err) { return ''; }
+  }
+
+  function setHash(id) {
+    const want = id ? '#chat=' + encodeURIComponent(id) : '';
+    if (location.hash === want || (!want && !location.hash)) return;
     try {
-      const res = await fetch('/api/chats/' + encodeURIComponent(chatId));
-      if (!res.ok) return;
-      const data = await res.json();
-      transcript.replaceChildren();
-      for (const turn of (data && data.turns) || []) {
-        addTurn(turn.role, turn.text || '');
-      }
+      history.replaceState(null, '', location.pathname + location.search + want);
     } catch (err) {
-      return;
+      location.hash = want;
     }
   }
 
-  document.getElementById('composer').addEventListener('submit', async function (ev) {
-    ev.preventDefault();
-    const text = message.value;
-    if (!text.trim()) return;
-    message.value = '';
-    addTurn('user', text);
-    const payload = chatId ? { text: text, chatId: chatId } : { text: text };
-    const result = await postJson('/api/requests', payload);
-    if (!result.ok) {
-      const messageText = result.data && result.data.message ? result.data.message : 'request failed';
-      transcript.append(el('div', 'err', messageText));
-      return;
+  async function go(id) {
+    if (id === chatId && convo.children.length) return;
+    resetView();
+    chatId = id || '';
+    if (chatId) store(CHAT_KEY, chatId);
+    setHash(chatId);
+    setTitle();
+    updateShare();
+    renderRecents();
+    if (!chatId) { showEmpty(); return; }
+    await loadHistory();
+    if (id !== chatId) return;
+    showEmpty();
+    await subscribe();
+  }
+
+  function newChat() {
+    closeSide();
+    resetView();
+    chatId = '';
+    store(CHAT_KEY, '');
+    setHash('');
+    setTitle();
+    updateShare();
+    renderRecents();
+    showEmpty();
+    message.focus();
+  }
+  $('new-chat').addEventListener('click', newChat);
+
+  window.addEventListener('hashchange', function () {
+    const id = readHash();
+    if (id && id !== chatId) go(id);
+  });
+
+  // ---------- composer ----------
+  function grow() {
+    message.style.height = 'auto';
+    message.style.height = Math.min(message.scrollHeight, 240) + 'px';
+    sendBtn.classList.toggle('ready', message.value.trim().length > 0);
+  }
+  message.addEventListener('input', grow);
+  message.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      send();
     }
-    if (result.data && result.data.chatId && result.data.chatId !== chatId) {
-      chatId = result.data.chatId;
-      localStorage.setItem(chatKey, chatId);
-      subscribe();
+  });
+  $('composer').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    send();
+  });
+
+  let sending = false;
+  async function send() {
+    const text = message.value;
+    if (!text.trim() || sending) return;
+    sending = true;
+    try {
+      message.value = '';
+      grow();
+      closeTools();
+      const fresh = !chatId;
+      if (fresh) {
+        chatId = newId();
+        store(CHAT_KEY, chatId);
+        setHash(chatId);
+        updateShare();
+      }
+      const sent = chatId;
+      remember(sent, text);
+      setTitle();
+      addUser(text);
+      const turn = makeTurn();
+      pendingTurn = turn;
+      scroller.scrollTop = scroller.scrollHeight;
+      if (fresh) {
+        await subscribe();
+        if (chatId !== sent) return;
+      }
+      const result = await postJson('/api/requests', { text: text, chatId: sent });
+      // The user may have switched chats while this was in flight.
+      if (chatId !== sent) return;
+      if (!result.ok) {
+        if (pendingTurn === turn) pendingTurn = null;
+        turn.reply.className = 'note-err';
+        turn.reply.textContent = errText(result, 'Request failed');
+        return;
+      }
+      const data = result.data || {};
+      if (typeof data.runId === 'string' && pendingTurn === turn) getRun(data.runId);
+    } finally {
+      sending = false;
+    }
+  }
+
+  // ---------- tools popover ----------
+  function renderTools() {
+    toolsPop.replaceChildren();
+    function section(label, items, kind) {
+      if (!items.length) return;
+      toolsPop.append(el('div', 'pop-label', label));
+      for (const item of items) {
+        const b = el('button', 'pop-item');
+        b.type = 'button';
+        b.append(el('span', 'pop-name', item.name || ''));
+        if (item.description) b.append(el('span', 'pop-desc', item.description));
+        b.addEventListener('click', function () {
+          const prefix = 'Use the ' + item.name + ' ' + kind + ': ';
+          if (!message.value.startsWith(prefix)) message.value = prefix + message.value;
+          grow();
+          closeTools();
+          message.focus();
+        });
+        toolsPop.append(b);
+      }
+    }
+    section('Skills', agent.skills || [], 'skill');
+    section('Workflows', agent.workflows || [], 'workflow');
+    if (!toolsPop.children.length) toolsPop.append(el('div', 'pop-empty', 'This agent has no skills or workflows.'));
+  }
+  function closeTools() {
+    toolsPop.hidden = true;
+    toolsBtn.setAttribute('aria-expanded', 'false');
+  }
+  toolsBtn.addEventListener('click', function () {
+    const open = toolsPop.hidden;
+    toolsPop.hidden = !open;
+    toolsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      const first = toolsPop.querySelector('button');
+      if (first) first.focus();
+    }
+  });
+  document.addEventListener('click', function (ev) {
+    if (toolsPop.hidden) return;
+    if (toolsPop.contains(ev.target) || toolsBtn.contains(ev.target)) return;
+    closeTools();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !toolsPop.hidden) {
+      closeTools();
+      toolsBtn.focus();
     }
   });
 
+  // ---------- boot ----------
+  chats = readIndex();
+  renderTools();
+  renderRecents();
+  updateSession();
+  grow();
   loadAgent();
-  loadTurns().finally(subscribe);
+  go(readHash() || load(CHAT_KEY) || '').then(backfill);
 })();
 </script>
 </body>
