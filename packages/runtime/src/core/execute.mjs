@@ -62,6 +62,35 @@ function cantDoAnswer(reason) {
 }
 
 /**
+ * The chat reply for a finished workflow. A workflow may return `{ answer }`
+ * to word it itself; otherwise its output is summarised without a brain call.
+ * @param {string} name
+ * @param {{ status: string, output?: unknown, error?: { code?: string, message?: string } }} result
+ * @returns {string | null}
+ */
+export function workflowAnswer(name, result) {
+  if (result.status === 'done') {
+    const output = result.output;
+    if (output && typeof output === 'object' && typeof output.answer === 'string') return output.answer;
+    const detail = summariseOutput(output);
+    return detail ? `Done: ${name} — ${detail}` : `Done: ${name}.`;
+  }
+  const why = result.error?.message || result.error?.code || 'unknown reason';
+  if (result.status === 'failed') return `Couldn't finish ${name}: ${why}`;
+  if (result.status === 'paused') return `Paused ${name}: ${why}`;
+  return null;
+}
+
+/** @param {unknown} output */
+function summariseOutput(output) {
+  if (output == null) return '';
+  if (typeof output !== 'object') return String(output).slice(0, 500);
+  const parts = Object.entries(output).map(([key, value]) =>
+    `${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`);
+  return parts.join(', ').slice(0, 500);
+}
+
+/**
  * Run one queued request to completion: triage, chat, skill, or workflow.
  * Job benches are removed after done or failed unless `config.bench.keepJobs`.
  * Chat benches stay.
@@ -192,7 +221,7 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
         if (decision.kind === 'none') return finishCantDo(decision.reason);
         if (decision.kind === 'chat') return runChat(text);
         if (decision.kind === 'skill') return runSkill(decision.name, text);
-        if (decision.kind === 'workflow') return runFlow(decision.name, decision.input);
+        if (decision.kind === 'workflow') return runFlow(decision.name, decision.input, text);
         return finishCantDo('unknown triage reply');
       }
       if (kind === 'chat') return runChat(inputText(run));
@@ -282,8 +311,9 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
     /**
      * @param {string} name
      * @param {unknown} input
+     * @param {string | null} [text] the user message, when the run came from chat
      */
-    async function runFlow(name, input) {
+    async function runFlow(name, input, text = null) {
       const workflow = agent.workflows?.get(name);
       if (!workflow) {
         return {
@@ -291,12 +321,21 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
           error: { code: 'internal', message: `unknown workflow "${name ?? ''}"` },
         };
       }
-      return runWorkflow({
+      const result = await runWorkflow({
         ...shared,
         workflow,
         input,
         waitFor: (question) => ctl.waitFor(question),
       });
+      // Tell the user how it ended; otherwise the chat shows nothing after sign-off.
+      const answer = workflowAnswer(name, result);
+      if (answer) {
+        emit({ type: 'answer', text: answer });
+        if (typeof run.chatId === 'string' && (result.status === 'done' || result.status === 'failed')) {
+          recordExchange(run.chatId, text ?? `Run workflow ${name}`, answer);
+        }
+      }
+      return result;
     }
   };
 }

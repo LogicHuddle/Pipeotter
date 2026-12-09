@@ -446,3 +446,42 @@ test('job bench removed after done; chat bench kept', async (t) => {
   assert.equal(fs.existsSync(path.join(chatDir, '.active')), true);
   assert.equal(fs.existsSync(jobDir), false);
 });
+
+test('finished workflow tells the user how it ended', async (t) => {
+  const ctx = await setup(t, {
+    maker: [{ title: 'Rainy day' }, { title: 'Sunny day' }],
+    checker: [verdict(true, 'ok'), verdict(true, 'ok')],
+  });
+  const signed = {
+    id: 'run-note-signed', kind: 'workflow', name: 'note-day',
+    input: { topic: 'rain' }, chatId: 'chat-note', caps: null, session: null,
+  };
+  insertRun(ctx.store, signed);
+  const ctl = makeCtl({ waitFor: async () => 'signed' });
+  const done = await ctx.executor(signed, ctl);
+  assert.deepEqual(done, { status: 'done', output: { title: 'Rainy day' } });
+  const answer = ctl.emitted.find((event) => event.type === 'answer');
+  assert.equal(answer?.text, 'Done: note-day — title: Rainy day');
+  assert.deepEqual(
+    ctx.recall.turns('chat-note').map((turn) => turn.text),
+    ['Run workflow note-day', 'Done: note-day — title: Rainy day'],
+  );
+
+  const denied = { ...signed, id: 'run-note-denied', seq: 2, chatId: null };
+  insertRun(ctx.store, denied);
+  const deniedCtl = makeCtl({ waitFor: async () => 'denied' });
+  const failed = await ctx.executor(denied, deniedCtl);
+  assert.equal(failed.status, 'failed');
+  const deniedAnswer = deniedCtl.emitted.find((event) => event.type === 'answer');
+  assert.match(deniedAnswer?.text ?? '', /^Couldn't finish note-day: /);
+});
+
+test('workflow may word its own answer', async () => {
+  const { workflowAnswer } = await import('../src/core/execute.mjs');
+  assert.equal(
+    workflowAnswer('w', { status: 'done', output: { answer: 'Saved it.', title: 'x' } }),
+    'Saved it.',
+  );
+  assert.equal(workflowAnswer('w', { status: 'done', output: null }), 'Done: w.');
+  assert.equal(workflowAnswer('w', { status: 'paused', error: { code: 'caps:cost' } }), 'Paused w: caps:cost');
+});
