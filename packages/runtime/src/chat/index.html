@@ -885,6 +885,9 @@
 
   function showSignoff(run, tool, args) {
     if (run.asks.signoff) return;
+    if (!run.answered && !looksProse(run.text)) {
+      setReply(run, 'I’d like to run ' + String(tool || 'a tool') + '. Okay to go ahead?');
+    }
     const box = el('div', 'ask');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', 'Sign-off needed');
@@ -923,6 +926,7 @@
 
   function showInput(run, question, payload) {
     if (run.asks.input) return;
+    if (!run.answered && !looksProse(run.text)) setReply(run, 'I need your input to continue.');
     const box = el('form', 'ask');
     box.setAttribute('aria-label', 'Input needed');
     const head = el('div', 'ask-head', question || 'Doot needs your input');
@@ -965,6 +969,11 @@
   }
 
   // ---------- events ----------
+  function looksProse(text) {
+    const t = String(text || '').trim();
+    return t !== '' && t[0] !== '{' && t[0] !== '[';
+  }
+
   function setReply(run, text) {
     stick(function () {
       run.turn.reply.className = 'reply';
@@ -1024,7 +1033,8 @@
             run.text = '';
           }
           run.text += String(event.text || '');
-          setReply(run, run.text);
+          // Structured model output (plans, decisions) is JSON; it belongs in the step log, not the reply.
+          if (looksProse(run.text)) setReply(run, run.text);
         }
       }
     } else if (type === 'answer') {
