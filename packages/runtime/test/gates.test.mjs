@@ -509,7 +509,8 @@ test('run receives sh bound to bench', async () => {
       signal: ac.signal,
     });
     assert.equal(r.ok, true);
-    assert.equal(r.value, benchDir);
+    // Compare real paths: on macOS the temp dir /var is a symlink to /private/var.
+    assert.equal(r.value, await fs.realpath(benchDir));
     assert.ok(seen);
     assert.equal(seen.bench, benchDir);
     assert.equal(seen.signal, ac.signal);
