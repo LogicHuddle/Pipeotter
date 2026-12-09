@@ -210,8 +210,11 @@
   .step-label { color: var(--ink-2); overflow-wrap: anywhere; }
   .step-args { font-family: var(--mono); font-size: 12px; color: var(--soft); white-space: pre-wrap; word-break: break-word; }
   .more {
-    align-self: flex-start; padding: 0; min-height: 24px; border: 0; background: transparent;
+    align-self: flex-start; padding: 0; min-height: 40px; border: 0; background: transparent;
     color: var(--accent); font-size: 12px;
+  }
+  .step-cost {
+    flex: none; margin-left: auto; padding-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--muted);
   }
   .act-foot {
     display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 14px; border-top: 1px solid var(--line-soft);
@@ -284,6 +287,10 @@
     .bubble { max-width: 92%; }
     .empty { padding: 40px 0 10px; }
     .empty h2 { font-size: 26px; }
+  }
+  @media (max-width: 600px) {
+    .act-title { white-space: nowrap; }
+    .act-count { order: 10; flex-basis: 100%; padding-left: 28px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
@@ -384,6 +391,7 @@
   let runs = new Map();
   let pendingTurn = null;
   let emptyEl = null;
+  const replays = new Set();
 
   // ---------- helpers ----------
   function el(tag, className, text) {
@@ -667,9 +675,13 @@
     hideEmpty();
     const row = el('div', 'doot-row');
     const body = el('div', 'doot-body');
-    body.append(el('p', 'reply', text));
+    const reply = el('p', 'reply', text);
+    const asks = el('div', 'doot-asks');
+    asks.style.display = 'contents';
+    body.append(reply, asks);
     row.append(avatar(), body);
     convo.append(row);
+    return { row: row, body: body, reply: reply, asks: asks };
   }
 
   function makeTurn() {
@@ -741,14 +753,19 @@
   }
 
   function getRun(runId) {
-    let run = runs.get(runId);
-    if (run) return run;
+    const found = runs.get(runId);
+    if (found) return found;
     const turn = pendingTurn || makeTurn();
     pendingTurn = null;
-    run = {
-      id: runId, turn: turn, text: '', answered: false, status: 'running', waitKind: '',
-      costUsd: 0, tokens: 0, toolCalls: 0, steps: 0, start: Date.now(), end: 0,
-      open: true, userSet: false, planRow: null, signRow: null, hadError: false,
+    return createRun(runId, turn);
+  }
+
+  function createRun(runId, turn) {
+    const run = {
+      id: runId, turn: turn, text: '', callId: null, answered: false, status: 'running', waitKind: '',
+      costUsd: 0, tokens: 0, toolCalls: 0, steps: 0, start: Date.now(), end: 0, fromHistory: false,
+      open: true, userSet: false, planRow: null, signRow: null, signPending: false, hadError: false,
+      lastStep: null, pendingCost: 0, seen: new Set(),
       asks: { signoff: null, input: null },
     };
     run.ui = makeCard(run);
@@ -773,7 +790,7 @@
     run.ui.fCost.textContent = money(run.costUsd);
     run.ui.fTokens.textContent = tokensText(run.tokens);
     run.ui.fTools.textContent = String(run.toolCalls);
-    run.ui.fTime.textContent = duration((run.end || Date.now()) - run.start);
+    run.ui.fTime.textContent = duration((run.end || run.pausedAt || Date.now()) - run.start);
     if (!run.userSet) run.open = !terminal(run);
     paintOpen(run);
     if (!run.text && !run.answered) {
@@ -792,12 +809,34 @@
     const argsEl = el('code', 'step-args');
     argsEl.hidden = true;
     main.append(argsEl);
-    row.append(main);
-    const handle = { row: row, label: labelEl, args: argsEl, main: main, more: null };
+    const costEl = el('span', 'step-cost', '—');
+    row.append(main, costEl);
+    const handle = { row: row, label: labelEl, args: argsEl, main: main, more: null, costEl: costEl, cost: 0 };
     setArgs(handle, args, opts && opts.expandable);
     stick(function () { run.ui.list.append(row); });
     run.steps += 1;
+    // Sign-off rows cost nothing themselves; model spend belongs to the step that asked.
+    if (kind !== 'sign-off') run.lastStep = handle;
+    if (run.pendingCost > 0 && kind !== 'sign-off') {
+      addStepCost(handle, run.pendingCost);
+      run.pendingCost = 0;
+    }
     return handle;
+  }
+
+  function addStepCost(handle, usd) {
+    handle.cost += usd;
+    handle.costEl.textContent = money(handle.cost);
+  }
+
+  // The cost increase since the previous cost event goes to the latest step added before it.
+  function onCost(run, usd) {
+    const delta = usd - run.costUsd;
+    if (delta > 0) {
+      if (run.lastStep) addStepCost(run.lastStep, delta);
+      else run.pendingCost += delta;
+    }
+    run.costUsd = usd;
   }
 
   function setArgs(handle, args, expandable) {
@@ -825,6 +864,18 @@
   }
 
   // ---------- sign-off and input cards ----------
+  function openSign(run, tool, args) {
+    if (run.signRow && run.signPending) return;
+    run.signRow = addStep(run, 'sign-off', 'Waiting for you',
+      String(tool || '') + ' ' + compactJson(args === undefined ? {} : args));
+    run.signPending = true;
+  }
+  function settleSign(run, decision) {
+    if (!run.signRow || !run.signPending) return;
+    run.signPending = false;
+    run.signRow.label.textContent = decision === 'signed' ? 'Approved by you' : 'Denied by you';
+  }
+
   function clearAsk(run, kind) {
     const node = run.asks[kind];
     if (!node) return;
@@ -856,7 +907,7 @@
       err.textContent = '';
       const result = await postJson('/api/runs/' + encodeURIComponent(run.id) + '/signoff', { decision: decision });
       if (result.ok) {
-        if (run.signRow) run.signRow.label.textContent = decision === 'signed' ? 'Approved by you' : 'Denied by you';
+        settleSign(run, decision);
         clearAsk(run, 'signoff');
         return;
       }
@@ -889,6 +940,7 @@
     field.id = fieldId;
     field.autocomplete = 'off';
     field.placeholder = 'Your answer';
+    if (payload && payload.proposal !== undefined) field.value = compactJson(payload.proposal);
     const go = el('button', 'primary', 'Send answer');
     go.type = 'submit';
     const err = el('span', 'ask-err');
@@ -900,7 +952,9 @@
       go.disabled = true;
       field.disabled = true;
       err.textContent = '';
-      const result = await postJson('/api/runs/' + encodeURIComponent(run.id) + '/answer', { value: field.value });
+      let value = field.value;
+      try { value = JSON.parse(field.value); } catch (parseErr) { value = field.value; }
+      const result = await postJson('/api/runs/' + encodeURIComponent(run.id) + '/answer', { value: value });
       if (result.ok) { clearAsk(run, 'input'); return; }
       err.textContent = errText(result, 'Answer failed');
       go.disabled = false;
@@ -924,9 +978,11 @@
     run.waitKind = waiting && waiting.kind ? waiting.kind : '';
     if (waiting && waiting.kind === 'signoff') {
       const payload = waiting.payload || {};
+      openSign(run, payload.tool, payload.args);
       showSignoff(run, payload.tool, payload.args);
     } else {
       clearAsk(run, 'signoff');
+      if (run.signPending && terminal(run)) settleSign(run, run.status === 'done' ? 'signed' : 'denied');
     }
     if (waiting && waiting.kind === 'input') showInput(run, waiting.question, waiting.payload);
     else clearAsk(run, 'input');
@@ -937,18 +993,36 @@
     }
     if (terminal(run) && !run.end) run.end = Date.now();
     if (!terminal(run)) run.end = 0;
+    // The clock stops while the run waits on the user.
+    if (run.status === 'waiting') { if (!run.pausedAt) run.pausedAt = Date.now(); }
+    else run.pausedAt = 0;
+  }
+
+  function eventTime(run, event) {
+    const t = run.fromHistory && event.at ? Date.parse(event.at) : NaN;
+    return Number.isFinite(t) ? t : Date.now();
   }
 
   function onEvent(event) {
     if (!event || typeof event !== 'object' || typeof event.runId !== 'string') return;
     if (event.chatId && chatId && event.chatId !== chatId) return;
     const run = getRun(event.runId);
+    if (event.seq != null) {
+      const seq = Number(event.seq);
+      if (run.seen.has(seq)) return;
+      run.seen.add(seq);
+    }
     const type = event.type;
     if (type === 'run') {
       onRun(run, event);
     } else if (type === 'thinking') {
       if (event.role === 'maker' || !event.role) {
         if (!run.answered) {
+          const callId = event.callId == null ? null : String(event.callId);
+          if (callId !== run.callId) {
+            run.callId = callId;
+            run.text = '';
+          }
           run.text += String(event.text || '');
           setReply(run, run.text);
         }
@@ -958,16 +1032,16 @@
       run.text = String(event.text || '');
       setReply(run, run.text);
       addStep(run, 'done', clip(run.text.replace(/\s+/g, ' '), 140) || 'Replied');
-      if (!run.end) run.end = Date.now();
+      if (!run.end) run.end = eventTime(run, event);
     } else if (type === 'cost') {
       const usd = Number(event.costUsd);
       const tok = Number(event.tokens);
-      if (Number.isFinite(usd)) run.costUsd = usd;
+      if (Number.isFinite(usd)) onCost(run, usd);
       if (Number.isFinite(tok)) run.tokens = tok;
     } else if (type === 'plan') {
       const steps = Array.isArray(event.steps) ? event.steps : [];
       const lines = steps.map(function (s, i) {
-        const mark = s && s.state === 'done' ? '[x] ' : s && s.state === 'current' ? '[>] ' : s && s.state === 'failed' ? '[!] ' : '[ ] ';
+        const mark = s && s.state === 'done' ? '✓ ' : s && s.state === 'current' ? '→ ' : s && s.state === 'failed' ? '! ' : '· ';
         return mark + (s && s.goal ? s.goal : String(i + 1));
       }).join('\n');
       const label = 'Planned ' + steps.length + (steps.length === 1 ? ' step' : ' steps');
@@ -991,12 +1065,14 @@
     } else if (type === 'tool_result') {
       let label = String(event.tool || 'result') + (event.ok ? ' ran' : ' failed');
       if (event.denied && event.denied.reason) label = String(event.tool || 'tool') + ' denied: ' + event.denied.reason;
+      if (run.signPending) settleSign(run, event.denied && event.denied.reason === 'signoff_denied' ? 'denied' : 'signed');
       addStep(run, 'result', label, String(event.preview == null ? '' : event.preview), { expandable: true });
     } else if (type === 'check') {
       addStep(run, 'check', (event.target ? event.target + ' ' : '') + (event.approved ? 'approved' : 'rejected'), event.feedback ? String(event.feedback) : '');
     } else if (type === 'signoff') {
-      run.signRow = addStep(run, 'sign-off', 'Waiting for you', String(event.tool || '') + ' ' + compactJson(event.args === undefined ? {} : event.args));
-      showSignoff(run, event.tool, event.args);
+      openSign(run, event.tool, event.args);
+      // Replayed runs show the card only if the run row says it is still waiting.
+      if (!run.fromHistory) showSignoff(run, event.tool, event.args);
     } else if (type === 'compact') {
       addStep(run, 'compact', 'Compacted context from ' + String(event.from) + ' to ' + String(event.to) + ' chars');
     } else if (type === 'build') {
@@ -1013,11 +1089,15 @@
 
   setInterval(function () {
     runs.forEach(function (run) {
-      if (!terminal(run)) run.ui.fTime.textContent = duration(Date.now() - run.start);
+      if (!terminal(run) && !run.pausedAt) run.ui.fTime.textContent = duration(Date.now() - run.start);
     });
   }, 1000);
 
   // ---------- streaming ----------
+  function parsePulse(ev) {
+    try { return JSON.parse(ev.data); } catch (err) { return null; }
+  }
+
   function subscribe() {
     return new Promise(function (resolve) {
       if (source) source.close();
@@ -1026,37 +1106,181 @@
       const es = new EventSource('/api/pulse?chatId=' + encodeURIComponent(chatId));
       source = es;
       let settled = false;
+      let opens = 0;
       function done() { if (!settled) { settled = true; resolve(); } }
-      es.addEventListener('open', done);
+      es.addEventListener('open', function () {
+        opens += 1;
+        done();
+        // After a reconnect, events may have been missed: re-read every unfinished run.
+        if (opens > 1 && source === es) refreshOpenRuns();
+      });
       setTimeout(done, 1500);
       es.addEventListener('pulse', function (ev) {
         if (source !== es) return;
-        let event;
-        try { event = JSON.parse(ev.data); } catch (err) { return; }
-        onEvent(event);
+        const event = parsePulse(ev);
+        if (event) onEvent(event);
       });
     });
   }
 
-  async function loadTurns() {
-    if (!chatId) return;
+  function applyRow(run, row) {
+    if (!row || runs.get(run.id) !== run) return;
+    onEvent({ type: 'run', runId: run.id, status: row.status, waiting: row.waiting || null, error: row.error || null });
+  }
+
+  async function refreshRun(run) {
     const forChat = chatId;
     try {
-      const res = await fetch('/api/chats/' + encodeURIComponent(forChat));
-      if (!res.ok || forChat !== chatId) return;
-      const data = await res.json();
+      const res = await fetch('/api/runs/' + encodeURIComponent(run.id));
+      if (!res.ok) return;
+      const row = await res.json();
       if (forChat !== chatId) return;
-      const turns = (data && data.turns) || [];
-      if (!turns.length) return;
-      hideEmpty();
-      for (const turn of turns) {
-        if (turn.role === 'user') addUser(turn.text || '');
-        else addPlainDoot(turn.text || '');
-      }
-      scroller.scrollTop = scroller.scrollHeight;
+      applyRow(run, row);
     } catch (err) {
       return;
     }
+  }
+
+  function refreshOpenRuns() {
+    runs.forEach(function (run) { if (!terminal(run)) refreshRun(run); });
+  }
+
+  // Replays one run's stored events, then settles its state from the run row.
+  function replay(run, row) {
+    const startedTerminal = terminal(run);
+    const es = new EventSource('/api/pulse?runId=' + encodeURIComponent(run.id));
+    replays.add(es);
+    let timer = null;
+    let finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      es.close();
+      if (!replays.has(es)) return;
+      replays.delete(es);
+      if (startedTerminal) applyRow(run, row);
+      else refreshRun(run);
+    }
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(finish, 3000);
+    }
+    arm();
+    es.addEventListener('pulse', function (ev) {
+      if (!replays.has(es) || runs.get(run.id) !== run) return;
+      const event = parsePulse(ev);
+      if (!event || event.runId !== run.id) return;
+      onEvent(event);
+      arm();
+      if (!startedTerminal && terminal(run)) finish();
+    });
+    es.addEventListener('error', function () {
+      if (es.readyState === EventSource.CLOSED) finish();
+    });
+  }
+
+  function attachRun(row, turn, paired) {
+    const run = createRun(row.id, turn);
+    run.fromHistory = true;
+    const created = Date.parse(row.createdAt || '');
+    if (Number.isFinite(created)) run.start = created;
+    if (row.status === 'done' || row.status === 'failed' || row.status === 'paused') {
+      run.status = row.status;
+      const updated = Date.parse(row.updatedAt || '');
+      run.end = Number.isFinite(updated) ? updated : run.start;
+    } else if (row.status === 'waiting') {
+      const updated = Date.parse(row.updatedAt || '');
+      run.pausedAt = Number.isFinite(updated) ? updated : run.start;
+    }
+    // A paired turn already shows the reply text; replayed thinking must not overwrite it.
+    if (paired) {
+      run.answered = true;
+      run.text = turn.reply.textContent;
+    }
+    paintRun(run);
+    return run;
+  }
+
+  async function loadHistory() {
+    if (!chatId) return;
+    const forChat = chatId;
+    let turns = [];
+    let list = [];
+    try {
+      const res = await fetch('/api/chats/' + encodeURIComponent(forChat));
+      if (res.ok) {
+        const data = await res.json();
+        turns = data && Array.isArray(data.turns) ? data.turns : [];
+      }
+    } catch (err) { turns = []; }
+    if (forChat !== chatId) return;
+    try {
+      const res = await fetch('/api/runs?limit=100');
+      if (res.ok) {
+        const data = await res.json();
+        list = Array.isArray(data) ? data : [];
+      }
+    } catch (err) { list = []; }
+    if (forChat !== chatId) return;
+
+    // Oldest first. Only finished-ok runs record turns, so pair `done` runs with
+    // assistant turns from the end (turns are capped to the latest few).
+    const chatRuns = list.filter(function (r) { return r && typeof r.id === 'string' && r.chatId === forChat; }).reverse();
+    const assistants = [];
+    turns.forEach(function (t, i) { if (t && t.role !== 'user') assistants.push(i); });
+    const done = chatRuns.filter(function (r) { return r.status === 'done'; });
+    const k = Math.min(done.length, assistants.length);
+    const pairByTurn = new Map();
+    const paired = new Set();
+    for (let j = 0; j < k; j += 1) {
+      const row = done[done.length - k + j];
+      pairByTurn.set(assistants[assistants.length - k + j], row);
+      paired.add(row.id);
+    }
+    // Other runs (failed, stopped, still going, or done without a turn) get their own turn,
+    // placed before the first user turn recorded after they started.
+    const truncated = turns.length >= 20;
+    let cutoff = '';
+    if (truncated) {
+      const firstPaired = chatRuns.find(function (r) { return paired.has(r.id); });
+      cutoff = firstPaired ? String(firstPaired.createdAt || '') : String((turns[0] && turns[0].at) || '');
+    }
+    const before = new Map();
+    const tail = [];
+    for (const row of chatRuns) {
+      if (paired.has(row.id)) continue;
+      const created = String(row.createdAt || '');
+      if (truncated && created < cutoff) continue;
+      const idx = turns.findIndex(function (t) { return t && t.role === 'user' && String(t.at || '') > created; });
+      if (idx < 0) tail.push(row);
+      else {
+        if (!before.has(idx)) before.set(idx, []);
+        before.get(idx).push(row);
+      }
+    }
+
+    const replayed = [];
+    function orphan(row) {
+      const text = row.input && typeof row.input.text === 'string' ? row.input.text : '';
+      if (text) addUser(text);
+      replayed.push([attachRun(row, makeTurn(), false), row]);
+    }
+    if (turns.length || chatRuns.length) hideEmpty();
+    turns.forEach(function (turn, i) {
+      (before.get(i) || []).forEach(orphan);
+      if (turn.role === 'user') {
+        addUser(turn.text || '');
+        return;
+      }
+      const view = addPlainDoot(turn.text || '');
+      const row = pairByTurn.get(i);
+      if (row) replayed.push([attachRun(row, view, true), row]);
+    });
+    tail.forEach(orphan);
+    updateSession();
+    scroller.scrollTop = scroller.scrollHeight;
+    for (const pair of replayed) replay(pair[0], pair[1]);
   }
 
   async function loadAgent() {
@@ -1082,6 +1306,8 @@
   function resetView() {
     if (source) source.close();
     source = null;
+    replays.forEach(function (es) { es.close(); });
+    replays.clear();
     runs = new Map();
     pendingTurn = null;
     emptyEl = null;
@@ -1115,7 +1341,7 @@
     updateShare();
     renderRecents();
     if (!chatId) { showEmpty(); return; }
-    await loadTurns();
+    await loadHistory();
     if (id !== chatId) return;
     showEmpty();
     await subscribe();
@@ -1163,39 +1389,42 @@
     const text = message.value;
     if (!text.trim() || sending) return;
     sending = true;
-    message.value = '';
-    grow();
-    closeTools();
-    if (!chatId) {
-      chatId = newId();
-      store(CHAT_KEY, chatId);
-      setHash(chatId);
-      updateShare();
-      await subscribe();
+    try {
+      message.value = '';
+      grow();
+      closeTools();
+      const fresh = !chatId;
+      if (fresh) {
+        chatId = newId();
+        store(CHAT_KEY, chatId);
+        setHash(chatId);
+        updateShare();
+      }
+      const sent = chatId;
+      remember(sent, text);
+      setTitle();
+      addUser(text);
+      const turn = makeTurn();
+      pendingTurn = turn;
+      scroller.scrollTop = scroller.scrollHeight;
+      if (fresh) {
+        await subscribe();
+        if (chatId !== sent) return;
+      }
+      const result = await postJson('/api/requests', { text: text, chatId: sent });
+      // The user may have switched chats while this was in flight.
+      if (chatId !== sent) return;
+      if (!result.ok) {
+        if (pendingTurn === turn) pendingTurn = null;
+        turn.reply.className = 'note-err';
+        turn.reply.textContent = errText(result, 'Request failed');
+        return;
+      }
+      const data = result.data || {};
+      if (typeof data.runId === 'string' && pendingTurn === turn) getRun(data.runId);
+    } finally {
+      sending = false;
     }
-    remember(chatId, text);
-    setTitle();
-    addUser(text);
-    const turn = makeTurn();
-    pendingTurn = turn;
-    scroller.scrollTop = scroller.scrollHeight;
-    const result = await postJson('/api/requests', { text: text, chatId: chatId });
-    sending = false;
-    if (!result.ok) {
-      if (pendingTurn === turn) pendingTurn = null;
-      turn.reply.className = 'note-err';
-      turn.reply.textContent = errText(result, 'Request failed');
-      return;
-    }
-    const data = result.data || {};
-    if (data.chatId && data.chatId !== chatId) {
-      chatId = data.chatId;
-      store(CHAT_KEY, chatId);
-      setHash(chatId);
-      remember(chatId, text);
-      await subscribe();
-    }
-    if (typeof data.runId === 'string' && pendingTurn === turn) getRun(data.runId);
   }
 
   // ---------- tools popover ----------
