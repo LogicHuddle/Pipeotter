@@ -30,3 +30,15 @@
 6. A skill or workflow sees only the tools it lists.
 
    Tests: `skill uses missing tool`, `workflow uses missing tool`
+
+7. Tools must never execute files from the bench: the bench holds what the
+   brain and the outside world wrote, so a tool that runs it runs untrusted
+   code. A schedule may pre-approve tools (`preapprove: ['write-note']` or
+   `'all'`); pre-approval covers only the listed tools of that schedule's own
+   runs (`source: 'schedule'`). Chat, API, CLI and MCP runs always ask, a tool
+   added to the workflow later is not pre-approved unless listed or `'all'`,
+   and lockdown and `deny` policies always win. Pre-approved sign-offs are
+   recorded as `signoff` events with `preapproved: true` and the schedule
+   name. `doot validate` warns when a pre-approved tool runs commands.
+
+   Tests: `scheduled run with preapprove write-note does not wait and records preapproved`, `'all' pre-approves every irreversible tool`, `tool not listed still waits`, `lockdown beats preapprove`, `deny policy beats preapprove`, `same workflow from chat/api still waits`, `schedule for another workflow does not pre-approve`, `pre-approved tool that runs commands warns`

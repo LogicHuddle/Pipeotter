@@ -104,9 +104,47 @@ function summariseOutput(output) {
  * @param {import('./recall.mjs').Recall} options.recall
  * @param {import('../store/events.mjs').EventLog} options.events
  * @param {{ warn?: (msg: string, fields?: object) => void }} [options.log]
+ * @param {Array<{ name: string, workflow: string, preapprove?: string[] | 'all' }>} [options.schedules]
+ *   Schedule entries (default `config.schedules`). Only a run with `source: 'schedule'`
+ *   whose `schedule` names an entry for the same workflow skips sign-off for that
+ *   entry's `preapprove` tools. The sign-off handler runs after lockdown and
+ *   policies, so those still win.
  * @returns {(run: object, ctl: import('../store/runs.mjs').RunCtl) => Promise<{ status: string, output?: *, error?: { code: string, message: string } }>}
  */
-export function createExecutor({ agent, config, brains, bench, store, recall, events, log }) {
+export function createExecutor({
+  agent,
+  config,
+  brains,
+  bench,
+  store,
+  recall,
+  events,
+  log,
+  schedules = Array.isArray(config.schedules) ? config.schedules : [],
+}) {
+  /**
+   * The schedule whose pre-approval applies to this run, or null.
+   * @param {object} run
+   */
+  function preapprovingSchedule(run) {
+    if (run.source !== 'schedule' || run.kind !== 'workflow') return null;
+    if (typeof run.schedule !== 'string') return null;
+    return schedules.find(
+      (entry) => entry?.name === run.schedule && entry.workflow === run.name,
+    ) ?? null;
+  }
+
+  /**
+   * @param {{ preapprove?: unknown } | null} schedule
+   * @param {string} tool
+   */
+  function isPreapproved(schedule, tool) {
+    if (!schedule) return false;
+    const list = schedule.preapprove;
+    if (list === 'all') return true;
+    return Array.isArray(list) && list.includes(tool);
+  }
+
   /**
    * @param {object} current
    * @returns {string}
@@ -140,10 +178,16 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
       ? await bench.forChat(run.chatId)
       : await bench.forJob(run.id);
     const gateConfig = config.gates && typeof config.gates === 'object' ? config.gates : {};
+    const schedule = preapprovingSchedule(run);
     const gates = createGates({
       ...gateConfig,
       bench,
+      // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
+        if (schedule && isPreapproved(schedule, tool)) {
+          emit({ type: 'signoff', tool, args, preapproved: true, schedule: schedule.name });
+          return 'signed';
+        }
         emit({ type: 'signoff', tool, args });
         return ctl.waitFor({
           kind: 'signoff',

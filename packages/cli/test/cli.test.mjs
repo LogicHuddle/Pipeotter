@@ -153,6 +153,25 @@ Broken format.
   assert.match(bad.stdout, /AGENT\.md format 2 not supported \(expected 1\)/);
 });
 
+test('validate prints warnings after the result line and keeps exit 0', async (t) => {
+  const dir = await copyHello(t);
+  await fs.writeFile(
+    path.join(dir, 'agent.config.mjs'),
+    `import { defineConfig } from '@logichuddle/doot-runtime';
+export default defineConfig({
+  port: 0,
+  schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', input: { topic: 'tea' } }],
+});
+`,
+  );
+  const result = await runCli(['validate', '--dir', dir]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), [
+    '✓ hello-agent is valid (2 tools, 1 skills, 1 workflows)',
+    '! workflow "note-day" is scheduled without pre-approval; irreversible steps will wait for sign-off',
+  ]);
+});
+
 test('new tool creates a file that validates', async (t) => {
   const dir = await copyHello(t);
   const created = await runCli(['new', 'tool', 'ping', '--dir', dir]);

@@ -35,11 +35,15 @@ async function withAgent(t) {
 
   return {
     dir,
-    async start() {
+    /**
+     * @param {{ config?: Record<string, unknown>, Cron?: unknown }} [opts]
+     */
+    async start(opts = {}) {
       const started = await start({
         dir,
-        config: { port: 0 },
+        config: { port: 0, ...opts.config },
         env: { DOOT_MOCK_BRAIN: scriptPath },
+        ...(opts.Cron ? { Cron: opts.Cron } : {}),
       });
       running.push(started);
       return started;
@@ -232,6 +236,57 @@ test('POST /api/workflows/note-day waits for signoff; POST signoff signed → do
   assert.equal(notes.length, 1);
   assert.equal(notes[0].text, 'Tea\n\ntea');
   assert.equal(path.basename(path.dirname(notes[0].file)), created.body.runId);
+});
+
+test('scheduled note-day with preapprove writes note.txt unattended', async (t) => {
+  const agent = await withAgent(t);
+  /** @type {Array<{ pattern: string, fn: () => void }>} */
+  const ticks = [];
+  class FakeCron {
+    /**
+     * @param {string} pattern
+     * @param {() => void} fn
+     */
+    constructor(pattern, fn) {
+      ticks.push({ pattern, fn });
+    }
+
+    stop() {}
+  }
+  const started = await agent.start({
+    Cron: FakeCron,
+    config: {
+      schedules: [
+        {
+          name: 'daily-tea',
+          workflow: 'note-day',
+          cron: '0 9 * * *',
+          input: { topic: 'tea' },
+          preapprove: ['write-note'],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(ticks.map((tick) => tick.pattern), ['0 9 * * *']);
+
+  ticks[0].fn();
+  const [queued] = started.runs.list({ source: 'schedule' });
+  assert.ok(queued, 'the clock tick queued a run');
+  assert.equal(queued.schedule, 'daily-tea');
+
+  const run = await waitRun(
+    started.url,
+    queued.id,
+    (item) => item.status === 'done' || item.status === 'failed' || item.status === 'waiting',
+    'scheduled note-day',
+  );
+  assert.equal(run.status, 'done', JSON.stringify(run.waiting ?? run.error ?? run));
+  assert.deepEqual(run.output, { title: 'Tea' });
+
+  const notes = await noteFiles(agent.dir);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].text, 'Tea\n\ntea');
+  assert.equal(path.basename(path.dirname(notes[0].file)), queued.id);
 });
 
 test('invalid agent refuses to start listing the problem', async (t) => {

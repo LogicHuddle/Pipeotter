@@ -89,7 +89,7 @@ test('registers workflow schedules', () => {
 
   jobs[0].fn();
   assert.deepEqual(submitted, [
-    { kind: 'workflow', name: 'daily-note', input: {} },
+    { kind: 'workflow', name: 'daily-note', input: {}, source: 'schedule', schedule: 'daily-note' },
   ]);
 });
 
@@ -127,7 +127,13 @@ test('config schedules pass input', () => {
   assert.equal(jobs.length, 1);
   jobs[0].fn();
   assert.deepEqual(submitted, [
-    { kind: 'workflow', name: 'note-day', input: { topic: 'standup' } },
+    {
+      kind: 'workflow',
+      name: 'note-day',
+      input: { topic: 'standup' },
+      source: 'schedule',
+      schedule: 'morning',
+    },
   ]);
 });
 
@@ -194,4 +200,36 @@ test('stop stops all', () => {
   assert.equal(jobs.length, 2);
   clock.stop();
   assert.ok(jobs.every((job) => job.instance.stopped));
+});
+test('clock submits source schedule with schedule name', () => {
+  const agent = mockAgent({
+    workflows: [
+      ['wf-a', { meta: { name: 'wf-a', trigger: { schedule: '0 1 * * *' } } }],
+    ],
+  });
+  const { Cron, jobs } = fakeCron();
+  /** @type {object[]} */
+  const submitted = [];
+  const clock = createClock({
+    agent,
+    schedules: [
+      { name: 'nightly', workflow: 'note-day', cron: '0 2 * * *', preapprove: ['write-note'] },
+    ],
+    submit: (req) => {
+      submitted.push(req);
+    },
+    Cron,
+  });
+
+  assert.deepEqual(clock.list(), [
+    { name: 'wf-a', workflow: 'wf-a', cron: '0 1 * * *' },
+    { name: 'nightly', workflow: 'note-day', cron: '0 2 * * *' },
+  ]);
+
+  clock.start();
+  for (const job of jobs) job.fn();
+  assert.deepEqual(submitted, [
+    { kind: 'workflow', name: 'wf-a', input: {}, source: 'schedule', schedule: 'wf-a' },
+    { kind: 'workflow', name: 'note-day', input: {}, source: 'schedule', schedule: 'nightly' },
+  ]);
 });

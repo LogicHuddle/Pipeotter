@@ -134,6 +134,7 @@ function closeServer(server) {
  * @param {unknown[]} [options.drivers]
  * @param {boolean} [options.listen]
  * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {typeof import('croner').Cron} [options.Cron] Cron class for the clock; tests pass a fake to fire ticks by hand.
  * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, stop: () => Promise<void> }>}
  */
 export async function start({
@@ -142,21 +143,23 @@ export async function start({
   drivers,
   listen: shouldListen = true,
   env = process.env,
+  Cron,
 } = {}) {
   const agent = await loadAgent(dir);
-  const validation = validateAgent(agent);
-  if (!validation.ok) {
-    throw new AgentInvalid(validation.problems);
-  }
-
   const config = /** @type {PlainObject} */ (
     resolveConfig(/** @type {PlainObject} */ (deepMerge(agent.config, override)), env)
   );
+  // Validate against the merged config so override schedules are checked too.
+  const validation = validateAgent({ ...agent, config });
+  if (!validation.ok) {
+    throw new AgentInvalid(validation.problems);
+  }
   config.benchDir = path.resolve(dir, String(config.benchDir));
   config.storePath = path.resolve(dir, String(config.storePath));
 
   const driverList = await resolveDrivers(drivers, env);
   const log = createLogger();
+  for (const warning of validation.warnings) log.warn(warning);
   const store = openStore(String(config.storePath));
 
   /** @type {import('node:http').Server | null} */
@@ -196,12 +199,13 @@ export async function start({
     });
     clock = createClock({
       agent,
-      schedules: /** @type {Array<{ name: string, workflow: string, cron: string, input?: Record<string, unknown> }>} */ (
+      schedules: /** @type {Array<{ name: string, workflow: string, cron: string, input?: Record<string, unknown>, preapprove?: string[] | 'all' }>} */ (
         config.schedules ?? []
       ),
       submit: (req) => {
-        runs.submit({ ...req, source: 'schedule', schedule: null });
+        runs.submit(req);
       },
+      ...(Cron ? { Cron } : {}),
       log,
     });
     clock.start();
