@@ -37,21 +37,42 @@ test('forChat touches .active', async () => {
   }
 });
 
-test('sweepChats removes only idle chats', async () => {
+test('forJob touches .active', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
   try {
     const bench = createBench({ root });
-    await bench.forChat('fresh');
-    await bench.forChat('stale');
-    const staleActive = path.join(root, 'chats', 'stale', '.active');
-    const old = new Date(0);
-    await fs.utimes(staleActive, old, old);
+    const dir = await bench.forJob('run-1');
+    const st = await fs.stat(path.join(dir, '.active'));
+    assert.ok(st.isFile());
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
+test('sweep removes job and chat folders older than keepDays only', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  try {
+    const bench = createBench({ root });
+    await bench.forChat('fresh-chat');
+    await bench.forChat('stale-chat');
+    await bench.forJob('fresh-job');
+    await bench.forJob('stale-job');
     const now = Date.now();
-    const removed = await bench.sweepChats({ idleMs: 60_000, now });
-    assert.deepEqual(removed.sort(), [path.join(root, 'chats', 'stale')].sort());
-    await assert.rejects(fs.stat(path.join(root, 'chats', 'stale')));
-    await fs.stat(path.join(root, 'chats', 'fresh'));
+    const old = new Date(now - 31 * 86_400_000);
+    for (const rel of ['chats/stale-chat', 'jobs/stale-job']) {
+      await fs.utimes(path.join(root, rel, '.active'), old, old);
+    }
+    const mid = new Date(now - 29 * 86_400_000);
+    await fs.utimes(path.join(root, 'jobs', 'fresh-job', '.active'), mid, mid);
+
+    const removed = await bench.sweep({ keepDays: 30, now });
+    assert.deepEqual(
+      removed.sort(),
+      [path.join(root, 'chats', 'stale-chat'), path.join(root, 'jobs', 'stale-job')].sort(),
+    );
+    await assert.rejects(fs.stat(path.join(root, 'jobs', 'stale-job')));
+    await fs.stat(path.join(root, 'jobs', 'fresh-job'));
+    await fs.stat(path.join(root, 'chats', 'fresh-chat'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

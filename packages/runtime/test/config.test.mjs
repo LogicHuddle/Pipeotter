@@ -9,6 +9,10 @@ test('resolveConfig deep-merges', () => {
   });
 });
 
+test('resolveConfig default keepDays 30', () => {
+  assert.deepEqual(resolveConfig().bench, { keepDays: 30 });
+});
+
 test('resolveConfig reads DOOT_HOST', () => {
   assert.equal(resolveConfig({}, { DOOT_HOST: '0.0.0.0' }).host, '0.0.0.0');
 });

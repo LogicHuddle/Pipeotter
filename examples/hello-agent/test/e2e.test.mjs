@@ -38,7 +38,7 @@ async function withAgent(t) {
     async start() {
       const started = await start({
         dir,
-        config: { port: 0, bench: { keepJobs: true } },
+        config: { port: 0 },
         env: { DOOT_MOCK_BRAIN: scriptPath },
       });
       running.push(started);

@@ -42,11 +42,22 @@ function checkBrain(spec, role, problems) {
 
 /**
  * @param {Agent} agent
- * @returns {{ ok: boolean, problems: string[] }}
+ * @returns {{ ok: boolean, problems: string[], warnings: string[] }}
  */
 export function validateAgent(agent) {
   /** @type {string[]} */
   const problems = [...agent.problems];
+  /** @type {string[]} */
+  const warnings = [];
+
+  const rawBench = /** @type {Record<string, unknown> | undefined} */ (
+    agent.rawConfig?.bench
+  );
+  if (rawBench && ('keepJobs' in rawBench || 'chatIdleMs' in rawBench)) {
+    warnings.push(
+      'config: bench.keepJobs and bench.chatIdleMs are no longer used; use bench.keepDays',
+    );
+  }
 
   if (agent.meta.format !== 1) {
     problems.push(
@@ -110,5 +121,5 @@ export function validateAgent(agent) {
     }
   }
 
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems, warnings };
 }

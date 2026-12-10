@@ -17,7 +17,7 @@ import { openStore } from './store/db.mjs';
 import { createEventLog } from './store/events.mjs';
 import { createRuns } from './store/runs.mjs';
 
-const SWEEP_MS = 10 * 60 * 1000;
+const SWEEP_MS = 6 * 60 * 60 * 1000;
 const BRAIN_PACKAGE = '@logichuddle/doot-brain-claude-code';
 
 /** @typedef {Record<string, unknown>} PlainObject */
@@ -232,14 +232,16 @@ export async function start({
       );
     }
 
-    const benchConfig = /** @type {{ chatIdleMs: number }} */ (config.bench);
-    sweepTimer = setInterval(() => {
-      bench.sweepChats({ idleMs: benchConfig.chatIdleMs }).catch((err) => {
+    const keepDays = /** @type {{ keepDays: number }} */ (config.bench).keepDays;
+    const sweep = () => {
+      bench.sweep({ keepDays }).catch((err) => {
         log.warn('bench sweep failed', {
           message: err instanceof Error ? err.message : String(err),
         });
       });
-    }, SWEEP_MS);
+    };
+    sweep();
+    sweepTimer = setInterval(sweep, SWEEP_MS);
     if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
 
     let stopped = false;

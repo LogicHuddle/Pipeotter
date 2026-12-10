@@ -27,6 +27,7 @@ function minimalAgent(overrides = {}) {
     },
     identity: '# Who you are',
     config: {},
+    rawConfig: {},
     tools: new Map(),
     skills: new Map(),
     workflows: new Map(),
@@ -181,4 +182,17 @@ test('hello-agent fixture is ok', async () => {
   const agent = await loadAgent(basicDir);
   const result = validateAgent(agent);
   assert.deepEqual(result, { ok: true, problems: [] });
+});
+
+test('old keepJobs gives a warning, not a problem', () => {
+  const warning =
+    'config: bench.keepJobs and bench.chatIdleMs are no longer used; use bench.keepDays';
+  const old = minimalAgent({ rawConfig: { bench: { keepJobs: true } } });
+  const result = validateAgent(old);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.warnings, [warning]);
+  const idle = validateAgent(minimalAgent({ rawConfig: { bench: { chatIdleMs: 5 } } }));
+  assert.deepEqual(idle.warnings, [warning]);
+  assert.deepEqual(validateAgent(minimalAgent()).warnings, []);
 });

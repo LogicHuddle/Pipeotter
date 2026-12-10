@@ -92,14 +92,14 @@ function summariseOutput(output) {
 
 /**
  * Run one queued request to completion: triage, chat, skill, or workflow.
- * Job benches are removed after done or failed unless `config.bench.keepJobs`.
+ * Job folders are kept; the folder is touched when the run ends and swept after `config.bench.keepDays`.
  * Chat benches stay.
  *
  * @param {object} options
  * @param {object} options.agent
  * @param {object} options.config
  * @param {{ ask: (spec: string, req: object) => Promise<object> }} options.brains
- * @param {{ forChat: (chatId: string) => Promise<string>, forJob: (runId: string) => Promise<string>, remove: (dir: string) => Promise<void> }} options.bench
+ * @param {{ forChat: (chatId: string) => Promise<string>, forJob: (runId: string) => Promise<string>, touch: (dir: string) => Promise<void> }} options.bench
  * @param {import('../store/db.mjs').Store} options.store
  * @param {import('./recall.mjs').Recall} options.recall
  * @param {import('../store/events.mjs').EventLog} options.events
@@ -208,20 +208,13 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
       });
     }
 
-    if (
-      !run.chatId
-      && config.bench?.keepJobs !== true
-      && (result.status === 'done' || result.status === 'failed')
-    ) {
-      try {
-        await bench.remove(benchDir);
-      } catch (err) {
-        log?.warn?.('bench remove failed', {
-          runId: run.id,
-          message: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+    try {
+      await bench.touch(benchDir);
+    } catch (err) {
+      log?.warn?.('bench touch failed', {
+        runId: run.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return result;
 

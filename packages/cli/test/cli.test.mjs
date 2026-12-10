@@ -175,7 +175,7 @@ test('run note-day --yes writes note and prints title', async (t) => {
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
     `import { defineConfig } from '@logichuddle/doot-runtime';
-export default defineConfig({ port: 0, bench: { keepJobs: true } });
+export default defineConfig({ port: 0 });
 `,
   );
   const input = path.join(dir, 'input.json');
@@ -199,7 +199,7 @@ test('run without --yes in non-TTY denies and exits 1', async (t) => {
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
     `import { defineConfig } from '@logichuddle/doot-runtime';
-export default defineConfig({ port: 0, bench: { keepJobs: true } });
+export default defineConfig({ port: 0 });
 `,
   );
   const input = path.join(dir, 'input.json');

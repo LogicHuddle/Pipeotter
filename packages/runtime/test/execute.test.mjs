@@ -385,7 +385,7 @@ test('signoff emits event and waits', async (t) => {
   assert.deepEqual(result, { status: 'done', output: { title: 'Rainy day' } });
 });
 
-test('job bench removed after done; chat bench kept', async (t) => {
+test('job folder kept after done; chat bench kept', async (t) => {
   /** @type {string | null} */
   let jobDir = null;
   /** @type {string | null} */
@@ -435,7 +435,8 @@ test('job bench removed after done; chat bench kept', async (t) => {
   assert.equal(jobResult.output?.answer, 'Hello Asha');
   assert.ok(jobDir);
   assert.equal(jobDir.includes(`${path.sep}jobs${path.sep}`), true);
-  assert.equal(fs.existsSync(jobDir), false);
+  assert.equal(fs.existsSync(jobDir), true);
+  assert.equal(fs.existsSync(path.join(jobDir, '.active')), true);
 
   const chatResult = await ctx.executor(chat, makeCtl());
   assert.equal(chatResult.status, 'done');
@@ -444,7 +445,7 @@ test('job bench removed after done; chat bench kept', async (t) => {
   assert.equal(chatDir.includes(`${path.sep}chats${path.sep}`), true);
   assert.equal(fs.existsSync(chatDir), true);
   assert.equal(fs.existsSync(path.join(chatDir, '.active')), true);
-  assert.equal(fs.existsSync(jobDir), false);
+  assert.equal(fs.existsSync(jobDir), true);
 });
 
 test('finished workflow tells the user how it ended', async (t) => {
