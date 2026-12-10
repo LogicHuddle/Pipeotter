@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Validate the example agent
+        run: node packages/cli/bin/doot.mjs validate --dir examples/hello-agent
+      - name: Scaffold and validate a new agent
+        run: bash scripts/ci-scaffold-check.sh
+      - name: Docker smoke test
+        run: bash docker/smoke.sh

@@ -92,3 +92,34 @@ test('setVersion rejects bad versions', async () => {
     await assert.rejects(setVersion(root, v), /invalid version/);
   }
 });
+
+test('ci runs on PRs and pushes to main', async () => {
+  const ci = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(ci, /^name: CI$/m);
+  assert.match(ci, /^ {2}test:$/m);
+  assert.match(ci, /pull_request:\n\s+branches: \[main\]/);
+  assert.match(ci, /push:\n\s+branches: \[main\]/);
+  for (const s of [
+    'node-version: 22',
+    'npm ci',
+    'npm test',
+    'doot.mjs validate --dir examples/hello-agent',
+    'bash scripts/ci-scaffold-check.sh',
+    'bash docker/smoke.sh',
+  ]) {
+    assert.ok(ci.includes(s), `ci.yml missing: ${s}`);
+  }
+});
+
+test('ci never references a Claude token', async () => {
+  const ci = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.ok(!ci.includes('CLAUDE_CODE_OAUTH_TOKEN'));
+  assert.ok(!ci.includes('ANTHROPIC_API_KEY'));
+});
+
+test('README explains creating an agent', async () => {
+  const readme = await readFile(path.join(root, 'README.md'), 'utf8');
+  for (const s of ['Create your first agent', 'npm create @logichuddle/doot-agent', 'npx doot doctor', 'npx doot dev', 'Node 22', 'SAFETY.md']) {
+    assert.ok(readme.includes(s), `README missing: ${s}`);
+  }
+});
