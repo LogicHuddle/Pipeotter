@@ -2,16 +2,27 @@
   "name": "@logichuddle/doot-cli",
   "version": "0.1.0",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "doot": "bin/doot.mjs"
-  },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
   },
   "dependencies": {
     "@logichuddle/doot-runtime": "0.1.0",
     "@logichuddle/doot-testing": "0.1.0",
     "commander": "^14"
+  },
+  "files": [
+    "bin",
+    "src",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

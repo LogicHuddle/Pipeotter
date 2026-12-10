@@ -2,11 +2,23 @@
   "name": "@logichuddle/create-doot-agent",
   "version": "0.1.0",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "directory": "packages/create-agent"
+  },
   "bin": {
     "create-doot-agent": "bin/create.mjs"
   },
+  "files": [
+    "bin",
+    "src",
+    "template",
+    "LICENSE",
+    "NOTICE"
+  ],
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+    "access": "public"
   }
 }

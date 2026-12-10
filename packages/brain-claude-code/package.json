@@ -2,14 +2,25 @@
   "name": "@logichuddle/doot-brain-claude-code",
   "version": "0.1.0",
   "type": "module",
-  "license": "UNLICENSED",
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "directory": "packages/brain-claude-code"
   },
   "exports": {
     ".": "./src/index.mjs"
   },
   "dependencies": {
     "zod": "^4.6.7"
+  },
+  "files": [
+    "src",
+    "hooks",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }
