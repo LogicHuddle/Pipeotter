@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
 import { listFiles, tarGz } from '../bench/archive.mjs';
@@ -206,12 +207,13 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   });
 
   /**
-   * Resolve a run's folder under the bench root, or answer the error.
+   * Resolve a run's folder under the bench root, or answer the error. Both
+   * paths are canonicalised so a symlinked folder or parent cannot escape.
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @returns {{ run: import('../store/runs.mjs').Run, dir: string } | null}
+   * @returns {Promise<{ run: import('../store/runs.mjs').Run, dir: string } | null>}
    */
-  function runFolder(req, res) {
+  async function runFolder(req, res) {
     const run = runs.get(req.params.id);
     const root = benchRoot ? path.resolve(benchRoot) : null;
     const dir = run && root ? path.resolve(root, run.folder) : null;
@@ -219,21 +221,23 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
       sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
       return null;
     }
-    let isDir = false;
     try {
-      isDir = statSync(dir).isDirectory();
+      const realDir = await fsp.realpath(dir);
+      const rel = path.relative(await fsp.realpath(root), realDir);
+      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+        sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
+        return null;
+      }
+      if (!(await fsp.stat(realDir)).isDirectory()) throw new Error('not a directory');
+      return { run, dir: realDir };
     } catch {
-      isDir = false;
-    }
-    if (!isDir) {
       sendError(res, 410, 'files_expired', 'files for this run have expired');
       return null;
     }
-    return { run, dir };
   }
 
   app.get('/api/runs/:id/files', async (req, res) => {
-    const found = runFolder(req, res);
+    const found = await runFolder(req, res);
     if (!found) return;
     try {
       res.status(200).json({ files: await listFiles(found.dir) });
@@ -243,7 +247,7 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   });
 
   app.get('/api/runs/:id/download', async (req, res) => {
-    const found = runFolder(req, res);
+    const found = await runFolder(req, res);
     if (!found) return;
     try {
       const body = await tarGz(found.dir);

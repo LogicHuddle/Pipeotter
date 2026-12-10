@@ -875,3 +875,17 @@ test('files and download for an unknown run answer 404', async (t) => {
     assert.equal((await res.json()).error, 'unknown_run');
   }
 });
+
+test('a symlinked run folder is not served (404 unknown_run)', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.symlinkSync(os.tmpdir(), dir);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/${run.id}/${route}`);
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, 'unknown_run');
+  }
+});

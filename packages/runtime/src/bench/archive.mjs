@@ -57,7 +57,7 @@ export async function listFiles(dir) {
  * @param {string} value
  */
 function put(header, offset, length, value) {
-  header.write(value, offset, length, 'latin1');
+  Buffer.from(value, 'utf8').copy(header, offset, 0, length);
 }
 
 /**
@@ -74,13 +74,16 @@ function octal(n, width) {
  * @returns {{ name: string, prefix: string } | null}
  */
 function splitPath(rel) {
-  if (Buffer.byteLength(rel) <= 100) return { name: rel, prefix: '' };
-  for (let i = 0; i < rel.length; i += 1) {
-    if (rel[i] !== '/') continue;
-    const prefix = rel.slice(0, i);
-    const name = rel.slice(i + 1);
-    if (Buffer.byteLength(prefix) > 155) break;
-    if (name && Buffer.byteLength(name) <= 100) return { name, prefix };
+  const bytes = Buffer.from(rel, 'utf8');
+  if (bytes.length <= 100) return { name: rel, prefix: '' };
+  // '/' (0x2f) never occurs inside a multi-byte UTF-8 sequence, so splitting
+  // at it cannot cut a character.
+  for (let i = 0; i < bytes.length && i <= 155; i += 1) {
+    if (bytes[i] !== 0x2f) continue;
+    const nameLen = bytes.length - i - 1;
+    if (nameLen > 0 && nameLen <= 100) {
+      return { name: bytes.subarray(i + 1).toString('utf8'), prefix: bytes.subarray(0, i).toString('utf8') };
+    }
   }
   return null;
 }

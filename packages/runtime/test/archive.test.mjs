@@ -75,3 +75,24 @@ test('tarGz lists paths that cannot fit in SKIPPED.txt', async (t) => {
   assert.equal(fs.readFileSync(path.join(dest, 'ok.txt'), 'utf8'), 'ok');
   assert.equal(fs.readFileSync(path.join(dest, 'SKIPPED.txt'), 'utf8'), `${seg}/${seg}/f.txt\n`);
 });
+
+test('tarGz keeps UTF-8 names intact and never writes dot-dot entries', async (t) => {
+  const dir = tempDir();
+  const out = tempDir();
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(dir, 'café'));
+  fs.writeFileSync(path.join(dir, 'café', '\u012E\u012E.txt'), 'u');
+  fs.mkdirSync(path.join(dir, '\u012E\u012E'));
+  fs.writeFileSync(path.join(dir, '\u012E\u012E', 'x'), 'x');
+  const file = path.join(out, 'x.tar.gz');
+  fs.writeFileSync(file, await tarGz(dir));
+  const dest = path.join(out, 'dest');
+  fs.mkdirSync(dest);
+  await run('tar', ['-xzf', file, '-C', dest]);
+  assert.equal(fs.readFileSync(path.join(dest, 'café', '\u012E\u012E.txt'), 'utf8'), 'u');
+  assert.equal(fs.readFileSync(path.join(dest, '\u012E\u012E', 'x'), 'utf8'), 'x');
+  assert.equal(fs.existsSync(path.join(out, 'x')), false);
+});
