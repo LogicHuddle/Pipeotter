@@ -6,3 +6,5 @@ export { createBrains } from './brains/registry.mjs';
 export { installSkill, scaffoldToolFromScript } from './skills-install.mjs';
 export { readRuns } from './store/runs.mjs';
 export { createEventLog } from './store/events.mjs';
+export { BrainError } from './errors.mjs';
+export { createLogger } from './log.mjs';

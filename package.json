@@ -12,7 +12,10 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 \"packages/*/test/**/*.test.mjs\" \"examples/*/test/**/*.test.mjs\" \"test/**/*.test.mjs\"",
     "test:live": "node --test \"packages/*/test/**/*.live.test.mjs\"",
-    "release:version": "node scripts/set-version.mjs"
+    "release:version": "node scripts/set-version.mjs",
+    "local:pack": "node scripts/local-agent.mjs pack",
+    "local:create": "node scripts/local-agent.mjs create",
+    "local:update": "node scripts/local-agent.mjs update"
   },
   "license": "Apache-2.0"
 }
