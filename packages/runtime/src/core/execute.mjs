@@ -129,6 +129,10 @@ export function createExecutor({
   function preapprovingSchedule(run) {
     if (run.source !== 'schedule' || run.kind !== 'workflow') return null;
     if (typeof run.schedule !== 'string') return null;
+    // A workflow's own `meta.trigger.schedule` runs under the workflow's name and
+    // never gets pre-approval, even if a config schedule borrows that name.
+    const ownSchedule = agent.workflows?.get?.(run.name)?.meta?.trigger?.schedule;
+    if (run.schedule === run.name && ownSchedule != null && ownSchedule !== '') return null;
     return schedules.find(
       (entry) => entry?.name === run.schedule && entry.workflow === run.name,
     ) ?? null;

@@ -43,17 +43,12 @@ function checkBrain(spec, role, problems) {
  */
 
 /**
- * Tools a workflow can call: its own `tools` plus those of the skills it lists.
- * @param {Agent} agent
- * @param {{ meta: { tools?: string[], skills?: string[] } }} workflow
+ * Tools a workflow can call: only its own `meta.tools` (the runner rejects others).
+ * @param {{ meta: { tools?: string[] } }} workflow
  * @returns {Set<string>}
  */
-function toolsUsedBy(agent, workflow) {
-  const used = new Set(workflow.meta.tools ?? []);
-  for (const skillName of workflow.meta.skills ?? []) {
-    for (const tool of agent.skills.get(skillName)?.tools ?? []) used.add(tool);
-  }
-  return used;
+function toolsUsedBy(workflow) {
+  return new Set(workflow.meta.tools ?? []);
 }
 
 /**
@@ -113,9 +108,26 @@ function checkSchedules(agent, problems, warnings) {
     if (cron != null && cron !== '') scheduled.push({ workflow: wname, preapprove: [] });
   }
 
+  /** @type {Map<unknown, number>} */
+  const nameCounts = new Map();
+  for (const entry of configured) {
+    nameCounts.set(entry?.name, (nameCounts.get(entry?.name) ?? 0) + 1);
+  }
+  /** @type {Set<unknown>} */
+  const reportedDuplicates = new Set();
+
   for (const entry of configured) {
     const name = entry?.name;
     const wname = entry?.workflow;
+    if ((nameCounts.get(name) ?? 0) > 1 && !reportedDuplicates.has(name)) {
+      reportedDuplicates.add(name);
+      problems.push(`schedule "${name}": name is used by more than one schedule`);
+    }
+    const owner = agent.workflows.get(name);
+    const ownCron = owner?.meta?.trigger?.schedule;
+    if (ownCron != null && ownCron !== '') {
+      problems.push(`schedule "${name}": name is used by workflow "${name}"'s own schedule`);
+    }
     const workflow = agent.workflows.get(wname);
     if (!workflow) {
       problems.push(`schedule "${name}": unknown workflow "${wname}"`);
@@ -127,7 +139,7 @@ function checkSchedules(agent, problems, warnings) {
       continue;
     }
     if (Array.isArray(preapprove)) {
-      const used = toolsUsedBy(agent, workflow);
+      const used = toolsUsedBy(workflow);
       for (const tool of preapprove) {
         if (!used.has(tool)) {
           problems.push(`schedule "${name}": preapprove lists "${tool}" which the workflow does not use`);
@@ -145,7 +157,7 @@ function checkSchedules(agent, problems, warnings) {
   const preapproved = new Set();
   for (const { workflow: wname, preapprove } of scheduled) {
     const workflow = agent.workflows.get(wname);
-    for (const tool of toolsUsedBy(agent, workflow)) {
+    for (const tool of toolsUsedBy(workflow)) {
       if (!asksForSignoff(agent, tool)) continue;
       if (preapprove === 'all' || preapprove.includes(tool)) {
         preapproved.add(tool);

@@ -541,6 +541,48 @@ test('same workflow from chat/api still waits', async (t) => {
   }
 });
 
+test("workflow-level scheduled run still waits even if a same-named config schedule says 'all'", async (t) => {
+  // Bypasses validation, which rejects this config.
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const workflow = ctx.agent.workflows.get('note-day');
+  ctx.agent.workflows.set('note-day', {
+    ...workflow,
+    meta: { ...workflow.meta, trigger: { ...workflow.meta.trigger, schedule: '0 6 * * *' } },
+  });
+  const run = noteRun('run-own', { schedule: 'note-day' });
+  insertRun(ctx.store, run);
+  /** @type {object | null} */
+  let waited = null;
+  const ctl = makeCtl({
+    async waitFor(spec) {
+      waited = spec;
+      return 'signed';
+    },
+  });
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(waited?.kind, 'signoff');
+  const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+  assert.equal(signoff?.preapproved, undefined);
+});
+
+test('config schedule named like a workflow without its own schedule pre-approves', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-named', { schedule: 'note-day' });
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(ctl.emitted.find((event) => event.type === 'signoff')?.preapproved, true);
+});
+
 test('schedule for another workflow does not pre-approve', async (t) => {
   const ctx = await setup(t, noteScript(), {
     schedules: [{ name: 'daily', workflow: 'other-flow', cron: '0 9 * * *', preapprove: 'all' }],

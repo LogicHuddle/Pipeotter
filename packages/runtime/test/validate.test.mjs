@@ -356,3 +356,55 @@ test('pre-approved tool that runs commands warns', (t) => {
   const notApproved = scheduledAgent(t, { writeNoteSource: source });
   assert.deepEqual(validateAgent(notApproved).warnings, []);
 });
+
+test('schedule name used by more than one schedule', (t) => {
+  const agent = scheduledAgent(t, {
+    schedules: [
+      { name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note'] },
+      { name: 'daily', workflow: 'note-day', cron: '0 21 * * *', preapprove: ['write-note'] },
+    ],
+  });
+  const result = validateAgent(agent);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.problems, ['schedule "daily": name is used by more than one schedule']);
+});
+
+test("schedule name used by a workflow's own schedule", (t) => {
+  const agent = scheduledAgent(t, {
+    trigger: { onRequest: true, schedule: '0 6 * * *' },
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const result = validateAgent(agent);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.problems, [
+    'schedule "note-day": name is used by workflow "note-day"\'s own schedule',
+  ]);
+  const noTrigger = scheduledAgent(t, {
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  assert.deepEqual(validateAgent(noTrigger).problems, []);
+});
+
+test("skill tools do not count as the workflow's tools", (t) => {
+  const agent = scheduledAgent(t, {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note', 'send-mail'] }],
+  });
+  agent.tools.set('send-mail', { name: 'send-mail', reversible: false });
+  agent.skills.set('mailer', {
+    name: 'mailer',
+    description: 'd',
+    body: '',
+    dir: '/agent/skills/mailer',
+    tools: ['send-mail'],
+    hands: 'none',
+    brains: {},
+    strategy: 'plan-and-act',
+    scripts: [],
+  });
+  agent.workflows.get('note-day').meta.skills = ['mailer'];
+  const result = validateAgent(agent);
+  assert.deepEqual(result.problems, [
+    'schedule "daily": preapprove lists "send-mail" which the workflow does not use',
+  ]);
+  assert.deepEqual(result.warnings, []);
+});
