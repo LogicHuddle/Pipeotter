@@ -222,7 +222,7 @@ export async function start({
     });
     runs.resumeAll();
 
-    const app = createServer({ agent, runs, pulse, recall });
+    const app = createServer({ agent, runs, pulse, recall, benchRoot: String(config.benchDir) });
     mountMcp(app, { agent, runs });
     if (shouldListen) {
       server = await listen(

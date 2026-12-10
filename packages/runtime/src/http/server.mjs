@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import express from 'express';
+import { listFiles, tarGz } from '../bench/archive.mjs';
 import { QueueFullError } from '../errors.mjs';
 import { RUN_SOURCES } from '../store/runs.mjs';
 
@@ -90,9 +92,10 @@ function sendChat(_req, res) {
  * @param {import('../store/runs.mjs').Runs} options.runs
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../core/recall.mjs').Recall} options.recall
+ * @param {string} [options.benchRoot]  absolute bench root; enables the run file routes
  * @returns {import('express').Express}
  */
-export function createServer({ agent, runs, pulse, recall }) {
+export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
@@ -200,6 +203,58 @@ export function createServer({ agent, runs, pulse, recall }) {
       return;
     }
     res.status(200).json(run);
+  });
+
+  /**
+   * Resolve a run's folder under the bench root, or answer the error.
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   * @returns {{ run: import('../store/runs.mjs').Run, dir: string } | null}
+   */
+  function runFolder(req, res) {
+    const run = runs.get(req.params.id);
+    const root = benchRoot ? path.resolve(benchRoot) : null;
+    const dir = run && root ? path.resolve(root, run.folder) : null;
+    if (!run || !root || !dir || !dir.startsWith(root + path.sep)) {
+      sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
+      return null;
+    }
+    let isDir = false;
+    try {
+      isDir = statSync(dir).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+      return null;
+    }
+    return { run, dir };
+  }
+
+  app.get('/api/runs/:id/files', async (req, res) => {
+    const found = runFolder(req, res);
+    if (!found) return;
+    try {
+      res.status(200).json({ files: await listFiles(found.dir) });
+    } catch {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+    }
+  });
+
+  app.get('/api/runs/:id/download', async (req, res) => {
+    const found = runFolder(req, res);
+    if (!found) return;
+    try {
+      const body = await tarGz(found.dir);
+      const label = String(found.run.name || found.run.kind).replace(/[^A-Za-z0-9._-]/g, '_');
+      res.status(200);
+      res.set('Content-Type', 'application/gzip');
+      res.set('Content-Disposition', `attachment; filename="${label}-${found.run.id.slice(0, 8)}.tar.gz"`);
+      res.send(body);
+    } catch {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+    }
   });
 
   app.post('/api/runs/:id/answer', (req, res) => {

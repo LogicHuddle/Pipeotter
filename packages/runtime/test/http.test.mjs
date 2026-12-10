@@ -125,6 +125,7 @@ async function listen(t, ctx) {
     runs: ctx.runs,
     pulse: ctx.pulse,
     recall: ctx.recall,
+    benchRoot: ctx.benchRoot,
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
@@ -812,4 +813,65 @@ test('GET /api/runs?source=jobs', async (t) => {
   assert.equal(bad.status, 400);
   assert.equal(bad.body.error, 'invalid_query');
   assert.equal(typeof bad.body.message, 'string');
+});
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+function benchHarness(t) {
+  const ctx = /** @type {any} */ (harness(t));
+  ctx.benchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-bench-'));
+  t.after(() => fs.rmSync(ctx.benchRoot, { recursive: true, force: true }));
+  return ctx;
+}
+
+test('files route lists a job\'s files', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'out.txt'), 'hello');
+  const base = await listen(t, ctx);
+  const res = await getJson(base, `/api/runs/${run.id}/files`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { files: [{ path: 'out.txt', size: 5 }] });
+});
+
+test('download returns gzip with attachment name', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'out.txt'), 'hello');
+  const base = await listen(t, ctx);
+  const res = await fetch(`${base}/api/runs/${run.id}/download`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/gzip');
+  assert.equal(
+    res.headers.get('content-disposition'),
+    `attachment; filename="note-day-${run.id.slice(0, 8)}.tar.gz"`,
+  );
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.deepEqual([buf[0], buf[1]], [0x1f, 0x8b]);
+});
+
+test('expired folder answers 410 files_expired', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/${run.id}/${route}`);
+    assert.equal(res.status, 410);
+    assert.equal((await res.json()).error, 'files_expired');
+  }
+});
+
+test('files and download for an unknown run answer 404', async (t) => {
+  const ctx = benchHarness(t);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/nope/${route}`);
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, 'unknown_run');
+  }
 });
