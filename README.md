@@ -4,11 +4,12 @@ Doot (दूत, "envoy") — a LogicHuddle framework for building AI agents fro
 
 ## Create your first agent
 
-Prerequisites: Node 22 or newer, and a Claude login (the `claude` CLI logged in, or `CLAUDE_CODE_OAUTH_TOKEN` set).
+Prerequisites: Node 22 or newer, and the `claude` CLI installed. The agent's brain always runs the `claude` binary, so it must be on your PATH and either logged in or given `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ```sh
 npm create @logichuddle/doot-agent my-agent
 cd my-agent
+npm install
 npx doot doctor
 npx doot dev
 ```
@@ -21,5 +22,22 @@ A new agent has an `AGENT.md` and four folders:
 - `skills/` — reusable instructions
 - `workflows/` — multi-step procedures
 - `trials/` — tests that check the agent behaves
+
+## Bench cleanup and scheduled runs
+
+`bench.keepDays` and `schedules` live in `agent.config.mjs`:
+
+```js
+export default {
+  // Delete chat and job folders under the bench not touched for this many days (a positive number; default 30).
+  bench: { keepDays: 14 },
+  schedules: [
+    // `preapprove` lists tools that may run without sign-off in this scheduled run, or 'all'.
+    { name: 'daily-note', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note'] },
+  ],
+};
+```
+
+Without `preapprove`, a scheduled run waits for sign-off at any irreversible step. Pre-approval skips that check, so read [SAFETY.md](SAFETY.md) first.
 
 Read [SAFETY.md](SAFETY.md) before giving an agent real access.

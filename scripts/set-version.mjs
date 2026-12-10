@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,8 @@ const PACKAGE_DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'te
 /**
  * Set one version across every package, internal dependency pin, the
  * scaffolder's VERSION constant and the template Dockerfile base image tag.
+ * This function only rewrites files. Run as a command (`node scripts/set-version.mjs <version>`)
+ * the script also runs `npm install --package-lock-only` afterwards so package-lock.json follows.
  * @param {string} rootDir repository root
  * @param {string} version semver, e.g. 1.2.3 or 1.2.3-rc.1
  * @returns {Promise<string[]>} paths of files that changed
@@ -55,6 +58,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   try {
     for (const f of await setVersion(root, process.argv[2] ?? '')) console.log(f);
+    const lock = spawnSync('npm', ['install', '--package-lock-only'], { cwd: root, stdio: 'inherit' });
+    if (lock.status !== 0) throw new Error('npm install --package-lock-only failed');
   } catch (err) {
     console.error(err.message);
     process.exit(1);

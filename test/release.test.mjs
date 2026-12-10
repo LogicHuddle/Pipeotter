@@ -120,9 +120,11 @@ test('ci never references a Claude token', async () => {
 
 test('README explains creating an agent', async () => {
   const readme = await readFile(path.join(root, 'README.md'), 'utf8');
-  for (const s of ['Create your first agent', 'npm create @logichuddle/doot-agent', 'npx doot doctor', 'npx doot dev', 'Node 22', 'SAFETY.md']) {
+  for (const s of ['Create your first agent', 'npm create @logichuddle/doot-agent', 'npx doot doctor', 'npx doot dev', 'Node 22', 'SAFETY.md', 'npm install', 'bench.keepDays', 'preapprove', 'CLAUDE_CODE_OAUTH_TOKEN']) {
     assert.ok(readme.includes(s), `README missing: ${s}`);
   }
+  assert.ok(readme.indexOf('cd my-agent') < readme.indexOf('npm install'), 'npm install follows cd my-agent');
+  assert.ok(readme.indexOf('npm install') < readme.indexOf('npx doot doctor'), 'npm install precedes doctor');
 });
 
 test('checkTag accepts the matching tag', async () => {
@@ -155,9 +157,15 @@ test('release workflow order', async () => {
   assert.ok(y.includes('id-token: write'));
   assert.ok(y.includes('packages: write'));
   assert.ok(y.includes('ghcr.io/logichuddle/doot-base:${{ needs.publish-npm.outputs.version }}'));
-  assert.ok(y.includes('ghcr.io/logichuddle/doot-base:latest'));
-  assert.ok(y.includes('secrets.GITHUB_TOKEN'));
+    assert.ok(y.includes('secrets.GITHUB_TOKEN'));
   assert.ok(y.includes('node scripts/check-tag.mjs "$GITHUB_REF_NAME"'));
+  assert.ok(y.includes('tag_args="--tag next"'), 'prerelease publishes with --tag next');
+  assert.ok(y.includes('*-*'), 'prerelease detected by a dash in the version');
+  assert.equal((y.match(/npm publish .* \$tag_args$/gm) ?? []).length, 5, 'every publish command takes the tag args');
+  assert.ok(
+    y.includes("needs.publish-npm.outputs.prerelease == 'false' && 'ghcr.io/logichuddle/doot-base:latest'"),
+    'latest image tag only for stable versions',
+  );
   assert.ok(!y.includes('CLAUDE_CODE_OAUTH_TOKEN') && !y.includes('ANTHROPIC_API_KEY'));
 });
 
