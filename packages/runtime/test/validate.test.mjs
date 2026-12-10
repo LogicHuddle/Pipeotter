@@ -181,7 +181,7 @@ test('includes loader problems from agent', () => {
 test('hello-agent fixture is ok', async () => {
   const agent = await loadAgent(basicDir);
   const result = validateAgent(agent);
-  assert.deepEqual(result, { ok: true, problems: [] });
+  assert.deepEqual(result, { ok: true, problems: [], warnings: [] });
 });
 
 test('old keepJobs gives a warning, not a problem', () => {
