@@ -246,3 +246,21 @@ test('schedule-only workflow name → unknown', async () => {
   const out = await triage({ agent, text: 'run nightly', brains, emit: () => {} });
   assert.deepEqual(out, { kind: 'none', reason: 'unknown "nightly"' });
 });
+test('triage charges its usage', async () => {
+  const agent = mockAgent({ skills: [greeter] });
+  const usage = { inputTokens: 7, outputTokens: 3, costUsd: 0.01 };
+  const brains = brainsWith(async () => ({
+    ...triageData({ needsAction: false, kind: 'none', name: null, input: null, reason: 'chat' }),
+    usage,
+  }));
+  const charged = [];
+  await triage({ agent, text: 'hi', brains, emit: () => {}, charge: (u) => charged.push(u) });
+  assert.deepEqual(charged, [usage]);
+
+  const failing = brainsWith(async () => {
+    throw new BrainError('brain_auth', 'login required');
+  });
+  const none = [];
+  await triage({ agent, text: 'hi', brains: failing, emit: () => {}, charge: (u) => none.push(u) });
+  assert.deepEqual(none, []);
+});

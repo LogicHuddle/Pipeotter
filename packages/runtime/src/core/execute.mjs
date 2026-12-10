@@ -154,8 +154,22 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
     const journal = createJournal(store, run.id);
+    /** Fast-role calls count toward the caps but never tick iterations. */
+    const charge = (usage) => {
+      caps.charge(usage);
+      const snap = caps.snapshot();
+      emit({
+        type: 'cost',
+        costUsd: snap.costUsd,
+        tokens: snap.tokens,
+        iterations: snap.iterations,
+        caps: caps.limits,
+      });
+      ctl.saveCaps(snap);
+    };
     const compactor = createCompactor({
       brains,
+      charge,
       fastSpec: agent.meta.brains.fast,
       maxResultChars: config.compact.maxResultChars,
       emit,
@@ -217,7 +231,7 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
     async function dispatch(kind) {
       if (kind === 'auto') {
         const text = inputText(run);
-        const decision = await triage({ agent, text, brains, emit });
+        const decision = await triage({ agent, text, brains, emit, charge });
         if (decision.kind === 'none') return finishCantDo(decision.reason);
         if (decision.kind === 'chat') return runChat(text);
         if (decision.kind === 'skill') return runSkill(decision.name, text);

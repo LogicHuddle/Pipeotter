@@ -35,13 +35,14 @@ function toText(value) {
 }
 
 /**
- * @param {{ brains: { ask: (spec: string, req: object) => Promise<{ data?: { summary?: string } }> }, fastSpec: string, maxResultChars?: number, emit?: (evt: object) => void }} options
+ * @param {{ brains: { ask: (spec: string, req: object) => Promise<{ data?: { summary?: string } }> }, fastSpec: string, maxResultChars?: number, emit?: (evt: object) => void, charge?: (usage: object) => void }} options
  */
 export function createCompactor({
   brains,
   fastSpec,
   maxResultChars = 4000,
   emit = () => {},
+  charge = () => {},
 }) {
   /**
    * @param {{ stepGoal: string, value: unknown, max: number, cwd: string }} input
@@ -59,6 +60,7 @@ export function createCompactor({
         schema: SummaryReply,
         schemaName: 'SummaryReply',
       });
+      charge(result.usage ?? {});
       return result.data?.summary ?? null;
     } catch {
       return null;

@@ -254,3 +254,28 @@ test('fast failure falls back to truncation', async () => {
     assert.equal(step, large.slice(0, 200));
   });
 });
+test('compactor charges summary usage', async () => {
+  const usage = { inputTokens: 5, outputTokens: 2, costUsd: 0.01 };
+  const charged = [];
+  const brains = createBrains({
+    drivers: [driver(() => ({ data: { summary: 'short' }, text: '', session: null, usage }))],
+    sleep: async () => {},
+  });
+  const compactor = createCompactor({
+    brains,
+    fastSpec: 'claude-code/haiku',
+    charge: (u) => charged.push(u),
+  });
+  await compactor.summarizeStep({ stepGoal: 'g', value: 'x'.repeat(300) });
+  assert.deepEqual(charged, [usage]);
+
+  const failing = createBrains({
+    drivers: [driver(() => { throw new BrainError('brain_unavailable', 'down', { retryable: false }); })],
+    sleep: async () => {},
+  });
+  const none = [];
+  const c2 = createCompactor({ brains: failing, fastSpec: 'claude-code/haiku', charge: (u) => none.push(u) });
+  const text = await c2.summarizeStep({ stepGoal: 'g', value: 'x'.repeat(300) });
+  assert.equal(text.length, 200);
+  assert.deepEqual(none, []);
+});

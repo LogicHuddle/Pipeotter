@@ -485,3 +485,34 @@ test('workflow may word its own answer', async () => {
   assert.equal(workflowAnswer('w', { status: 'done', output: null }), 'Done: w.');
   assert.equal(workflowAnswer('w', { status: 'paused', error: { code: 'caps:cost' } }), 'Paused w: caps:cost');
 });
+
+test('executor run usage includes triage cost', async (t) => {
+  const ctx = await setup(t, {});
+  const reply = { needsAction: false, kind: 'none', name: null, input: null, reason: 'chat' };
+  const driver = {
+    name: ctx.driver.name,
+    async ask(req) {
+      const usage = { inputTokens: 10, outputTokens: 5, costUsd: 0.01 };
+      if (req.role === 'fast') return { data: reply, text: JSON.stringify(reply), session: null, usage };
+      return { text: 'Hi.', data: 'Hi.', session: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } };
+    },
+  };
+  const executor = createExecutor({
+    agent: ctx.agent,
+    config: ctx.agent.config,
+    brains: createBrains({ drivers: [driver], sleep: async () => {} }),
+    bench: ctx.bench,
+    store: ctx.store,
+    recall: ctx.recall,
+    events: ctx.events,
+  });
+  const run = { id: 'run-cost', kind: 'auto', name: null, input: { text: 'hello' }, chatId: 'chat-cost', caps: null, session: null };
+  insertRun(ctx.store, run);
+  const saved = [];
+  const ctl = makeCtl({ saveCaps: (s) => saved.push(s) });
+  await executor(run, ctl);
+  assert.ok(saved.length >= 1);
+  assert.ok(saved[0].costUsd >= 0.01);
+  assert.equal(saved[0].iterations, 0);
+  assert.equal(ctl.emitted.find((e) => e.type === 'cost')?.costUsd, saved[0].costUsd);
+});
