@@ -11,6 +11,8 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 \"packages/*/test/**/*.test.mjs\" \"examples/*/test/**/*.test.mjs\" \"test/**/*.test.mjs\"",
-    "test:live": "node --test \"packages/*/test/**/*.live.test.mjs\""
-  }
+    "test:live": "node --test \"packages/*/test/**/*.live.test.mjs\"",
+    "release:version": "node scripts/set-version.mjs"
+  },
+  "license": "Apache-2.0"
 }

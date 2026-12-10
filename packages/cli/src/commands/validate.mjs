@@ -15,10 +15,20 @@ export async function validateCommand(dir) {
     console.log(
       `✓ ${name} is valid (${tools} tools, ${skills} skills, ${workflows} workflows)`,
     );
+    printWarnings(result.warnings);
     return 0;
   }
   console.log(`✗ ${name} has problems:\n${result.problems.join('\n')}`);
+  printWarnings(result.warnings);
   return 1;
+}
+
+/**
+ * Warnings never change the exit code.
+ * @param {string[] | undefined} warnings
+ */
+function printWarnings(warnings) {
+  for (const warning of warnings ?? []) console.log(`! ${warning}`);
 }
 
 /**

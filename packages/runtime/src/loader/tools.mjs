@@ -45,6 +45,8 @@ async function importDefault(file) {
 export async function loadTools(dir) {
   /** @type {Map<string, *>} */
   const tools = new Map();
+  /** @type {Map<string, string>} tool name to the absolute path of its source file */
+  const files = new Map();
   /** @type {string[]} */
   const problems = [];
   const root = path.join(dir, 'tools');
@@ -64,10 +66,11 @@ export async function loadTools(dir) {
         continue;
       }
       tools.set(tool.name, tool);
+      files.set(tool.name, file);
     } catch (err) {
       problems.push(`tools/${folder}: ${errorText(err)}`);
     }
   }
 
-  return { tools, problems };
+  return { tools, files, problems };
 }

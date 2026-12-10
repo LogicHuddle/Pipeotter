@@ -105,10 +105,14 @@ function createMcpServer(agent, runs) {
       },
     },
     async ({ text, chatId }) => {
+      if (chatId !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(chatId)) {
+        return { content: [{ type: 'text', text: 'chatId must be 1-64 letters, digits, _ or -' }] };
+      }
       const id = runs.submit({
         kind: 'auto',
         input: { text },
         chatId: chatId ?? randomUUID(),
+        source: 'mcp',
       }).id;
       return outcome(runs, id);
     },
@@ -141,6 +145,7 @@ function createMcpServer(agent, runs) {
           name: toolName,
           input,
           chatId: null,
+          source: 'mcp',
         }).id;
         return outcome(runs, id);
       },

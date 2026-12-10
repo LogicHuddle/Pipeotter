@@ -1,7 +1,7 @@
 # Doot: public release, CI, and job history — design
 
-**Status:** agreed in conversation on 2026-12-10. **Branch:** `feat/ci-publish-scheduled-runs`
-(from `feat/chat-ui-redesign`, because the Jobs view builds on the new chat page).
+**Status:** agreed in conversation on 2026-12-10. **Branch:** `feat/release-ci-jobs`
+(from `main`, which includes the chat redesign).
 
 ## Intent
 

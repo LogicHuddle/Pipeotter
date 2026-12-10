@@ -208,11 +208,12 @@ export async function runTrials({ dir, start: startFn, env = process.env }) {
     };
     try {
       const submit = trial.request != null
-        ? { kind: 'auto', input: { text: String(trial.request) } }
+        ? { kind: 'auto', input: { text: String(trial.request) }, source: /** @type {const} */ ('api') }
         : {
             kind: 'workflow',
             name: String(trial.workflow),
             input: trial.input ?? {},
+            source: /** @type {const} */ ('api'),
           };
 
       const { id } = started.runs.submit(submit);

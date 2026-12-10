@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
+import { listFiles, tarGz } from '../bench/archive.mjs';
 import { QueueFullError } from '../errors.mjs';
+import { RUN_SOURCES } from '../store/runs.mjs';
 
 const chatHtml = readFileSync(new URL('../chat/index.html', import.meta.url), 'utf8');
 
@@ -47,6 +51,9 @@ function isQueueFull(err) {
   return Boolean(err && typeof err === 'object' && /** @type {{ code?: unknown }} */ (err).code === 'queue_full');
 }
 
+/** Values `GET /api/runs?source=` accepts: a run source, or `jobs` (everything but chat). */
+const LIST_SOURCES = new Set([...RUN_SOURCES, 'jobs']);
+
 /**
  * @param {unknown} value
  * @returns {number}
@@ -86,9 +93,10 @@ function sendChat(_req, res) {
  * @param {import('../store/runs.mjs').Runs} options.runs
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../core/recall.mjs').Recall} options.recall
+ * @param {string} [options.benchRoot]  absolute bench root; enables the run file routes
  * @returns {import('express').Express}
  */
-export function createServer({ agent, runs, pulse, recall }) {
+export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
@@ -130,15 +138,21 @@ export function createServer({ agent, runs, pulse, recall }) {
     }
     const given = body && typeof body === 'object' ? /** @type {{ chatId?: unknown }} */ (body).chatId : undefined;
     let chatId;
+    /** @type {'chat' | 'api'} */
+    let source = 'chat';
     if (given === undefined || given === null) {
       chatId = randomUUID();
+      source = 'api';
     } else if (typeof given !== 'string' || given.length === 0) {
       sendError(res, 400, 'invalid_body', 'chatId must be a string');
+      return;
+    } else if (!/^[A-Za-z0-9_-]{1,64}$/.test(given)) {
+      sendError(res, 400, 'invalid_body', 'chatId must be 1-64 letters, digits, _ or -');
       return;
     } else {
       chatId = given;
     }
-    const runId = enqueue(res, { kind: 'auto', input: { text }, chatId });
+    const runId = enqueue(res, { kind: 'auto', input: { text }, chatId, source });
     if (!runId) return;
     res.status(202).json({ runId, chatId });
   });
@@ -170,13 +184,20 @@ export function createServer({ agent, runs, pulse, recall }) {
       name,
       input: parsed.data,
       chatId: null,
+      source: 'api',
     });
     if (!runId) return;
     res.status(202).json({ runId });
   });
 
   app.get('/api/runs', (req, res) => {
-    res.status(200).json(runs.list({ limit: parseLimit(req.query.limit) }));
+    const rawSource = Array.isArray(req.query.source) ? req.query.source[0] : req.query.source;
+    if (rawSource !== undefined && (typeof rawSource !== 'string' || !LIST_SOURCES.has(rawSource))) {
+      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, jobs');
+      return;
+    }
+    const source = /** @type {import('../store/runs.mjs').RunSource | 'jobs' | undefined} */ (rawSource);
+    res.status(200).json(runs.list({ limit: parseLimit(req.query.limit), source }));
   });
 
   app.get('/api/runs/:id', (req, res) => {
@@ -186,6 +207,61 @@ export function createServer({ agent, runs, pulse, recall }) {
       return;
     }
     res.status(200).json(run);
+  });
+
+  /**
+   * Resolve a run's folder under the bench root, or answer the error. Both
+   * paths are canonicalised so a symlinked folder or parent cannot escape.
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   * @returns {Promise<{ run: import('../store/runs.mjs').Run, dir: string } | null>}
+   */
+  async function runFolder(req, res) {
+    const run = runs.get(req.params.id);
+    const root = benchRoot ? path.resolve(benchRoot) : null;
+    const dir = run && root ? path.resolve(root, run.folder) : null;
+    if (!run || !root || !dir || !dir.startsWith(root + path.sep)) {
+      sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
+      return null;
+    }
+    try {
+      const realDir = await fsp.realpath(dir);
+      const rel = path.relative(await fsp.realpath(root), realDir);
+      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+        sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
+        return null;
+      }
+      if (!(await fsp.stat(realDir)).isDirectory()) throw new Error('not a directory');
+      return { run, dir: realDir };
+    } catch {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+      return null;
+    }
+  }
+
+  app.get('/api/runs/:id/files', async (req, res) => {
+    const found = await runFolder(req, res);
+    if (!found) return;
+    try {
+      res.status(200).json({ files: await listFiles(found.dir) });
+    } catch {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+    }
+  });
+
+  app.get('/api/runs/:id/download', async (req, res) => {
+    const found = await runFolder(req, res);
+    if (!found) return;
+    try {
+      const body = await tarGz(found.dir);
+      const label = String(found.run.name || found.run.kind).replace(/[^A-Za-z0-9._-]/g, '_');
+      res.status(200);
+      res.set('Content-Type', 'application/gzip');
+      res.set('Content-Disposition', `attachment; filename="${label}-${found.run.id.slice(0, 8)}.tar.gz"`);
+      res.send(body);
+    } catch {
+      sendError(res, 410, 'files_expired', 'files for this run have expired');
+    }
   });
 
   app.post('/api/runs/:id/answer', (req, res) => {
@@ -232,7 +308,7 @@ export function createServer({ agent, runs, pulse, recall }) {
 
   /**
    * @param {import('express').Response} res
-   * @param {{ kind: string, name?: string | null, input?: object, chatId?: string | null }} fields
+   * @param {{ kind: string, name?: string | null, input?: object, chatId?: string | null, source: import('../store/runs.mjs').RunSource }} fields
    * @returns {string | null}
    */
   function enqueue(res, fields) {

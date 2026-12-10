@@ -7,6 +7,7 @@ import { QueueFullError } from '../errors.mjs';
  * @property {string} workflow
  * @property {string} cron
  * @property {Record<string, unknown>} input
+ * @property {string[] | 'all'} preapprove Tools this schedule's runs may use without waiting for sign-off.
  */
 
 /**
@@ -19,8 +20,9 @@ import { QueueFullError } from '../errors.mjs';
 /**
  * @param {object} opts
  * @param {{ workflows: Map<string, { meta?: { name?: string, trigger?: { schedule?: string | null } } }> }} opts.agent
- * @param {Array<{ name: string, workflow: string, cron: string, input?: Record<string, unknown> }>} opts.schedules
- * @param {(req: { kind: string, name: string, input: Record<string, unknown> }) => void} opts.submit
+ * @param {Array<{ name: string, workflow: string, cron: string, input?: Record<string, unknown>, preapprove?: string[] | 'all' }>} opts.schedules
+ * @param {(req: { kind: 'workflow', name: string, input: Record<string, unknown>, source: 'schedule', schedule: string }) => void} opts.submit
+ *   Called on each tick; `schedule` is the job name (the workflow name for workflow-level schedules).
  * @param {typeof DefaultCron} [opts.Cron]
  * @param {{ warn: (msg: string, fields?: Record<string, unknown>) => void }} [opts.log]
  * @returns {Clock}
@@ -43,6 +45,7 @@ export function createClock({
       workflow: wname,
       cron: schedule,
       input: {},
+      preapprove: [],
     });
   }
 
@@ -52,6 +55,7 @@ export function createClock({
       workflow: entry.workflow,
       cron: entry.cron,
       input: entry.input ?? {},
+      preapprove: entry.preapprove ?? [],
     });
   }
 
@@ -68,6 +72,8 @@ export function createClock({
         kind: 'workflow',
         name: job.workflow,
         input: job.input,
+        source: 'schedule',
+        schedule: job.name,
       });
     } catch (err) {
       if (err instanceof QueueFullError) {

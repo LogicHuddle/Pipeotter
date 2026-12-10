@@ -140,7 +140,7 @@ test('store survives reopen', () => {
     const row = reopened.db.prepare('SELECT id, status FROM runs WHERE id = ?').get(runId);
     assert.equal(row.id, runId);
     assert.equal(row.status, 'running');
-    assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version, 1);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version, 2);
     assert.equal(reopened.db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
     assert.equal(reopened.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.throws(() => createJournal(reopened, 'missing-run').record('tool', 'k', 1));

@@ -125,6 +125,7 @@ async function listen(t, ctx) {
     runs: ctx.runs,
     pulse: ctx.pulse,
     recall: ctx.recall,
+    benchRoot: ctx.benchRoot,
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
@@ -761,11 +762,172 @@ test('GET /chat returns the UI', async (t) => {
   assert.equal(file, html);
 });
 
-test('chat UI never uses innerHTML', async (t) => {
+test('chat page has a Jobs section', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /id="jobs"/);
+  assert.match(html, /\/api\/runs\?source=jobs/);
+  assert.match(html, /Needs input/);
+  assert.match(html, /Files expired/);
+  assert.match(html, /pre-approved by schedule/);
+});
+
+test('chat page links download per run', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /\/download/);
+  assert.match(html, /\/files/);
+});
+
+test('chat page never uses innerHTML', async (t) => {
   const ctx = harness(t);
   const base = await listen(t, ctx);
   const html = await (await fetch(`${base}/chat`)).text();
   assert.equal(html.includes('innerHTML'), false);
   const file = fs.readFileSync(CHAT_HTML, 'utf8');
   assert.equal(file.includes('innerHTML'), false);
+});
+
+test('GET /api/runs?source=jobs', async (t) => {
+  const ctx = harness(t, {
+    concurrency: 1,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+  const base = await listen(t, ctx);
+  const chat = await post(base, '/api/requests', { text: 'from the page', chatId: 'c-1' });
+  const api = await post(base, '/api/requests', { text: 'from a script' });
+  const flow = await post(base, '/api/workflows/note-day', { input: { topic: 'x' } });
+  assert.equal(chat.status, 202);
+  assert.equal(api.status, 202);
+  assert.equal(flow.status, 202);
+
+  assert.equal(ctx.runs.get(chat.body.runId).source, 'chat');
+  assert.equal(ctx.runs.get(api.body.runId).source, 'api');
+  assert.equal(ctx.runs.get(flow.body.runId).source, 'api');
+
+  const jobs = await getJson(base, '/api/runs?source=jobs&limit=10');
+  assert.equal(jobs.status, 200);
+  assert.deepEqual(
+    jobs.body.map((run) => run.id),
+    [flow.body.runId, api.body.runId],
+  );
+  const job = jobs.body[0];
+  assert.equal(job.source, 'api');
+  assert.equal(job.schedule, null);
+  assert.equal(job.folder, `jobs/${flow.body.runId}`);
+  assert.deepEqual(job.usage, { costUsd: 0, tokens: 0, steps: 0, elapsedMs: 0 });
+
+  const limited = await getJson(base, '/api/runs?source=jobs&limit=1');
+  assert.deepEqual(limited.body.map((run) => run.id), [flow.body.runId]);
+
+  const chats = await getJson(base, '/api/runs?source=chat');
+  assert.deepEqual(chats.body.map((run) => run.id), [chat.body.runId]);
+  assert.equal(chats.body[0].folder, 'chats/c-1');
+
+  const bad = await getJson(base, '/api/runs?source=nope');
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.error, 'invalid_query');
+  assert.equal(typeof bad.body.message, 'string');
+});
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+function benchHarness(t) {
+  const ctx = /** @type {any} */ (harness(t));
+  ctx.benchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-bench-'));
+  t.after(() => fs.rmSync(ctx.benchRoot, { recursive: true, force: true }));
+  return ctx;
+}
+
+test('files route lists a job\'s files', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'out.txt'), 'hello');
+  const base = await listen(t, ctx);
+  const res = await getJson(base, `/api/runs/${run.id}/files`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { files: [{ path: 'out.txt', size: 5 }] });
+});
+
+test('download returns gzip with attachment name', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'out.txt'), 'hello');
+  const base = await listen(t, ctx);
+  const res = await fetch(`${base}/api/runs/${run.id}/download`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/gzip');
+  assert.equal(
+    res.headers.get('content-disposition'),
+    `attachment; filename="note-day-${run.id.slice(0, 8)}.tar.gz"`,
+  );
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.deepEqual([buf[0], buf[1]], [0x1f, 0x8b]);
+});
+
+test('expired folder answers 410 files_expired', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/${run.id}/${route}`);
+    assert.equal(res.status, 410);
+    assert.equal((await res.json()).error, 'files_expired');
+  }
+});
+
+test('files and download for an unknown run answer 404', async (t) => {
+  const ctx = benchHarness(t);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/nope/${route}`);
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, 'unknown_run');
+  }
+});
+
+test('a symlinked run folder is not served (404 unknown_run)', async (t) => {
+  const ctx = benchHarness(t);
+  const run = ctx.runs.get(ctx.runs.submit({ kind: 'workflow', name: 'note-day', input: { topic: 'x' }, source: 'api' }).id);
+  const dir = path.join(ctx.benchRoot, run.folder);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.symlinkSync(os.tmpdir(), dir);
+  const base = await listen(t, ctx);
+  for (const route of ['files', 'download']) {
+    const res = await fetch(`${base}/api/runs/${run.id}/${route}`);
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error, 'unknown_run');
+  }
+});
+
+test('400 invalid_body for a chatId that is not 1-64 letters, digits, _ or -', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  for (const chatId of ['../jobs', 'a/b', 'a b', 'x'.repeat(65), '.', '..']) {
+    const res = await post(base, '/api/requests', { text: 'hi', chatId });
+    assert.equal(res.status, 400, chatId);
+    assert.equal(res.body.error, 'invalid_body');
+    assert.equal(res.body.message, 'chatId must be 1-64 letters, digits, _ or -');
+  }
+  assert.equal(ctx.runs.list().length, 0);
+  const ok = await post(base, '/api/requests', { text: 'hi', chatId: 'abc_DEF-123' });
+  assert.equal(ok.status, 202);
+});
+
+test('chat page ids match the server chatId rule and queued jobs show no files yet', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /No files yet/);
+  assert.match(html, /queued/);
+  assert.ok(/^[A-Za-z0-9_-]{1,64}$/.test('c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)));
 });

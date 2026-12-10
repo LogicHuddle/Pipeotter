@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {() => void} close
  */
 
-const MIGRATION_1 = `
+/** Schema version 1. Exported so tests can build a v1 database. */
+export const MIGRATION_1 = `
 CREATE TABLE runs (
   id          TEXT PRIMARY KEY,            -- crypto.randomUUID()
   seq         INTEGER NOT NULL,            -- monotonic submit order
@@ -50,6 +51,13 @@ CREATE TABLE chat_turns (
 );
 `;
 
+/** Schema version 2: runs know their source (and schedule name). */
+export const MIGRATION_2 = `
+ALTER TABLE runs ADD COLUMN source TEXT NOT NULL DEFAULT 'api';  -- chat | api | cli | mcp | schedule
+ALTER TABLE runs ADD COLUMN schedule TEXT;                       -- schedule name or NULL
+UPDATE runs SET source = 'chat' WHERE chat_id IS NOT NULL;
+`;
+
 /**
  * @param {DatabaseSync} db
  * @returns {number}
@@ -63,9 +71,21 @@ function userVersion(db) {
  * @param {DatabaseSync} db
  */
 function migrate(db) {
-  if (userVersion(db) >= 1) return;
-  db.exec(MIGRATION_1);
-  db.exec('PRAGMA user_version = 1');
+  if (userVersion(db) < 1) {
+    db.exec(MIGRATION_1);
+    db.exec('PRAGMA user_version = 1');
+  }
+  if (userVersion(db) < 2) {
+    db.exec('BEGIN');
+    try {
+      db.exec(MIGRATION_2);
+      db.exec('PRAGMA user_version = 2');
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
 }
 
 /**

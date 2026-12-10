@@ -50,22 +50,36 @@ export function createBench({ root }) {
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   }
 
+  /**
+   * Mark a folder as active now (its `.active` mtime is "last activity").
+   * @param {string} dir
+   */
+  async function touch(dir) {
+    const active = path.join(dir, '.active');
+    const now = new Date();
+    await fs.writeFile(active, '');
+    await fs.utimes(active, now, now);
+  }
+
   return {
     async forJob(runId) {
       const dir = path.join(benchRoot, 'jobs', runId);
       await fs.mkdir(dir, { recursive: true });
+      await touch(dir);
       return dir;
     },
 
     async forChat(chatId) {
+      if (typeof chatId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(chatId)) {
+        throw new Error('invalid chat id');
+      }
       const dir = path.join(benchRoot, 'chats', chatId);
       await fs.mkdir(dir, { recursive: true });
-      const active = path.join(dir, '.active');
-      const now = new Date();
-      await fs.writeFile(active, '');
-      await fs.utimes(active, now, now);
+      await touch(dir);
       return dir;
     },
+
+    touch,
 
     async remove(dir) {
       if (!(await contains(benchRoot, dir))) {
@@ -74,32 +88,43 @@ export function createBench({ root }) {
       await fs.rm(dir, { recursive: true, force: true });
     },
 
-    async sweepChats({ idleMs, now = Date.now() }) {
-      const chatsDir = path.join(benchRoot, 'chats');
-      let entries;
-      try {
-        entries = await fs.readdir(chatsDir, { withFileTypes: true });
-      } catch {
-        return [];
-      }
-
+    /**
+     * Remove `jobs/*` and `chats/*` folders whose `.active` mtime (or the
+     * folder's own mtime when `.active` is missing) is older than `keepDays`.
+     * Only direct children of those two folders are touched. Does nothing
+     * unless `keepDays` is a finite number above zero.
+     * @param {{ keepDays: number, now?: number }} options
+     * @returns {Promise<string[]>}
+     */
+    async sweep({ keepDays, now = Date.now() }) {
+      if (typeof keepDays !== 'number' || !Number.isFinite(keepDays) || keepDays <= 0) return [];
+      const maxAgeMs = keepDays * 86_400_000;
       const removed = [];
-      for (const entry of entries) {
-        if (!entry.isDirectory()) {
-          continue;
-        }
-        const chatDir = path.join(chatsDir, entry.name);
-        const activePath = path.join(chatDir, '.active');
-        let mtimeMs;
+      for (const group of ['jobs', 'chats']) {
+        const groupDir = path.join(benchRoot, group);
+        let entries;
         try {
-          const st = await fs.stat(activePath);
-          mtimeMs = st.mtimeMs;
+          entries = await fs.readdir(groupDir, { withFileTypes: true });
         } catch {
           continue;
         }
-        if (now - mtimeMs >= idleMs) {
-          await fs.rm(chatDir, { recursive: true, force: true });
-          removed.push(chatDir);
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const dir = path.join(groupDir, entry.name);
+          let mtimeMs;
+          try {
+            mtimeMs = (await fs.stat(path.join(dir, '.active'))).mtimeMs;
+          } catch {
+            try {
+              mtimeMs = (await fs.stat(dir)).mtimeMs;
+            } catch {
+              continue;
+            }
+          }
+          if (now - mtimeMs > maxAgeMs) {
+            await fs.rm(dir, { recursive: true, force: true });
+            removed.push(dir);
+          }
         }
       }
       return removed;

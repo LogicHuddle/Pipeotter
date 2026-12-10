@@ -23,7 +23,7 @@ async function prepareAgent(t) {
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
     `import { defineConfig } from '@logichuddle/doot-runtime';
-export default defineConfig({ port: 0, bench: { keepJobs: false } });
+export default defineConfig({ port: 0 });
 `,
   );
   await fs.rm(path.join(dir, 'trials'), { recursive: true, force: true });

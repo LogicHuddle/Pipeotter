@@ -78,8 +78,9 @@ function insertRun(store, run) {
 /**
  * @param {import('node:test').TestContext} t
  * @param {{ maker?: unknown[], checker?: unknown[], fast?: unknown[] }} script
+ * @param {{ config?: object, schedules?: object[] }} [opts]
  */
-async function setup(t, script) {
+async function setup(t, script, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-exec-'));
   const store = openStore(path.join(root, 'doot.db'));
   const agent = await loadAgent(agentDir);
@@ -92,14 +93,16 @@ async function setup(t, script) {
   const bench = createBench({ root });
   const recall = createRecall(store);
   const events = createEventLog(store);
+  const config = opts.config ? { ...agent.config, ...opts.config } : agent.config;
   const executor = createExecutor({
     agent,
-    config: agent.config,
+    config,
     brains,
     bench,
     store,
     recall,
     events,
+    ...(opts.schedules ? { schedules: opts.schedules } : {}),
   });
 
   t.after(() => {
@@ -385,7 +388,222 @@ test('signoff emits event and waits', async (t) => {
   assert.deepEqual(result, { status: 'done', output: { title: 'Rainy day' } });
 });
 
-test('job bench removed after done; chat bench kept', async (t) => {
+/**
+ * @param {string} id
+ * @param {{ source?: string, schedule?: string | null }} [fields]
+ */
+function noteRun(id, fields = {}) {
+  return {
+    id,
+    kind: 'workflow',
+    name: 'note-day',
+    input: { topic: 'rain' },
+    chatId: null,
+    caps: null,
+    session: null,
+    source: 'schedule',
+    schedule: 'daily',
+    ...fields,
+  };
+}
+
+const noteScript = () => ({
+  maker: [{ title: 'Rainy day' }],
+  checker: [verdict(true, 'title is fine')],
+});
+
+test('scheduled run with preapprove write-note does not wait and records preapproved', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note'] }],
+  });
+  const run = noteRun('run-pre');
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.deepEqual(result, { status: 'done', output: { title: 'Rainy day' } });
+  const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+  const { at: _at, seq: _seq, ...fields } = signoff ?? {};
+  assert.deepEqual(fields, {
+    type: 'signoff',
+    tool: 'write-note',
+    args: { text: 'Rainy day\n\nrain' },
+    preapproved: true,
+    schedule: 'daily',
+    runId: run.id,
+  });
+  const stored = ctx.events.list(run.id).find((event) => event.type === 'signoff');
+  assert.deepEqual(stored, signoff);
+  const written = fs.readFileSync(path.join(ctx.root, 'jobs', run.id, 'note.txt'), 'utf8');
+  assert.equal(written, 'Rainy day\n\nrain');
+});
+
+test("'all' pre-approves every irreversible tool", async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-all');
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+  assert.equal(signoff?.preapproved, true);
+  assert.equal(signoff?.schedule, 'daily');
+});
+
+test('tool not listed still waits', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['echo'] }],
+  });
+  const run = noteRun('run-unlisted');
+  insertRun(ctx.store, run);
+  /** @type {object | null} */
+  let waited = null;
+  const ctl = makeCtl({
+    async waitFor(spec) {
+      waited = spec;
+      return 'denied';
+    },
+  });
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(waited?.kind, 'signoff');
+  const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+  assert.equal(signoff?.preapproved, undefined);
+  assert.ok(!fs.existsSync(path.join(ctx.root, 'jobs', run.id, 'note.txt')));
+});
+
+test('lockdown beats preapprove', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    config: { gates: { lockdown: true } },
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-lockdown');
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(ctl.emitted.find((event) => event.type === 'signoff'), undefined);
+  const denied = ctl.emitted.find(
+    (event) => event.type === 'tool_result' && event.tool === 'write-note',
+  );
+  assert.deepEqual(denied?.denied, { reason: 'lockdown' });
+  assert.ok(!fs.existsSync(path.join(ctx.root, 'jobs', run.id, 'note.txt')));
+});
+
+test('deny policy beats preapprove', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    config: { gates: { policies: { 'write-note': 'deny' } } },
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note'] }],
+  });
+  const run = noteRun('run-deny');
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(ctl.emitted.find((event) => event.type === 'signoff'), undefined);
+  const denied = ctl.emitted.find(
+    (event) => event.type === 'tool_result' && event.tool === 'write-note',
+  );
+  assert.deepEqual(denied?.denied, { reason: 'policy_denied' });
+});
+
+test('same workflow from chat/api still waits', async (t) => {
+  for (const source of ['chat', 'api', 'cli', 'mcp']) {
+    const ctx = await setup(t, noteScript(), {
+      schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+    });
+    // Even a run that names the schedule only gets pre-approval when it came from the clock.
+    const run = noteRun(`run-${source}`, { source, schedule: 'daily' });
+    insertRun(ctx.store, run);
+    /** @type {object | null} */
+    let waited = null;
+    const ctl = makeCtl({
+      async waitFor(spec) {
+        waited = spec;
+        return 'signed';
+      },
+    });
+
+    const result = await ctx.executor(run, ctl);
+
+    assert.equal(waited?.kind, 'signoff', source);
+    assert.equal(result.status, 'done', source);
+    const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+    assert.equal(signoff?.preapproved, undefined, source);
+  }
+});
+
+test("workflow-level scheduled run still waits even if a same-named config schedule says 'all'", async (t) => {
+  // Bypasses validation, which rejects this config.
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const workflow = ctx.agent.workflows.get('note-day');
+  ctx.agent.workflows.set('note-day', {
+    ...workflow,
+    meta: { ...workflow.meta, trigger: { ...workflow.meta.trigger, schedule: '0 6 * * *' } },
+  });
+  const run = noteRun('run-own', { schedule: 'note-day' });
+  insertRun(ctx.store, run);
+  /** @type {object | null} */
+  let waited = null;
+  const ctl = makeCtl({
+    async waitFor(spec) {
+      waited = spec;
+      return 'signed';
+    },
+  });
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(waited?.kind, 'signoff');
+  const signoff = ctl.emitted.find((event) => event.type === 'signoff');
+  assert.equal(signoff?.preapproved, undefined);
+});
+
+test('config schedule named like a workflow without its own schedule pre-approves', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'note-day', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-named', { schedule: 'note-day' });
+  insertRun(ctx.store, run);
+  const ctl = makeCtl();
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(ctl.emitted.find((event) => event.type === 'signoff')?.preapproved, true);
+});
+
+test('schedule for another workflow does not pre-approve', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'daily', workflow: 'other-flow', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-other');
+  insertRun(ctx.store, run);
+  /** @type {object | null} */
+  let waited = null;
+  const ctl = makeCtl({
+    async waitFor(spec) {
+      waited = spec;
+      return 'signed';
+    },
+  });
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(waited?.kind, 'signoff');
+});
+
+test('job folder kept after done; chat bench kept', async (t) => {
   /** @type {string | null} */
   let jobDir = null;
   /** @type {string | null} */
@@ -435,7 +653,8 @@ test('job bench removed after done; chat bench kept', async (t) => {
   assert.equal(jobResult.output?.answer, 'Hello Asha');
   assert.ok(jobDir);
   assert.equal(jobDir.includes(`${path.sep}jobs${path.sep}`), true);
-  assert.equal(fs.existsSync(jobDir), false);
+  assert.equal(fs.existsSync(jobDir), true);
+  assert.equal(fs.existsSync(path.join(jobDir, '.active')), true);
 
   const chatResult = await ctx.executor(chat, makeCtl());
   assert.equal(chatResult.status, 'done');
@@ -444,7 +663,7 @@ test('job bench removed after done; chat bench kept', async (t) => {
   assert.equal(chatDir.includes(`${path.sep}chats${path.sep}`), true);
   assert.equal(fs.existsSync(chatDir), true);
   assert.equal(fs.existsSync(path.join(chatDir, '.active')), true);
-  assert.equal(fs.existsSync(jobDir), false);
+  assert.equal(fs.existsSync(jobDir), true);
 });
 
 test('finished workflow tells the user how it ended', async (t) => {
@@ -484,4 +703,35 @@ test('workflow may word its own answer', async () => {
   );
   assert.equal(workflowAnswer('w', { status: 'done', output: null }), 'Done: w.');
   assert.equal(workflowAnswer('w', { status: 'paused', error: { code: 'caps:cost' } }), 'Paused w: caps:cost');
+});
+
+test('executor run usage includes triage cost', async (t) => {
+  const ctx = await setup(t, {});
+  const reply = { needsAction: false, kind: 'none', name: null, input: null, reason: 'chat' };
+  const driver = {
+    name: ctx.driver.name,
+    async ask(req) {
+      const usage = { inputTokens: 10, outputTokens: 5, costUsd: 0.01 };
+      if (req.role === 'fast') return { data: reply, text: JSON.stringify(reply), session: null, usage };
+      return { text: 'Hi.', data: 'Hi.', session: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } };
+    },
+  };
+  const executor = createExecutor({
+    agent: ctx.agent,
+    config: ctx.agent.config,
+    brains: createBrains({ drivers: [driver], sleep: async () => {} }),
+    bench: ctx.bench,
+    store: ctx.store,
+    recall: ctx.recall,
+    events: ctx.events,
+  });
+  const run = { id: 'run-cost', kind: 'auto', name: null, input: { text: 'hello' }, chatId: 'chat-cost', caps: null, session: null };
+  insertRun(ctx.store, run);
+  const saved = [];
+  const ctl = makeCtl({ saveCaps: (s) => saved.push(s) });
+  await executor(run, ctl);
+  assert.ok(saved.length >= 1);
+  assert.ok(saved[0].costUsd >= 0.01);
+  assert.equal(saved[0].iterations, 0);
+  assert.equal(ctl.emitted.find((e) => e.type === 'cost')?.costUsd, saved[0].costUsd);
 });

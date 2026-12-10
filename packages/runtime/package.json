@@ -2,9 +2,11 @@
   "name": "@logichuddle/doot-runtime",
   "version": "0.1.0",
   "type": "module",
-  "license": "UNLICENSED",
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "directory": "packages/runtime"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -16,5 +18,13 @@
     "express": "^5.3.0",
     "gray-matter": "^4.0.3",
     "zod": "^4.6.7"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

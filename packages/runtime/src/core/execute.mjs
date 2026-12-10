@@ -92,21 +92,63 @@ function summariseOutput(output) {
 
 /**
  * Run one queued request to completion: triage, chat, skill, or workflow.
- * Job benches are removed after done or failed unless `config.bench.keepJobs`.
+ * Job folders are kept; the folder is touched when the run ends and swept after `config.bench.keepDays`.
  * Chat benches stay.
  *
  * @param {object} options
  * @param {object} options.agent
  * @param {object} options.config
  * @param {{ ask: (spec: string, req: object) => Promise<object> }} options.brains
- * @param {{ forChat: (chatId: string) => Promise<string>, forJob: (runId: string) => Promise<string>, remove: (dir: string) => Promise<void> }} options.bench
+ * @param {{ forChat: (chatId: string) => Promise<string>, forJob: (runId: string) => Promise<string>, touch: (dir: string) => Promise<void> }} options.bench
  * @param {import('../store/db.mjs').Store} options.store
  * @param {import('./recall.mjs').Recall} options.recall
  * @param {import('../store/events.mjs').EventLog} options.events
  * @param {{ warn?: (msg: string, fields?: object) => void }} [options.log]
+ * @param {Array<{ name: string, workflow: string, preapprove?: string[] | 'all' }>} [options.schedules]
+ *   Schedule entries (default `config.schedules`). Only a run with `source: 'schedule'`
+ *   whose `schedule` names an entry for the same workflow skips sign-off for that
+ *   entry's `preapprove` tools. The sign-off handler runs after lockdown and
+ *   policies, so those still win.
  * @returns {(run: object, ctl: import('../store/runs.mjs').RunCtl) => Promise<{ status: string, output?: *, error?: { code: string, message: string } }>}
  */
-export function createExecutor({ agent, config, brains, bench, store, recall, events, log }) {
+export function createExecutor({
+  agent,
+  config,
+  brains,
+  bench,
+  store,
+  recall,
+  events,
+  log,
+  schedules = Array.isArray(config.schedules) ? config.schedules : [],
+}) {
+  /**
+   * The schedule whose pre-approval applies to this run, or null.
+   * @param {object} run
+   */
+  function preapprovingSchedule(run) {
+    if (run.source !== 'schedule' || run.kind !== 'workflow') return null;
+    if (typeof run.schedule !== 'string') return null;
+    // A workflow's own `meta.trigger.schedule` runs under the workflow's name and
+    // never gets pre-approval, even if a config schedule borrows that name.
+    const ownSchedule = agent.workflows?.get?.(run.name)?.meta?.trigger?.schedule;
+    if (run.schedule === run.name && ownSchedule != null && ownSchedule !== '') return null;
+    return schedules.find(
+      (entry) => entry?.name === run.schedule && entry.workflow === run.name,
+    ) ?? null;
+  }
+
+  /**
+   * @param {{ preapprove?: unknown } | null} schedule
+   * @param {string} tool
+   */
+  function isPreapproved(schedule, tool) {
+    if (!schedule) return false;
+    const list = schedule.preapprove;
+    if (list === 'all') return true;
+    return Array.isArray(list) && list.includes(tool);
+  }
+
   /**
    * @param {object} current
    * @returns {string}
@@ -140,10 +182,16 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
       ? await bench.forChat(run.chatId)
       : await bench.forJob(run.id);
     const gateConfig = config.gates && typeof config.gates === 'object' ? config.gates : {};
+    const schedule = preapprovingSchedule(run);
     const gates = createGates({
       ...gateConfig,
       bench,
+      // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
+        if (schedule && isPreapproved(schedule, tool)) {
+          emit({ type: 'signoff', tool, args, preapproved: true, schedule: schedule.name });
+          return 'signed';
+        }
         emit({ type: 'signoff', tool, args });
         return ctl.waitFor({
           kind: 'signoff',
@@ -154,8 +202,22 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
     const journal = createJournal(store, run.id);
+    /** Fast-role calls count toward the caps but never tick iterations. */
+    const charge = (usage) => {
+      caps.charge(usage);
+      const snap = caps.snapshot();
+      emit({
+        type: 'cost',
+        costUsd: snap.costUsd,
+        tokens: snap.tokens,
+        iterations: snap.iterations,
+        caps: caps.limits,
+      });
+      ctl.saveCaps(snap);
+    };
     const compactor = createCompactor({
       brains,
+      charge,
       fastSpec: agent.meta.brains.fast,
       maxResultChars: config.compact.maxResultChars,
       emit,
@@ -194,20 +256,13 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
       });
     }
 
-    if (
-      !run.chatId
-      && config.bench?.keepJobs !== true
-      && (result.status === 'done' || result.status === 'failed')
-    ) {
-      try {
-        await bench.remove(benchDir);
-      } catch (err) {
-        log?.warn?.('bench remove failed', {
-          runId: run.id,
-          message: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+    try {
+      await bench.touch(benchDir);
+    } catch (err) {
+      log?.warn?.('bench touch failed', {
+        runId: run.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return result;
 
@@ -217,7 +272,7 @@ export function createExecutor({ agent, config, brains, bench, store, recall, ev
     async function dispatch(kind) {
       if (kind === 'auto') {
         const text = inputText(run);
-        const decision = await triage({ agent, text, brains, emit });
+        const decision = await triage({ agent, text, brains, emit, charge });
         if (decision.kind === 'none') return finishCantDo(decision.reason);
         if (decision.kind === 'chat') return runChat(text);
         if (decision.kind === 'skill') return runSkill(decision.name, text);

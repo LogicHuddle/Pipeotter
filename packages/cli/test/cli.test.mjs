@@ -153,6 +153,25 @@ Broken format.
   assert.match(bad.stdout, /AGENT\.md format 2 not supported \(expected 1\)/);
 });
 
+test('validate prints warnings after the result line and keeps exit 0', async (t) => {
+  const dir = await copyHello(t);
+  await fs.writeFile(
+    path.join(dir, 'agent.config.mjs'),
+    `import { defineConfig } from '@logichuddle/doot-runtime';
+export default defineConfig({
+  port: 0,
+  schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', input: { topic: 'tea' } }],
+});
+`,
+  );
+  const result = await runCli(['validate', '--dir', dir]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), [
+    '✓ hello-agent is valid (2 tools, 1 skills, 1 workflows)',
+    '! workflow "note-day" is scheduled without pre-approval; irreversible steps will wait for sign-off',
+  ]);
+});
+
 test('new tool creates a file that validates', async (t) => {
   const dir = await copyHello(t);
   const created = await runCli(['new', 'tool', 'ping', '--dir', dir]);
@@ -175,7 +194,7 @@ test('run note-day --yes writes note and prints title', async (t) => {
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
     `import { defineConfig } from '@logichuddle/doot-runtime';
-export default defineConfig({ port: 0, bench: { keepJobs: true } });
+export default defineConfig({ port: 0 });
 `,
   );
   const input = path.join(dir, 'input.json');
@@ -199,7 +218,7 @@ test('run without --yes in non-TTY denies and exits 1', async (t) => {
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
     `import { defineConfig } from '@logichuddle/doot-runtime';
-export default defineConfig({ port: 0, bench: { keepJobs: true } });
+export default defineConfig({ port: 0 });
 `,
   );
   const input = path.join(dir, 'input.json');
@@ -263,4 +282,107 @@ Use the script when asked to ping.
     fs.access(path.join(dir, 'tools', 'helper-ping')),
     (err) => /** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT',
   );
+});
+
+/**
+ * Run `note-day --yes` once so the agent has a job run in bench/doot.db.
+ * @param {import('node:test').TestContext} t
+ */
+async function helloWithRun(t) {
+  const dir = await copyHello(t);
+  await fs.rm(path.join(dir, 'bench'), { recursive: true, force: true });
+  await fs.writeFile(
+    path.join(dir, 'agent.config.mjs'),
+    `import { defineConfig } from '@logichuddle/doot-runtime';
+export default defineConfig({ port: 0 });
+`,
+  );
+  const input = path.join(dir, 'input.json');
+  await fs.writeFile(input, JSON.stringify({ topic: 'tea' }));
+  const ran = await runCli(
+    ['run', 'note-day', '--yes', '--input', input, '--dir', dir],
+    {
+      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      timeoutMs: 30_000,
+    },
+  );
+  assert.equal(ran.code, 0, ran.stderr);
+  return dir;
+}
+
+/**
+ * @param {string} dir
+ * @returns {Promise<string>}
+ */
+async function lastRunId(dir) {
+  const { openStore, readRuns } = await import('@logichuddle/doot-runtime/internal');
+  const store = openStore(path.join(dir, 'bench', 'doot.db'));
+  try {
+    return readRuns(store).list({ limit: 1 })[0].id;
+  } finally {
+    store.close();
+  }
+}
+
+test('runs lists runs with a total line', async (t) => {
+  const dir = await helloWithRun(t);
+  const result = await runCli(['runs', '--dir', dir]);
+  assert.equal(result.code, 0, result.stderr);
+  const lines = result.stdout.trimEnd().split('\n');
+  assert.equal(lines.length, 2, result.stdout);
+  assert.match(lines[0], /^\d\d:\d\d:\d\d done    note-day     \$\d+\.\d{4} jobs\/\S+$/);
+  assert.match(lines[1], /^total  1 runs  \$\d+\.\d{4}$/);
+});
+
+test('runs --jobs hides chat runs', async (t) => {
+  const dir = await helloWithRun(t);
+  const { openStore } = await import('@logichuddle/doot-runtime/internal');
+  const store = openStore(path.join(dir, 'bench', 'doot.db'));
+  const now = new Date().toISOString();
+  store.db.prepare(
+    `INSERT INTO runs (id, seq, kind, name, input, chat_id, source, status, created_at, updated_at)
+     VALUES ('chat-run', 99, 'auto', NULL, '{"text":"hi there"}', 'c1', 'chat', 'done', ?, ?)`,
+  ).run(now, now);
+  store.close();
+
+  const all = await runCli(['runs', '--dir', dir]);
+  assert.match(all.stdout, /chats\/c1/);
+  assert.match(all.stdout, /total  2 runs/);
+  const jobs = await runCli(['runs', '--jobs', '--dir', dir]);
+  assert.equal(jobs.code, 0, jobs.stderr);
+  assert.doesNotMatch(jobs.stdout, /chats\/c1/);
+  assert.match(jobs.stdout, /total  1 runs/);
+  const limited = await runCli(['runs', '--limit', '1', '--dir', dir]);
+  assert.match(limited.stdout, /total  1 runs/);
+});
+
+test('runs <id> shows output and steps', async (t) => {
+  const dir = await helloWithRun(t);
+  const id = await lastRunId(dir);
+  const result = await runCli(['runs', id, '--dir', dir]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /status +done/);
+  assert.match(result.stdout, /source +cli/);
+  assert.match(result.stdout, /usage +\$/);
+  assert.match(result.stdout, new RegExp(`folder +jobs/${id} \\(exists\\)`));
+  assert.match(result.stdout, /"title": "Tea"/);
+  assert.match(result.stdout, /^tool_call /m);
+  assert.doesNotMatch(result.stdout, /^thinking/m);
+});
+
+test('runs: unknown id and missing database exit 1', async (t) => {
+  const dir = await helloWithRun(t);
+  const unknown = await runCli(['runs', 'nope', '--dir', dir]);
+  assert.equal(unknown.code, 1);
+  assert.equal(unknown.stdout.trim(), '✗ unknown run nope');
+
+  const fresh = await copyHello(t);
+  await fs.rm(path.join(fresh, 'bench'), { recursive: true, force: true });
+  const missing = await runCli(['runs', '--dir', fresh]);
+  assert.equal(missing.code, 1);
+  assert.equal(
+    missing.stdout.trim(),
+    `✗ no runs yet (${path.join(fresh, 'bench', 'doot.db')} not found)`,
+  );
+  await assert.rejects(fs.stat(path.join(fresh, 'bench', 'doot.db')));
 });

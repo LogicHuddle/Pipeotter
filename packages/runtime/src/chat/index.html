@@ -96,6 +96,15 @@
   .recent:hover { background: #1b1b18; }
   .recent.active { background: #24231f; color: #ffffff; }
   .recents-empty { padding: 4px 12px; color: var(--muted); font-size: 13px; }
+  .job {
+    display: flex; flex-direction: column; gap: 3px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0;
+    border-radius: 10px; background: transparent; color: var(--ink-3); font-size: 13px; text-align: left;
+  }
+  .job:hover { background: #1b1b18; }
+  .job.active { background: #24231f; color: #ffffff; }
+  .job-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .job-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .job-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--muted); }
   .side-foot { display: flex; align-items: center; gap: 10px; padding: 10px; border-top: 1px solid var(--line); }
   .initial {
     width: 34px; height: 34px; border-radius: 50%; background: #2a2925; flex: none;
@@ -222,6 +231,21 @@
   }
   .act-foot strong { color: var(--ink-2); font-weight: 600; }
 
+  /* Job view */
+  .job-block {
+    border: 1px solid var(--line); border-radius: 14px; background: var(--side); padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .job-block[hidden] { display: none; }
+  .job-block-title {
+    margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+  }
+  .job-note { margin: 0; color: var(--muted); font-size: 13px; }
+  .file-row { display: flex; gap: 12px; font-family: var(--mono); font-size: 12.5px; color: var(--ink-3); }
+  .file-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .file-size { flex: none; color: var(--muted); }
+  a.primary { display: inline-flex; align-items: center; align-self: flex-start; text-decoration: none; }
+
   /* Composer */
   .composer-wrap { padding: 8px 24px 20px; }
   .composer-inner { max-width: 760px; margin: 0 auto; }
@@ -314,6 +338,10 @@
         <div class="recents-label">Recents</div>
         <div id="recents"></div>
       </nav>
+      <nav class="recents" aria-label="Jobs">
+        <div class="recents-label">Jobs</div>
+        <div id="jobs"></div>
+      </nav>
       <div class="side-foot">
         <div class="initial" id="agent-initial" aria-hidden="true">A</div>
         <div class="who">
@@ -331,7 +359,7 @@
       </div>
       <div class="top-right">
         <div class="costbox" aria-live="polite">
-          <span class="lbl">This chat</span>
+          <span class="lbl" id="cost-label">This chat</span>
           <span class="val" id="session-cost">$0.0000</span>
           <span class="lbl" id="run-count">· 0 runs</span>
         </div>
@@ -374,6 +402,8 @@
   const message = $('message');
   const sendBtn = $('send');
   const recentsEl = $('recents');
+  const jobsEl = $('jobs');
+  const costLabelEl = $('cost-label');
   const searchEl = $('search');
   const titleEl = $('chat-title');
   const sessionCostEl = $('session-cost');
@@ -392,6 +422,11 @@
   let pendingTurn = null;
   let emptyEl = null;
   const replays = new Set();
+  let jobs = [];
+  let jobId = '';
+  let jobTitle = '';
+  let jobView = null;
+  let jobsTimer = null;
 
   // ---------- helpers ----------
   function el(tag, className, text) {
@@ -615,7 +650,7 @@
 
   // ---------- header ----------
   function setTitle() {
-    const t = chatId ? chatTitle(chatId) : 'New chat';
+    const t = jobId ? (jobTitle || 'Job') : chatId ? chatTitle(chatId) : 'New chat';
     titleEl.textContent = t;
     document.title = (t === 'New chat' ? '' : t + ' · ') + (agent.name || 'doot');
   }
@@ -626,8 +661,10 @@
     runCountEl.textContent = '· ' + runs.size + (runs.size === 1 ? ' run' : ' runs');
   }
   shareBtn.addEventListener('click', async function () {
-    if (!chatId) return;
-    const url = location.origin + location.pathname + '#chat=' + encodeURIComponent(chatId);
+    if (!chatId && !jobId) return;
+    const url = location.origin + location.pathname + (jobId
+      ? '#job=' + encodeURIComponent(jobId)
+      : '#chat=' + encodeURIComponent(chatId));
     let ok = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -648,7 +685,10 @@
     shareBtn.textContent = ok ? 'Copied' : 'Copy failed';
     setTimeout(function () { shareBtn.textContent = 'Share'; }, 1600);
   });
-  function updateShare() { shareBtn.disabled = !chatId; }
+  function updateShare() {
+    shareBtn.disabled = !chatId && !jobId;
+    shareBtn.setAttribute('aria-label', jobId ? 'Share: copy a link to this job' : 'Share: copy a link to this chat');
+  }
 
   // ---------- conversation ----------
   function showEmpty() {
@@ -703,7 +743,7 @@
     signoff: ['Needs sign-off', 'hot'],
     input: ['Needs input', 'hot'],
     done: ['Done', ''],
-    paused: ['Stopped', 'off'],
+    paused: ['Paused', 'off'],
     failed: ['Failed', 'bad'],
   };
   const CHIP = {
@@ -1079,6 +1119,10 @@
       addStep(run, 'result', label, String(event.preview == null ? '' : event.preview), { expandable: true });
     } else if (type === 'check') {
       addStep(run, 'check', (event.target ? event.target + ' ' : '') + (event.approved ? 'approved' : 'rejected'), event.feedback ? String(event.feedback) : '');
+    } else if (type === 'signoff' && event.preapproved) {
+      // A schedule allowed this tool ahead of time; nobody needs to answer.
+      addStep(run, 'sign-off', String(event.tool || 'tool') + ' — pre-approved by schedule ' + String(event.schedule || ''),
+        compactJson(event.args === undefined ? {} : event.args));
     } else if (type === 'signoff') {
       openSign(run, event.tool, event.args);
       // Replayed runs show the card only if the run row says it is still waiting.
@@ -1095,6 +1139,7 @@
     }
     paintRun(run);
     updateSession();
+    if (type === 'run' && jobView && jobView.run === run) jobChanged();
   }
 
   setInterval(function () {
@@ -1312,6 +1357,226 @@
     renderTools();
   }
 
+  // ---------- jobs ----------
+  // Runs started without the chat page (schedules, API, CLI, MCP).
+  let jobsLoaded = false;
+  let jobTimes = [];
+
+  function jobStatus(row) {
+    const key = row.status === 'waiting' ? (row.waiting && row.waiting.kind === 'input' ? 'input' : 'signoff') : row.status;
+    return STATUS[key] || STATUS.running;
+  }
+  function jobName(row) { return String(row.name || row.kind || 'run'); }
+  function ago(iso) {
+    const t = Date.parse(iso || '');
+    if (!Number.isFinite(t)) return '';
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return 'just now';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + 'm ago';
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + 'h ago';
+    return Math.floor(h / 24) + 'd ago';
+  }
+  function bytes(n) {
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function runPath(id, tail) { return '/api/runs/' + encodeURIComponent(id) + (tail || ''); }
+
+  async function loadJobs() {
+    try {
+      const res = await fetch('/api/runs?source=jobs&limit=50');
+      if (!res.ok) return;
+      const list = await res.json();
+      if (!Array.isArray(list)) return;
+      jobs = list.filter(function (r) { return r && typeof r.id === 'string'; });
+      jobsLoaded = true;
+    } catch (err) {
+      return;
+    }
+    renderJobs();
+  }
+  function refreshJobsSoon() {
+    clearTimeout(jobsTimer);
+    jobsTimer = setTimeout(loadJobs, 400);
+  }
+
+  function renderJobs() {
+    jobsEl.replaceChildren();
+    jobTimes = [];
+    if (!jobs.length) {
+      if (jobsLoaded) jobsEl.append(el('div', 'recents-empty', 'No jobs yet'));
+      return;
+    }
+    for (const row of jobs) {
+      const s = jobStatus(row);
+      const b = el('button', 'job' + (row.id === jobId ? ' active' : ''));
+      b.type = 'button';
+      if (row.id === jobId) b.setAttribute('aria-current', 'page');
+      const top = el('span', 'job-top');
+      top.append(el('span', 'status' + (s[1] ? ' ' + s[1] : ''), s[0]), el('span', 'job-name', jobName(row)));
+      const meta = el('span', 'job-meta');
+      if (row.schedule) meta.append(el('span', '', '⏱ ' + row.schedule));
+      const when = el('span', '', ago(row.createdAt));
+      jobTimes.push([when, row.createdAt]);
+      meta.append(when, el('span', 'mono', money(Number(row.usage && row.usage.costUsd))));
+      b.append(top, meta);
+      b.title = jobName(row) + ' · ' + s[0];
+      b.addEventListener('click', function () { closeSide(); openJob(row.id); });
+      jobsEl.append(b);
+    }
+  }
+
+  function inputText(row) {
+    const input = row.input;
+    if (input && typeof input.text === 'string') return input.text;
+    if (input && typeof input === 'object' && !Object.keys(input).length) return '';
+    return input == null ? '' : prettyJson(input);
+  }
+
+  function jobIntro(row) {
+    const how = row.schedule ? 'schedule ' + row.schedule : (row.source || 'api');
+    return (row.kind === 'workflow' ? 'Workflow ' : row.kind === 'skill' ? 'Skill ' : 'Run ') + jobName(row) + ', started by ' + how + '.';
+  }
+
+  async function openJob(id) {
+    resetView();
+    chatId = '';
+    jobId = id;
+    jobTitle = 'Job';
+    costLabelEl.textContent = 'This job';
+    setHash('');
+    try { history.replaceState(null, '', location.pathname + location.search + '#job=' + encodeURIComponent(id)); } catch (err) { /* ignore */ }
+    setTitle();
+    updateShare();
+    renderRecents();
+    renderJobs();
+    let row = null;
+    try {
+      const res = await fetch(runPath(id));
+      if (res.ok) row = await res.json();
+    } catch (err) { row = null; }
+    if (jobId !== id) return;
+    if (!row || typeof row.id !== 'string') {
+      addPlainDoot('This job could not be found.');
+      return;
+    }
+    jobTitle = jobName(row) + ' · ' + String(row.source || 'job');
+    setTitle();
+    hideEmpty();
+    const text = inputText(row);
+    if (text) addUser(text);
+    const turn = makeTurn();
+    const run = attachRun(row, turn, false);
+    run.answered = true;
+    run.text = jobIntro(row);
+    setReply(run, run.text);
+    const output = el('div', 'job-block');
+    const files = el('div', 'job-block');
+    output.hidden = true;
+    files.hidden = true;
+    turn.body.append(output, files);
+    jobView = { id: id, run: run, output: output, files: files, settled: '' };
+    updateSession();
+    showJobDetail(row);
+    replay(run, row);
+  }
+
+  // Re-reads the run when its status changes, so output and files follow it.
+  async function jobChanged() {
+    const view = jobView;
+    if (!view || view.settled === view.run.status) return;
+    view.settled = view.run.status;
+    try {
+      const res = await fetch(runPath(view.id));
+      if (!res.ok || jobView !== view) return;
+      showJobDetail(await res.json());
+    } catch (err) {
+      return;
+    }
+  }
+
+  function showJobDetail(row) {
+    const view = jobView;
+    if (!view || !row || row.id !== view.id) return;
+    view.settled = row.status;
+    const out = row.output;
+    view.output.replaceChildren(el('h3', 'job-block-title', 'Output'));
+    if (out && typeof out === 'object' && typeof out.answer === 'string') {
+      view.output.append(el('p', 'reply', out.answer));
+    } else if (out !== undefined && out !== null) {
+      view.output.append(el('pre', 'code', typeof out === 'string' ? out : prettyJson(out)));
+    }
+    view.output.hidden = out === undefined || out === null;
+    if (row.status === 'queued') {
+      view.files.replaceChildren(el('h3', 'job-block-title', 'Files'), el('p', 'job-note', 'No files yet'));
+      view.files.hidden = false;
+      return;
+    }
+    loadFiles(view);
+  }
+
+  async function loadFiles(view) {
+    let status = 0;
+    let data = null;
+    try {
+      const res = await fetch(runPath(view.id, '/files'));
+      status = res.status;
+      try { data = await res.json(); } catch (err) { data = null; }
+    } catch (err) { status = 0; }
+    if (jobView !== view) return;
+    view.files.replaceChildren(el('h3', 'job-block-title', 'Files'));
+    if (status === 410) {
+      view.files.append(el('p', 'job-note', view.run.status === 'queued' ? 'No files yet' : 'Files expired'));
+    } else if (status === 200 && data && Array.isArray(data.files)) {
+      if (!data.files.length) view.files.append(el('p', 'job-note', 'No files'));
+      for (const f of data.files) {
+        const line = el('div', 'file-row');
+        line.append(el('span', 'file-path', String(f && f.path || '')), el('span', 'file-size', bytes(Number(f && f.size))));
+        view.files.append(line);
+      }
+      if (data.files.length) {
+        const link = el('a', 'primary', 'Download');
+        link.href = runPath(view.id, '/download');
+        link.setAttribute('download', '');
+        view.files.append(link);
+      }
+    } else {
+      view.files.append(el('p', 'job-note', 'No files'));
+    }
+    view.files.hidden = false;
+  }
+
+  // One unfiltered pulse keeps the Jobs list fresh. A run without a chat is a job; a run
+  // with a chat this page does not know may be an API or MCP run, so re-read the list.
+  function watchJobs() {
+    loadJobs();
+    let opens = 0;
+    const es = new EventSource('/api/pulse');
+    es.addEventListener('open', function () {
+      opens += 1;
+      if (opens > 1) {
+        loadJobs();
+        if (jobView) refreshRun(jobView.run);
+      }
+    });
+    es.addEventListener('pulse', function (ev) {
+      const event = parsePulse(ev);
+      if (!event || typeof event.runId !== 'string') return;
+      if (jobView && event.runId === jobView.id && runs.get(event.runId) === jobView.run) onEvent(event);
+      if (event.type !== 'run') return;
+      const known = typeof event.chatId === 'string' && chats.some(function (c) { return c.id === event.chatId; });
+      if (!known || jobs.some(function (r) { return r.id === event.runId; })) refreshJobsSoon();
+    });
+  }
+  // Relative start times age in place, so focus stays on the row.
+  setInterval(function () {
+    for (const pair of jobTimes) pair[0].textContent = ago(pair[1]);
+  }, 30000);
+
   // ---------- chat switching ----------
   function resetView() {
     if (source) source.close();
@@ -1321,12 +1586,16 @@
     runs = new Map();
     pendingTurn = null;
     emptyEl = null;
+    jobId = '';
+    jobTitle = '';
+    jobView = null;
+    costLabelEl.textContent = 'This chat';
     convo.replaceChildren();
     updateSession();
   }
 
-  function readHash() {
-    const m = /(?:^#|&)chat=([^&]+)/.exec(location.hash || '');
+  function readHash(key) {
+    const m = new RegExp('(?:^#|&)' + (key || 'chat') + '=([^&]+)').exec(location.hash || '');
     if (!m) return '';
     try { return decodeURIComponent(m[1]); } catch (err) { return ''; }
   }
@@ -1342,7 +1611,7 @@
   }
 
   async function go(id) {
-    if (id === chatId && convo.children.length) return;
+    if (id === chatId && !jobId && convo.children.length) return;
     resetView();
     chatId = id || '';
     if (chatId) store(CHAT_KEY, chatId);
@@ -1350,6 +1619,7 @@
     setTitle();
     updateShare();
     renderRecents();
+    renderJobs();
     if (!chatId) { showEmpty(); return; }
     await loadHistory();
     if (id !== chatId) return;
@@ -1366,14 +1636,17 @@
     setTitle();
     updateShare();
     renderRecents();
+    renderJobs();
     showEmpty();
     message.focus();
   }
   $('new-chat').addEventListener('click', newChat);
 
   window.addEventListener('hashchange', function () {
+    const job = readHash('job');
+    if (job) { if (job !== jobId) openJob(job); return; }
     const id = readHash();
-    if (id && id !== chatId) go(id);
+    if (id && (id !== chatId || jobId)) go(id);
   });
 
   // ---------- composer ----------
@@ -1403,6 +1676,8 @@
       message.value = '';
       grow();
       closeTools();
+      // A job view is not a chat: sending starts a new one.
+      if (jobId) { resetView(); renderJobs(); }
       const fresh = !chatId;
       if (fresh) {
         chatId = newId();
@@ -1494,7 +1769,8 @@
   updateSession();
   grow();
   loadAgent();
-  go(readHash() || load(CHAT_KEY) || '').then(backfill);
+  watchJobs();
+  (readHash('job') ? openJob(readHash('job')) : go(readHash() || load(CHAT_KEY) || '')).then(backfill);
 })();
 </script>
 </body>

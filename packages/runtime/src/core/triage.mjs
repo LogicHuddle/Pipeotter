@@ -70,10 +70,10 @@ function brainFailureMessage(err) {
 /**
  * Route a user request to a skill, workflow, chat, or no match.
  *
- * @param {{ agent: { meta?: { brains?: { fast?: string } }, skills?: Map<string, unknown>, workflows?: Map<string, unknown> }, text: string, brains: { ask: (spec: string, req: object) => Promise<{ data?: unknown }> }, emit?: (evt: object) => void }} input
+ * @param {{ agent: { meta?: { brains?: { fast?: string } }, skills?: Map<string, unknown>, workflows?: Map<string, unknown> }, text: string, brains: { ask: (spec: string, req: object) => Promise<{ data?: unknown }> }, emit?: (evt: object) => void, charge?: (usage: object) => void }} input
  * @returns {Promise<{ kind: 'skill', name: string } | { kind: 'workflow', name: string, input: unknown } | { kind: 'chat' } | { kind: 'none', reason: string }>}
  */
-export async function triage({ agent, text, brains, emit = () => {} }) {
+export async function triage({ agent, text, brains, emit = () => {}, charge = () => {} }) {
   const skillCount = agent.skills?.size ?? 0;
   const workflowCount = agent.workflows?.size ?? 0;
   if (skillCount === 0 && workflowCount === 0) {
@@ -107,6 +107,7 @@ export async function triage({ agent, text, brains, emit = () => {} }) {
       },
     });
     reply = /** @type {import('zod').infer<typeof TriageReply>} */ (result.data);
+    charge(result.usage ?? {});
   } catch (err) {
     return { kind: 'none', reason: `triage unavailable: ${brainFailureMessage(err)}` };
   }

@@ -2,11 +2,21 @@
   "name": "@logichuddle/doot-testing",
   "version": "0.1.0",
   "type": "module",
-  "license": "UNLICENSED",
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "directory": "packages/testing"
   },
   "exports": {
     ".": "./src/index.mjs"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

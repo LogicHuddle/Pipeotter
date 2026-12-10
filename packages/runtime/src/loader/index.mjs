@@ -20,8 +20,10 @@ function errorText(err) {
  * @property {string} dir
  * @property {{ format: unknown, name: unknown, brains: { maker: unknown, checker: unknown, fast: unknown } }} meta
  * @property {string} identity
- * @property {Record<string, unknown>} config
+ * @property {Record<string, unknown>} config Resolved config (defaults merged).
+ * @property {Record<string, unknown>} rawConfig Default export of agent.config.mjs exactly as the user wrote it, or {}.
  * @property {Map<string, *>} tools
+ * @property {Map<string, string>} [toolFiles] Absolute source path of each tool, by tool name.
  * @property {Map<string, import('./skills.mjs').Skill>} skills
  * @property {Map<string, *>} workflows
  * @property {string[]} problems
@@ -29,7 +31,7 @@ function errorText(err) {
 
 /**
  * @param {string} dir
- * @returns {Promise<{ config: Record<string, unknown>, problems: string[] }>}
+ * @returns {Promise<{ config: Record<string, unknown>, rawConfig: Record<string, unknown>, problems: string[] }>}
  */
 async function loadConfig(dir) {
   const file = path.join(dir, 'agent.config.mjs');
@@ -39,17 +41,19 @@ async function loadConfig(dir) {
     st = await fs.stat(file);
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') {
-      return { config: resolveConfig(), problems: [] };
+      return { config: resolveConfig(), rawConfig: {}, problems: [] };
     }
     throw err;
   }
   try {
     const href = `${pathToFileURL(file).href}?v=${st.mtimeMs}`;
     const mod = await import(href);
-    return { config: resolveConfig(mod.default ?? {}), problems: [] };
+    const rawConfig = mod.default ?? {};
+    return { config: resolveConfig(rawConfig), rawConfig, problems: [] };
   } catch (err) {
     return {
       config: resolveConfig(),
+      rawConfig: {},
       problems: [`agent.config.mjs: ${errorText(err)}`],
     };
   }
@@ -63,7 +67,7 @@ async function loadConfig(dir) {
 export async function loadAgent(dir) {
   const resolved = path.resolve(dir);
   const md = await loadAgentMd(resolved);
-  const { config, problems: configProblems } = await loadConfig(resolved);
+  const { config, rawConfig, problems: configProblems } = await loadConfig(resolved);
   const tools = await loadTools(resolved);
   const skills = await loadSkills(resolved);
   const workflows = await loadWorkflows(resolved);
@@ -73,7 +77,9 @@ export async function loadAgent(dir) {
     meta: md.meta,
     identity: md.identity,
     config,
+    rawConfig,
     tools: tools.tools,
+    toolFiles: tools.files,
     skills: skills.skills,
     workflows: workflows.workflows,
     problems: [

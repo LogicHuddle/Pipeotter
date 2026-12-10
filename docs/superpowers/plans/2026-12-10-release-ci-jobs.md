@@ -1,6 +1,6 @@
 # Public release, CI and job history — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Commit **and push** after every task (`git push origin feat/ci-publish-scheduled-runs`).
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Commit **and push** after every task (`git push origin feat/release-ci-jobs`).
 
 **Goal:** Make Doot installable by anyone from npm, test every PR, and give every non-chat run (especially scheduled ones) a visible history with output, files, download and unattended pre-approval.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Branch `feat/ci-publish-scheduled-runs`; PR targets `main` after PR #2 merges. Never push to `main`, never force-push.
+- Branch `feat/release-ci-jobs`; PR targets `main`. Never push to `main`, never force-push.
 - Everything from the v1 plan's Global Constraints still holds (ESM, no build, no TypeScript, naming guard, denials as values, only `'signed'` permits).
 - No new runtime dependencies. The archive is written with `node:zlib` and a minimal tar writer.
 - Licence `Apache-2.0` everywhere; copyright line `Doot — Copyright 2026 LogicHuddle`.

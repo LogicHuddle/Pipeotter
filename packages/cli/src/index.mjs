@@ -5,6 +5,7 @@ import { devCommand } from './commands/dev.mjs';
 import { doctorCommand } from './commands/doctor.mjs';
 import { newCommand } from './commands/new.mjs';
 import { runCommand } from './commands/run.mjs';
+import { runsCommand } from './commands/runs.mjs';
 import { convertChoice, skillInstallCommand } from './commands/skill.mjs';
 import { startCommand } from './commands/start.mjs';
 import { trialCommand } from './commands/trial.mjs';
@@ -65,6 +66,22 @@ export function buildProgram() {
     .action(async function action() {
       process.exitCode = await devCommand(resolveDir(this));
     });
+
+  addDir(
+    program
+      .command('runs [id]')
+      .description('List runs, or show one (reads the database read-only)')
+      .option('--jobs', 'hide chat runs')
+      .option('--limit <n>', 'how many runs to list', '50'),
+  ).action(async function action(id, opts) {
+    const limit = Number.parseInt(opts.limit, 10);
+    process.exitCode = await runsCommand({
+      dir: resolveDir(this),
+      id,
+      jobs: Boolean(opts.jobs),
+      limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
+    });
+  });
 
   addDir(program.command('validate').description('Validate the agent folder'))
     .action(async function action() {
