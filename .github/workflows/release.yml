@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tag matches every package version
+        run: node scripts/check-tag.mjs "$GITHUB_REF_NAME"
+      - run: npm test
+      - name: Validate the example agent
+        run: node packages/cli/bin/doot.mjs validate --dir examples/hello-agent
+      - name: Scaffold and validate a new agent
+        run: bash scripts/ci-scaffold-check.sh
+      - name: Docker smoke test
+        run: bash docker/smoke.sh
+
+  publish-npm:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Publish packages in dependency order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish --provenance --access public --workspace @logichuddle/doot-runtime
+          npm publish --provenance --access public --workspace @logichuddle/doot-testing
+          npm publish --provenance --access public --workspace @logichuddle/doot-brain-claude-code
+          npm publish --provenance --access public --workspace @logichuddle/doot-cli
+          npm publish --provenance --access public --workspace @logichuddle/create-doot-agent
+
+  publish-image:
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.base
+          push: true
+          tags: |
+            ghcr.io/logichuddle/doot-base:${{ needs.publish-npm.outputs.version }}
+            ghcr.io/logichuddle/doot-base:latest

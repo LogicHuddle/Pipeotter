@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setVersion } from '../scripts/set-version.mjs';
+import { checkTag } from '../scripts/check-tag.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'testing'];
@@ -122,4 +123,46 @@ test('README explains creating an agent', async () => {
   for (const s of ['Create your first agent', 'npm create @logichuddle/doot-agent', 'npx doot doctor', 'npx doot dev', 'Node 22', 'SAFETY.md']) {
     assert.ok(readme.includes(s), `README missing: ${s}`);
   }
+});
+
+test('checkTag accepts the matching tag', async () => {
+  const v = (await readJson(root, 'packages/runtime/package.json')).version;
+  assert.deepEqual(await checkTag(root, `v${v}`), { ok: true, version: v });
+});
+
+test('checkTag rejects a mismatch naming the package', async () => {
+  const r = await checkTag(root, 'v99.0.0');
+  assert.equal(r.ok, false);
+  assert.match(r.message, /^tag v99\.0\.0 does not match @logichuddle\/doot-runtime version /);
+});
+
+test('checkTag rejects tags without v', async () => {
+  const r = await checkTag(root, '1.2.3');
+  assert.deepEqual(r, { ok: false, message: 'tag "1.2.3" must look like v<x.y.z>' });
+});
+
+test('release workflow order', async () => {
+  const y = await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  assert.match(y, /tags:\s*\n\s*- 'v\*'|tags:\s*\[\s*'v\*'\s*\]/);
+  assert.match(y, /^  test:/m);
+  assert.match(y, /^  publish-npm:\n\s+needs: test/m);
+  assert.match(y, /^  publish-image:\n\s+needs: publish-npm/m);
+  const order = ['runtime', 'testing', 'brain-claude-code', 'cli', 'create-doot-agent'].map((n) =>
+    y.indexOf(`npm publish --provenance --access public --workspace @logichuddle/${n.startsWith('create') ? n : 'doot-' + n}`));
+  assert.ok(order.every((i) => i > 0), 'all five publish commands present');
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.ok(y.includes('NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}'));
+  assert.ok(y.includes('id-token: write'));
+  assert.ok(y.includes('packages: write'));
+  assert.ok(y.includes('ghcr.io/logichuddle/doot-base:${{ needs.publish-npm.outputs.version }}'));
+  assert.ok(y.includes('ghcr.io/logichuddle/doot-base:latest'));
+  assert.ok(y.includes('secrets.GITHUB_TOKEN'));
+  assert.ok(y.includes('node scripts/check-tag.mjs "$GITHUB_REF_NAME"'));
+  assert.ok(!y.includes('CLAUDE_CODE_OAUTH_TOKEN') && !y.includes('ANTHROPIC_API_KEY'));
+});
+
+test('base image carries source and license labels', async () => {
+  const d = await readFile(path.join(root, 'docker/Dockerfile.base'), 'utf8');
+  assert.ok(d.includes('org.opencontainers.image.source="https://github.com/LogicHuddle/doot"'));
+  assert.ok(d.includes('org.opencontainers.image.licenses="Apache-2.0"'));
 });
