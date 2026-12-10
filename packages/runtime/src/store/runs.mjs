@@ -109,6 +109,35 @@ function toApi(row) {
 }
 
 /**
+ * Read-only view of the runs table. Starts no queue and writes nothing, so a
+ * second process can use it beside a running agent.
+ * @param {{ db: import('node:sqlite').DatabaseSync }} store
+ * @returns {{ get: (id: string) => Run | null, list: (opts?: { limit?: number, source?: RunSource | 'jobs' }) => Run[] }}
+ */
+export function readRuns(store) {
+  const db = store.db;
+  const byId = db.prepare('SELECT * FROM runs WHERE id = ?');
+  const listStmt = db.prepare('SELECT * FROM runs ORDER BY seq DESC LIMIT ?');
+  const listBySource = db.prepare('SELECT * FROM runs WHERE source = ? ORDER BY seq DESC LIMIT ?');
+  const listJobs = db.prepare(
+    "SELECT * FROM runs WHERE source != 'chat' ORDER BY seq DESC LIMIT ?",
+  );
+  return {
+    get(id) {
+      const row = byId.get(id);
+      return row ? toApi(row) : null;
+    },
+    list({ limit = 50, source } = {}) {
+      let rows;
+      if (source === undefined) rows = listStmt.all(limit);
+      else if (source === 'jobs') rows = listJobs.all(limit);
+      else rows = listBySource.all(source, limit);
+      return rows.map(toApi);
+    },
+  };
+}
+
+/**
  * @param {*} row
  * @returns {ExecRun}
  */

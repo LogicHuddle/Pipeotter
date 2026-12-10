@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { QueueFullError } from '../src/errors.mjs';
 import { openStore } from '../src/store/db.mjs';
-import { createRuns } from '../src/store/runs.mjs';
+import { createRuns, readRuns } from '../src/store/runs.mjs';
 
 const log = {
   debug() {},
@@ -573,4 +573,31 @@ test('waiting runs do not block new runs', async (t) => {
   await until(() => runs.get(first.id).status === 'done', 'answered run to finish');
   assert.equal(answers.get(first.id), 'left');
   assert.equal(runs.get(fifth.id).status, 'queued');
+});
+
+test('readRuns reads rows without a queue and filters by source', async (t) => {
+  const dbPath = tempDb();
+  const store = openStore(dbPath);
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 20,
+    log,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+  const a = runs.submit({ kind: 'auto', chatId: 'c', source: 'chat' });
+  const b = runs.submit({ kind: 'workflow', name: 'w', source: 'cli' });
+  const c = runs.submit({ kind: 'workflow', name: 'w', source: 'schedule', schedule: 'nightly' });
+
+  const reader = readRuns(store);
+  assert.deepEqual(reader.list().map((run) => run.id), [c.id, b.id, a.id]);
+  assert.deepEqual(reader.list({ source: 'jobs' }).map((run) => run.id), [c.id, b.id]);
+  assert.deepEqual(reader.list({ source: 'jobs', limit: 1 }).map((run) => run.id), [c.id]);
+  assert.deepEqual(reader.list({ source: 'chat' }).map((run) => run.id), [a.id]);
+  assert.deepEqual(reader.get(c.id), runs.get(c.id));
+  assert.equal(reader.get('nope'), null);
+  assert.deepEqual(Object.keys(reader).sort(), ['get', 'list']);
 });
