@@ -769,3 +769,47 @@ test('chat UI never uses innerHTML', async (t) => {
   const file = fs.readFileSync(CHAT_HTML, 'utf8');
   assert.equal(file.includes('innerHTML'), false);
 });
+
+test('GET /api/runs?source=jobs', async (t) => {
+  const ctx = harness(t, {
+    concurrency: 1,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+  const base = await listen(t, ctx);
+  const chat = await post(base, '/api/requests', { text: 'from the page', chatId: 'c-1' });
+  const api = await post(base, '/api/requests', { text: 'from a script' });
+  const flow = await post(base, '/api/workflows/note-day', { input: { topic: 'x' } });
+  assert.equal(chat.status, 202);
+  assert.equal(api.status, 202);
+  assert.equal(flow.status, 202);
+
+  assert.equal(ctx.runs.get(chat.body.runId).source, 'chat');
+  assert.equal(ctx.runs.get(api.body.runId).source, 'api');
+  assert.equal(ctx.runs.get(flow.body.runId).source, 'api');
+
+  const jobs = await getJson(base, '/api/runs?source=jobs&limit=10');
+  assert.equal(jobs.status, 200);
+  assert.deepEqual(
+    jobs.body.map((run) => run.id),
+    [flow.body.runId, api.body.runId],
+  );
+  const job = jobs.body[0];
+  assert.equal(job.source, 'api');
+  assert.equal(job.schedule, null);
+  assert.equal(job.folder, `jobs/${flow.body.runId}`);
+  assert.deepEqual(job.usage, { costUsd: 0, tokens: 0, steps: 0, elapsedMs: 0 });
+
+  const limited = await getJson(base, '/api/runs?source=jobs&limit=1');
+  assert.deepEqual(limited.body.map((run) => run.id), [flow.body.runId]);
+
+  const chats = await getJson(base, '/api/runs?source=chat');
+  assert.deepEqual(chats.body.map((run) => run.id), [chat.body.runId]);
+  assert.equal(chats.body[0].folder, 'chats/c-1');
+
+  const bad = await getJson(base, '/api/runs?source=nope');
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.error, 'invalid_query');
+  assert.equal(typeof bad.body.message, 'string');
+});

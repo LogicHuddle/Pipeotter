@@ -109,6 +109,7 @@ function createMcpServer(agent, runs) {
         kind: 'auto',
         input: { text },
         chatId: chatId ?? randomUUID(),
+        source: 'mcp',
       }).id;
       return outcome(runs, id);
     },
@@ -141,6 +142,7 @@ function createMcpServer(agent, runs) {
           name: toolName,
           input,
           chatId: null,
+          source: 'mcp',
         }).id;
         return outcome(runs, id);
       },

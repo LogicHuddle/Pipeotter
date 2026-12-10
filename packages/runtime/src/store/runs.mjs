@@ -6,12 +6,23 @@ import { QueueFullError } from '../errors.mjs';
  */
 
 /**
+ * @typedef {'chat' | 'api' | 'cli' | 'mcp' | 'schedule'} RunSource
+ */
+
+/** @type {ReadonlySet<string>} */
+export const RUN_SOURCES = new Set(['chat', 'api', 'cli', 'mcp', 'schedule']);
+
+/**
  * @typedef {object} Run
  * @property {string} id
  * @property {string} kind
  * @property {string | null} name
  * @property {object} input
  * @property {string | null} chatId
+ * @property {RunSource} source
+ * @property {string | null} schedule
+ * @property {{ costUsd: number, tokens: number, steps: number, elapsedMs: number }} usage
+ * @property {string} folder  `chats/<chatId>` or `jobs/<id>`
  * @property {'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'paused'} status
  * @property {{ kind: string, question: string, payload: * } | null} waiting
  * @property {*} output
@@ -42,10 +53,10 @@ import { QueueFullError } from '../errors.mjs';
 
 /**
  * @typedef {object} Runs
- * @property {(req: { kind: string, name?: string | null, input?: object, chatId?: string | null }) => { id: string }} submit
+ * @property {(req: { kind: string, name?: string | null, input?: object, chatId?: string | null, source: RunSource, schedule?: string | null }) => { id: string }} submit
  * @property {(id: string, value: *) => void} answer
  * @property {(id: string) => Run | null} get
- * @property {(opts?: { limit?: number }) => Run[]} list
+ * @property {(opts?: { limit?: number, source?: RunSource | 'jobs' }) => Run[]} list
  * @property {(type: string, fn: (payload: *) => void) => void} on
  * @property {() => void} resumeAll
  */
@@ -72,12 +83,22 @@ function parseJson(text) {
  * @returns {Run}
  */
 function toApi(row) {
+  const caps = parseJson(row.caps);
   return {
     id: row.id,
     kind: row.kind,
     name: row.name ?? null,
     input: JSON.parse(row.input),
     chatId: row.chat_id ?? null,
+    source: row.source,
+    schedule: row.schedule ?? null,
+    usage: {
+      costUsd: Number(caps?.costUsd ?? 0),
+      tokens: Number(caps?.tokens ?? 0),
+      steps: Number(caps?.iterations ?? 0),
+      elapsedMs: Number(caps?.elapsedMs ?? 0),
+    },
+    folder: row.chat_id ? `chats/${row.chat_id}` : `jobs/${row.id}`,
     status: row.status,
     waiting: parseJson(row.waiting),
     output: parseJson(row.output),
@@ -118,8 +139,9 @@ function jsonOrNull(value) {
 }
 
 /**
- * FIFO run queue. Active work is `running` + `waiting`; only `queued` rows
- * count toward `maxQueue`.
+ * FIFO run queue. Only `running` rows count toward `concurrency`: a run that
+ * is `waiting` for an answer frees its slot, and `answer()` resumes it
+ * regardless of the limit. Only `queued` rows count toward `maxQueue`.
  * @param {{ store: Store, concurrency: number, maxQueue: number, execute: (run: ExecRun, ctl: RunCtl) => Promise<RunResult> | RunResult, log?: Logger }} opts
  * @returns {Runs}
  */
@@ -133,19 +155,21 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
   let pumpQueued = false;
 
   const countStatus = db.prepare('SELECT COUNT(*) AS n FROM runs WHERE status = ?');
-  const countActiveStmt = db.prepare(
-    "SELECT COUNT(*) AS n FROM runs WHERE status IN ('running', 'waiting')",
-  );
+  const countRunningStmt = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'");
   const nextQueued = db.prepare(
     "SELECT * FROM runs WHERE status = 'queued' ORDER BY seq ASC LIMIT 1",
   );
   const byId = db.prepare('SELECT * FROM runs WHERE id = ?');
   const listStmt = db.prepare('SELECT * FROM runs ORDER BY seq DESC LIMIT ?');
+  const listBySource = db.prepare('SELECT * FROM runs WHERE source = ? ORDER BY seq DESC LIMIT ?');
+  const listJobs = db.prepare(
+    "SELECT * FROM runs WHERE source != 'chat' ORDER BY seq DESC LIMIT ?",
+  );
   const nextSeqStmt = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM runs');
   const insertRun = db.prepare(`
     INSERT INTO runs (
-      id, seq, kind, name, input, chat_id, status, waiting, output, error, caps, session, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'queued', NULL, NULL, NULL, NULL, NULL, ?, ?)
+      id, seq, kind, name, input, chat_id, source, schedule, status, waiting, output, error, caps, session, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL, NULL, NULL, NULL, ?, ?)
   `);
   const markRunning = db.prepare(
     "UPDATE runs SET status = 'running', waiting = NULL, updated_at = ? WHERE id = ?",
@@ -202,8 +226,8 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
     return countStatus.get('queued').n;
   }
 
-  function countActive() {
-    return countActiveStmt.get().n;
+  function countRunning() {
+    return countRunningStmt.get().n;
   }
 
   /**
@@ -250,6 +274,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
           waiters.set(runId, resolve);
           markWaiting.run(JSON.stringify({ kind, question, payload }), iso(), runId);
           notify(runId);
+          pump();
         });
       },
       setSession(sessionId) {
@@ -294,7 +319,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
     }
     pumping = true;
     try {
-      while (countActive() < concurrency) {
+      while (countRunning() < concurrency) {
         const queued = nextQueued.get();
         if (!queued) break;
         start(queued);
@@ -309,14 +334,17 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
   }
 
   return {
-    submit({ kind, name = null, input = {}, chatId = null }) {
+    submit({ kind, name = null, input = {}, chatId = null, source, schedule = null }) {
+      if (typeof source !== 'string' || !RUN_SOURCES.has(source)) {
+        throw new TypeError('invalid source');
+      }
       if (countQueued() >= maxQueue) {
         throw new QueueFullError();
       }
       const id = randomUUID();
       const now = iso();
       const seq = nextSeqStmt.get().seq;
-      insertRun.run(id, seq, kind, name, JSON.stringify(input), chatId, now, now);
+      insertRun.run(id, seq, kind, name, JSON.stringify(input), chatId, source, schedule, now, now);
       notify(id);
       pump();
       return { id };
@@ -339,8 +367,12 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
       return current ? toApi(current) : null;
     },
 
-    list({ limit = 50 } = {}) {
-      return listStmt.all(limit).map((item) => toApi(item));
+    list({ limit = 50, source } = {}) {
+      let rows;
+      if (source === undefined) rows = listStmt.all(limit);
+      else if (source === 'jobs') rows = listJobs.all(limit);
+      else rows = listBySource.all(source, limit);
+      return rows.map((item) => toApi(item));
     },
 
     on(type, fn) {

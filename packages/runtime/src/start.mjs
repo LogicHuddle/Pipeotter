@@ -200,7 +200,7 @@ export async function start({
         config.schedules ?? []
       ),
       submit: (req) => {
-        runs.submit(req);
+        runs.submit({ ...req, source: 'schedule', schedule: null });
       },
       log,
     });

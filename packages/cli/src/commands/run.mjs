@@ -138,6 +138,7 @@ export async function runCommand({ dir, workflow, input, yes }) {
       kind: 'workflow',
       name: workflow,
       input,
+      source: 'cli',
     });
     targetId = submitted.id;
 

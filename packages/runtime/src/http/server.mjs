@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import { QueueFullError } from '../errors.mjs';
+import { RUN_SOURCES } from '../store/runs.mjs';
 
 const chatHtml = readFileSync(new URL('../chat/index.html', import.meta.url), 'utf8');
 
@@ -46,6 +47,9 @@ function isQueueFull(err) {
   if (err instanceof QueueFullError) return true;
   return Boolean(err && typeof err === 'object' && /** @type {{ code?: unknown }} */ (err).code === 'queue_full');
 }
+
+/** Values `GET /api/runs?source=` accepts: a run source, or `jobs` (everything but chat). */
+const LIST_SOURCES = new Set([...RUN_SOURCES, 'jobs']);
 
 /**
  * @param {unknown} value
@@ -130,15 +134,18 @@ export function createServer({ agent, runs, pulse, recall }) {
     }
     const given = body && typeof body === 'object' ? /** @type {{ chatId?: unknown }} */ (body).chatId : undefined;
     let chatId;
+    /** @type {'chat' | 'api'} */
+    let source = 'chat';
     if (given === undefined || given === null) {
       chatId = randomUUID();
+      source = 'api';
     } else if (typeof given !== 'string' || given.length === 0) {
       sendError(res, 400, 'invalid_body', 'chatId must be a string');
       return;
     } else {
       chatId = given;
     }
-    const runId = enqueue(res, { kind: 'auto', input: { text }, chatId });
+    const runId = enqueue(res, { kind: 'auto', input: { text }, chatId, source });
     if (!runId) return;
     res.status(202).json({ runId, chatId });
   });
@@ -170,13 +177,20 @@ export function createServer({ agent, runs, pulse, recall }) {
       name,
       input: parsed.data,
       chatId: null,
+      source: 'api',
     });
     if (!runId) return;
     res.status(202).json({ runId });
   });
 
   app.get('/api/runs', (req, res) => {
-    res.status(200).json(runs.list({ limit: parseLimit(req.query.limit) }));
+    const rawSource = Array.isArray(req.query.source) ? req.query.source[0] : req.query.source;
+    if (rawSource !== undefined && (typeof rawSource !== 'string' || !LIST_SOURCES.has(rawSource))) {
+      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, jobs');
+      return;
+    }
+    const source = /** @type {import('../store/runs.mjs').RunSource | 'jobs' | undefined} */ (rawSource);
+    res.status(200).json(runs.list({ limit: parseLimit(req.query.limit), source }));
   });
 
   app.get('/api/runs/:id', (req, res) => {
@@ -232,7 +246,7 @@ export function createServer({ agent, runs, pulse, recall }) {
 
   /**
    * @param {import('express').Response} res
-   * @param {{ kind: string, name?: string | null, input?: object, chatId?: string | null }} fields
+   * @param {{ kind: string, name?: string | null, input?: object, chatId?: string | null, source: import('../store/runs.mjs').RunSource }} fields
    * @returns {string | null}
    */
   function enqueue(res, fields) {

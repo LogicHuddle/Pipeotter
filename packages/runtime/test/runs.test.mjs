@@ -18,13 +18,17 @@ const API_KEYS = [
   'chatId',
   'createdAt',
   'error',
+  'folder',
   'id',
   'input',
   'kind',
   'name',
   'output',
+  'schedule',
+  'source',
   'status',
   'updatedAt',
+  'usage',
   'waiting',
 ];
 
@@ -82,13 +86,14 @@ test('runs respects concurrency and FIFO', async (t) => {
     updates.push({ id: run.id, status: run.status, keys: Object.keys(run).sort() });
   });
 
-  const a = runs.submit({ kind: 'skill', name: 'a', input: { text: '1' } });
-  const b = runs.submit({ kind: 'skill', name: 'b', input: { text: '2' } });
+  const a = runs.submit({ kind: 'skill', name: 'a', input: { text: '1' }, source: 'api' });
+  const b = runs.submit({ kind: 'skill', name: 'b', input: { text: '2' }, source: 'api' });
   const c = runs.submit({
     kind: 'workflow',
     name: 'c',
     input: { n: 3 },
     chatId: 'chat-1',
+    source: 'chat',
   });
 
   await until(() => started.length >= 2, 'two runs to start');
@@ -149,9 +154,9 @@ test('queue full throws QueueFullError', async (t) => {
     },
   });
 
-  const first = runs.submit({ kind: 'auto' });
-  const second = runs.submit({ kind: 'skill', name: 'kept' });
-  const third = runs.submit({ kind: 'workflow', name: 'queued-one', input: { ok: true } });
+  const first = runs.submit({ kind: 'auto', source: 'api' });
+  const second = runs.submit({ kind: 'skill', name: 'kept', source: 'api' });
+  const third = runs.submit({ kind: 'workflow', name: 'queued-one', input: { ok: true }, source: 'api' });
 
   assert.deepEqual(
     [first, second, third].map(({ id }) => runs.get(id).status),
@@ -162,7 +167,7 @@ test('queue full throws QueueFullError', async (t) => {
   assert.equal(runs.get(first.id).chatId, null);
 
   assert.throws(
-    () => runs.submit({ kind: 'auto', name: 'dropped' }),
+    () => runs.submit({ kind: 'auto', name: 'dropped', source: 'api' }),
     (err) => {
       assert.ok(err instanceof QueueFullError);
       assert.equal(err.code, 'queue_full');
@@ -181,7 +186,7 @@ test('queue full throws QueueFullError', async (t) => {
   await until(() => runs.get(third.id).status === 'running', 'queued run to start');
   assert.equal(runs.list().filter((run) => run.status === 'queued').length, 0);
 
-  const fourth = runs.submit({ kind: 'chat', name: 'after' });
+  const fourth = runs.submit({ kind: 'chat', name: 'after', source: 'api' });
   assert.equal(runs.get(fourth.id).status, 'queued');
   assert.equal(runs.list().length, 4);
 });
@@ -224,6 +229,7 @@ test('waitFor sets waiting; answer resumes', async (t) => {
     name: 'note-day',
     input: { text: 'hi' },
     chatId: 'c1',
+    source: 'chat',
   });
 
   await until(() => runs.get(id).status === 'waiting', 'waiting status');
@@ -254,8 +260,8 @@ test('waitFor sets waiting; answer resumes', async (t) => {
     elapsedMs: 40,
   });
 
-  const held = runs.submit({ kind: 'skill', name: 'held' });
-  assert.equal(runs.get(held.id).status, 'queued');
+  const held = runs.submit({ kind: 'skill', name: 'held', source: 'api' });
+  await until(() => runs.get(held.id).status === 'waiting', 'held run to start while the first waits');
 
   runs.answer(id, 'signed');
 
@@ -264,7 +270,7 @@ test('waitFor sets waiting; answer resumes', async (t) => {
   assert.equal(runs.get(id).waiting, null);
   assert.deepEqual(runs.get(id).output, { answer: 'signed' });
   assert.equal(runs.get(id).error, null);
-  await until(() => runs.get(held.id).status === 'waiting', 'held run to take the slot');
+  assert.equal(runs.get(held.id).status, 'waiting');
 });
 
 test('answer on non-waiting throws not_waiting', async (t) => {
@@ -281,7 +287,7 @@ test('answer on non-waiting throws not_waiting', async (t) => {
     },
   });
 
-  const running = runs.submit({ kind: 'skill', name: 'running' });
+  const running = runs.submit({ kind: 'skill', name: 'running', source: 'api' });
   await until(() => runs.get(running.id).status === 'running', 'running status');
 
   assert.throws(
@@ -293,7 +299,7 @@ test('answer on non-waiting throws not_waiting', async (t) => {
     (err) => err instanceof Error && err.message === 'not_waiting',
   );
 
-  const queued = runs.submit({ kind: 'skill', name: 'queued' });
+  const queued = runs.submit({ kind: 'skill', name: 'queued', source: 'api' });
   assert.equal(runs.get(queued.id).status, 'queued');
   assert.throws(
     () => runs.answer(queued.id, 'nope'),
@@ -429,15 +435,142 @@ test('execute throw is stored as failed internal', async (t) => {
     },
   });
 
-  const sync = runs.submit({ kind: 'skill', name: 'sync' });
+  const sync = runs.submit({ kind: 'skill', name: 'sync', source: 'api' });
   await until(() => runs.get(sync.id).status === 'failed', 'sync failure');
   assert.deepEqual(runs.get(sync.id).error, { code: 'internal', message: 'sync-boom' });
   assert.equal(runs.get(sync.id).output, null);
 
-  const asyncRun = runs.submit({ kind: 'skill', name: 'async' });
+  const asyncRun = runs.submit({ kind: 'skill', name: 'async', source: 'api' });
   await until(() => runs.get(asyncRun.id).status === 'failed', 'async failure');
   assert.deepEqual(runs.get(asyncRun.id).error, { code: 'internal', message: 'async-boom' });
 
-  const held = runs.submit({ kind: 'skill', name: 'held' });
+  const held = runs.submit({ kind: 'skill', name: 'held', source: 'api' });
   await until(() => runs.get(held.id).status === 'running', 'next run after failures');
+});
+
+test('submit requires a valid source', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 5,
+    log,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+  for (const source of [undefined, null, '', 'jobs', 'web', 'CHAT']) {
+    assert.throws(
+      () => runs.submit({ kind: 'auto', source }),
+      (err) => err instanceof TypeError && err.message === 'invalid source',
+    );
+  }
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM runs').get().n, 0);
+  for (const source of ['chat', 'api', 'cli', 'mcp', 'schedule']) {
+    const { id } = runs.submit({ kind: 'auto', source });
+    assert.equal(runs.get(id).source, source);
+  }
+});
+
+test('api run has usage, folder, source', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  /** @type {Map<string, (value: unknown) => void>} */
+  const finish = new Map();
+  const runs = createRuns({
+    store,
+    concurrency: 5,
+    maxQueue: 5,
+    log,
+    execute(run, ctl) {
+      if (run.name === 'measured') {
+        ctl.saveCaps({ iterations: 3, tokens: 1200, costUsd: 0.25, elapsedMs: 900 });
+      }
+      return new Promise((resolve) => finish.set(run.id, resolve));
+    },
+  });
+
+  const chat = runs.submit({ kind: 'auto', chatId: 'chat-9', source: 'chat' });
+  const job = runs.submit({ kind: 'workflow', name: 'measured', source: 'schedule', schedule: 'nightly' });
+  await until(() => finish.size === 2, 'both runs to start');
+
+  const chatRun = runs.get(chat.id);
+  assert.equal(chatRun.source, 'chat');
+  assert.equal(chatRun.schedule, null);
+  assert.equal(chatRun.folder, 'chats/chat-9');
+  assert.deepEqual(chatRun.usage, { costUsd: 0, tokens: 0, steps: 0, elapsedMs: 0 });
+
+  const jobRun = runs.get(job.id);
+  assert.equal(jobRun.source, 'schedule');
+  assert.equal(jobRun.schedule, 'nightly');
+  assert.equal(jobRun.folder, `jobs/${job.id}`);
+  assert.deepEqual(jobRun.usage, { costUsd: 0.25, tokens: 1200, steps: 3, elapsedMs: 900 });
+  assert.equal('caps' in jobRun, false);
+});
+
+test('list source=jobs excludes chat runs', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 1,
+    maxQueue: 20,
+    log,
+    execute() {
+      return new Promise(() => {});
+    },
+  });
+  const a = runs.submit({ kind: 'auto', chatId: 'c', source: 'chat' });
+  const b = runs.submit({ kind: 'auto', source: 'api' });
+  const c = runs.submit({ kind: 'workflow', name: 'w', source: 'schedule' });
+  const d = runs.submit({ kind: 'auto', chatId: 'c', source: 'chat' });
+  const e = runs.submit({ kind: 'workflow', name: 'w', source: 'cli' });
+
+  assert.deepEqual(runs.list({ source: 'jobs' }).map((run) => run.id), [e.id, c.id, b.id]);
+  assert.deepEqual(runs.list({ source: 'jobs', limit: 2 }).map((run) => run.id), [e.id, c.id]);
+  assert.deepEqual(runs.list({ source: 'chat' }).map((run) => run.id), [d.id, a.id]);
+  assert.deepEqual(runs.list({ source: 'schedule' }).map((run) => run.id), [c.id]);
+  assert.deepEqual(runs.list().map((run) => run.id), [e.id, d.id, c.id, b.id, a.id]);
+});
+
+test('waiting runs do not block new runs', async (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  /** @type {Map<string, unknown>} */
+  const answers = new Map();
+  const runs = createRuns({
+    store,
+    concurrency: 2,
+    maxQueue: 20,
+    log,
+    async execute(run, ctl) {
+      if (run.name === 'asks') {
+        const value = await ctl.waitFor({ kind: 'question', question: 'Which?' });
+        answers.set(run.id, value);
+        return { status: 'done', output: { value } };
+      }
+      return new Promise(() => {});
+    },
+  });
+
+  const first = runs.submit({ kind: 'workflow', name: 'asks', source: 'api' });
+  const second = runs.submit({ kind: 'workflow', name: 'asks', source: 'api' });
+  await until(
+    () => runs.get(first.id).status === 'waiting' && runs.get(second.id).status === 'waiting',
+    'two runs waiting',
+  );
+
+  const third = runs.submit({ kind: 'workflow', name: 'busy', source: 'api' });
+  await until(() => runs.get(third.id).status === 'running', 'third run to start');
+
+  const fourth = runs.submit({ kind: 'workflow', name: 'busy', source: 'api' });
+  await until(() => runs.get(fourth.id).status === 'running', 'fourth run to start');
+  const fifth = runs.submit({ kind: 'workflow', name: 'busy', source: 'api' });
+  assert.equal(runs.get(fifth.id).status, 'queued');
+
+  runs.answer(first.id, 'left');
+  await until(() => runs.get(first.id).status === 'done', 'answered run to finish');
+  assert.equal(answers.get(first.id), 'left');
+  assert.equal(runs.get(fifth.id).status, 'queued');
 });
