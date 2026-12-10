@@ -762,7 +762,26 @@ test('GET /chat returns the UI', async (t) => {
   assert.equal(file, html);
 });
 
-test('chat UI never uses innerHTML', async (t) => {
+test('chat page has a Jobs section', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /id="jobs"/);
+  assert.match(html, /\/api\/runs\?source=jobs/);
+  assert.match(html, /Needs input/);
+  assert.match(html, /Files expired/);
+  assert.match(html, /pre-approved by schedule/);
+});
+
+test('chat page links download per run', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /\/download/);
+  assert.match(html, /\/files/);
+});
+
+test('chat page never uses innerHTML', async (t) => {
   const ctx = harness(t);
   const base = await listen(t, ctx);
   const html = await (await fetch(`${base}/chat`)).text();
