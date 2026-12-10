@@ -70,6 +70,9 @@ export function createBench({ root }) {
     },
 
     async forChat(chatId) {
+      if (typeof chatId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(chatId)) {
+        throw new Error('invalid chat id');
+      }
       const dir = path.join(benchRoot, 'chats', chatId);
       await fs.mkdir(dir, { recursive: true });
       await touch(dir);
@@ -86,12 +89,15 @@ export function createBench({ root }) {
     },
 
     /**
-     * Remove `jobs/*` and `chats/*` folders whose `.active` mtime is older
-     * than `keepDays`. Only direct children of those two folders are touched.
+     * Remove `jobs/*` and `chats/*` folders whose `.active` mtime (or the
+     * folder's own mtime when `.active` is missing) is older than `keepDays`.
+     * Only direct children of those two folders are touched. Does nothing
+     * unless `keepDays` is a finite number above zero.
      * @param {{ keepDays: number, now?: number }} options
      * @returns {Promise<string[]>}
      */
     async sweep({ keepDays, now = Date.now() }) {
+      if (typeof keepDays !== 'number' || !Number.isFinite(keepDays) || keepDays <= 0) return [];
       const maxAgeMs = keepDays * 86_400_000;
       const removed = [];
       for (const group of ['jobs', 'chats']) {
@@ -109,7 +115,11 @@ export function createBench({ root }) {
           try {
             mtimeMs = (await fs.stat(path.join(dir, '.active'))).mtimeMs;
           } catch {
-            continue;
+            try {
+              mtimeMs = (await fs.stat(dir)).mtimeMs;
+            } catch {
+              continue;
+            }
           }
           if (now - mtimeMs > maxAgeMs) {
             await fs.rm(dir, { recursive: true, force: true });

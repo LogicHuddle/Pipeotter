@@ -110,3 +110,48 @@ test('contains path containment', async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+test('sweep refuses unless keepDays is a finite number above zero', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  try {
+    const bench = createBench({ root });
+    const dir = await bench.forJob('j1');
+    const old = new Date(Date.now() - 400 * 86_400_000);
+    await fs.utimes(path.join(dir, '.active'), old, old);
+    for (const keepDays of [0, -1, NaN, Infinity, '30', undefined, null]) {
+      assert.deepEqual(await bench.sweep({ keepDays }), [], String(keepDays));
+    }
+    await fs.stat(dir);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('sweep falls back to folder mtime when .active is missing', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  try {
+    const bench = createBench({ root });
+    const stale = path.join(root, 'jobs', 'old-kept');
+    const fresh = path.join(root, 'jobs', 'new-kept');
+    await fs.mkdir(stale, { recursive: true });
+    await fs.mkdir(fresh, { recursive: true });
+    const old = new Date(Date.now() - 31 * 86_400_000);
+    await fs.utimes(stale, old, old);
+    assert.deepEqual(await bench.sweep({ keepDays: 30 }), [stale]);
+    await fs.stat(fresh);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('forChat rejects ids that could leave the chats folder', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  try {
+    const bench = createBench({ root });
+    for (const id of ['../jobs', 'a/b', '', '.', '..', 'x'.repeat(65), 'a b']) {
+      await assert.rejects(() => bench.forChat(id), /chat id/i, JSON.stringify(id));
+    }
+    await bench.forChat('0b0f3f2e-1c1d-4a5b-9c9d-aaaaaaaaaaaa');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

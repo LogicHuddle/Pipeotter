@@ -172,3 +172,13 @@ test('workflow waiting on signoff returns runId; answer "signed" completes', asy
   assert.equal(run.status, 'done');
   assert.deepEqual(run.output, { title: 'Rainy day' });
 });
+
+test('ask rejects an invalid chatId without submitting a run', async (t) => {
+  const { client, runs } = await setup(t, {});
+  const result = await client.callTool({
+    name: 'ask',
+    arguments: { text: 'hi', chatId: '../jobs' },
+  });
+  assert.equal(textOf(result), 'chatId must be 1-64 letters, digits, _ or -');
+  assert.equal(runs.list().length, 0);
+});

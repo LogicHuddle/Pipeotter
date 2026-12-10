@@ -1511,6 +1511,11 @@
       view.output.append(el('pre', 'code', typeof out === 'string' ? out : prettyJson(out)));
     }
     view.output.hidden = out === undefined || out === null;
+    if (row.status === 'queued') {
+      view.files.replaceChildren(el('h3', 'job-block-title', 'Files'), el('p', 'job-note', 'No files yet'));
+      view.files.hidden = false;
+      return;
+    }
     loadFiles(view);
   }
 
@@ -1525,7 +1530,7 @@
     if (jobView !== view) return;
     view.files.replaceChildren(el('h3', 'job-block-title', 'Files'));
     if (status === 410) {
-      view.files.append(el('p', 'job-note', 'Files expired'));
+      view.files.append(el('p', 'job-note', view.run.status === 'queued' ? 'No files yet' : 'Files expired'));
     } else if (status === 200 && data && Array.isArray(data.files)) {
       if (!data.files.length) view.files.append(el('p', 'job-note', 'No files'));
       for (const f of data.files) {

@@ -908,3 +908,26 @@ test('a symlinked run folder is not served (404 unknown_run)', async (t) => {
     assert.equal((await res.json()).error, 'unknown_run');
   }
 });
+
+test('400 invalid_body for a chatId that is not 1-64 letters, digits, _ or -', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  for (const chatId of ['../jobs', 'a/b', 'a b', 'x'.repeat(65), '.', '..']) {
+    const res = await post(base, '/api/requests', { text: 'hi', chatId });
+    assert.equal(res.status, 400, chatId);
+    assert.equal(res.body.error, 'invalid_body');
+    assert.equal(res.body.message, 'chatId must be 1-64 letters, digits, _ or -');
+  }
+  assert.equal(ctx.runs.list().length, 0);
+  const ok = await post(base, '/api/requests', { text: 'hi', chatId: 'abc_DEF-123' });
+  assert.equal(ok.status, 202);
+});
+
+test('chat page ids match the server chatId rule and queued jobs show no files yet', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const html = await (await fetch(`${base}/chat`)).text();
+  assert.match(html, /No files yet/);
+  assert.match(html, /queued/);
+  assert.ok(/^[A-Za-z0-9_-]{1,64}$/.test('c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)));
+});

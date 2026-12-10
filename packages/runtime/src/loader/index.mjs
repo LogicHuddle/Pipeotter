@@ -23,6 +23,7 @@ function errorText(err) {
  * @property {Record<string, unknown>} config Resolved config (defaults merged).
  * @property {Record<string, unknown>} rawConfig Default export of agent.config.mjs exactly as the user wrote it, or {}.
  * @property {Map<string, *>} tools
+ * @property {Map<string, string>} [toolFiles] Absolute source path of each tool, by tool name.
  * @property {Map<string, import('./skills.mjs').Skill>} skills
  * @property {Map<string, *>} workflows
  * @property {string[]} problems
@@ -78,6 +79,7 @@ export async function loadAgent(dir) {
     config,
     rawConfig,
     tools: tools.tools,
+    toolFiles: tools.files,
     skills: skills.skills,
     workflows: workflows.workflows,
     problems: [

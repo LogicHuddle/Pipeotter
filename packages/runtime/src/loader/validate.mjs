@@ -76,7 +76,9 @@ function asksForSignoff(agent, name) {
  */
 function runsCommands(agent, name) {
   try {
-    const text = fs.readFileSync(path.join(agent.dir, 'tools', name, 'tool.mjs'), 'utf8');
+    const file = agent.toolFiles?.get(name);
+    if (!file) return false;
+    const text = fs.readFileSync(file, 'utf8');
     return /\bsh\s*\(/.test(text);
   } catch {
     return false;
@@ -197,6 +199,11 @@ export function validateAgent(agent) {
     warnings.push(
       'config: bench.keepJobs and bench.chatIdleMs are no longer used; use bench.keepDays',
     );
+  }
+
+  const keepDays = /** @type {{ keepDays?: unknown } | undefined} */ (agent.config?.bench)?.keepDays;
+  if (typeof keepDays !== 'number' || !Number.isFinite(keepDays) || keepDays <= 0) {
+    problems.push('config: bench.keepDays must be a positive number');
   }
 
   if (agent.meta.format !== 1) {

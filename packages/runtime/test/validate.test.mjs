@@ -28,7 +28,7 @@ function minimalAgent(overrides = {}) {
       ...overrides.meta,
     },
     identity: '# Who you are',
-    config: {},
+    config: { bench: { keepDays: 30 } },
     rawConfig: {},
     tools: new Map(),
     skills: new Map(),
@@ -219,10 +219,14 @@ function scheduledAgent(t, opts = {}) {
   }
   const agent = minimalAgent({
     dir,
-    config: { schedules: opts.schedules ?? [], gates: opts.gates ?? {} },
+    config: { bench: { keepDays: 30 }, schedules: opts.schedules ?? [], gates: opts.gates ?? {} },
   });
   agent.tools.set('echo', { name: 'echo', reversible: true });
   agent.tools.set('write-note', { name: 'write-note', reversible: false });
+  agent.toolFiles = new Map([
+    ['echo', path.join(dir, 'tools', 'echo', 'tool.mjs')],
+    ['write-note', path.join(dir, 'tools', 'write-note', 'tool.mjs')],
+  ]);
   agent.workflows.set('note-day', {
     meta: {
       name: 'note-day',
@@ -407,4 +411,52 @@ test("skill tools do not count as the workflow's tools", (t) => {
     'schedule "daily": preapprove lists "send-mail" which the workflow does not use',
   ]);
   assert.deepEqual(result.warnings, []);
+});
+
+test('runs-commands warning follows the tool file, not the folder name', (t) => {
+  const agent = scheduledAgent(t, {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: ['write-note'] }],
+  });
+  const odd = path.join(agent.dir, 'tools', 'odd-folder');
+  fs.mkdirSync(odd, { recursive: true });
+  fs.writeFileSync(
+    path.join(odd, 'tool.mjs'),
+    'export default { name: "write-note", reversible: false, async run({ sh }) { return sh("ls"); } };\n',
+  );
+  fs.rmSync(path.join(agent.dir, 'tools', 'write-note'), { recursive: true });
+  agent.toolFiles.set('write-note', path.join(odd, 'tool.mjs'));
+  assert.deepEqual(validateAgent(agent).warnings, [
+    'tool "write-note" is pre-approved and runs commands; make sure it never runs files from the bench',
+  ]);
+});
+
+test('loadAgent records each tool source file by tool name', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-toolfiles-'));
+  try {
+    fs.cpSync(basicDir, dir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tools', 'odd-folder'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tools', 'odd-folder', 'tool.mjs'), 'export default { name: "other-name", reversible: true };\n');
+    const agent = await loadAgent(dir);
+    assert.equal(agent.toolFiles.get('other-name'), path.join(path.resolve(dir), 'tools', 'odd-folder', 'tool.mjs'));
+    assert.ok(agent.toolFiles instanceof Map);
+    for (const name of agent.tools.keys()) {
+      assert.ok(path.isAbsolute(agent.toolFiles.get(name)), name);
+      assert.ok(fs.existsSync(agent.toolFiles.get(name)), name);
+    }
+    assert.ok(agent.toolFiles.size > 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bench.keepDays must be a positive number', () => {
+  for (const keepDays of [0, -3, 'x', NaN, Infinity, null]) {
+    const result = validateAgent(minimalAgent({ config: { bench: { keepDays } } }));
+    assert.equal(result.ok, false, String(keepDays));
+    assert.ok(result.problems.includes('config: bench.keepDays must be a positive number'), String(keepDays));
+  }
+  for (const keepDays of [1, 0.5, 30]) {
+    const result = validateAgent(minimalAgent({ config: { bench: { keepDays } } }));
+    assert.equal(result.problems.includes('config: bench.keepDays must be a positive number'), false);
+  }
 });

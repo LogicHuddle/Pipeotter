@@ -146,6 +146,9 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
     } else if (typeof given !== 'string' || given.length === 0) {
       sendError(res, 400, 'invalid_body', 'chatId must be a string');
       return;
+    } else if (!/^[A-Za-z0-9_-]{1,64}$/.test(given)) {
+      sendError(res, 400, 'invalid_body', 'chatId must be 1-64 letters, digits, _ or -');
+      return;
     } else {
       chatId = given;
     }
