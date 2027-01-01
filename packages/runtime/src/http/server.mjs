@@ -15,7 +15,7 @@ const chatHtml = readFileSync(new URL('../chat/index.html', import.meta.url), 'u
  * @param {string} code
  * @param {string} message
  */
-function sendError(res, status, code, message) {
+export function sendError(res, status, code, message) {
   res.status(status).json({ error: code, message });
 }
 
@@ -58,7 +58,7 @@ const LIST_SOURCES = new Set([...RUN_SOURCES, 'jobs']);
  * @param {unknown} value
  * @returns {number}
  */
-function parseLimit(value) {
+export function parseLimit(value) {
   const raw = Array.isArray(value) ? value[0] : value;
   if (raw === undefined) return 50;
   const n = Number(raw);

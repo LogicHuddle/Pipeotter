@@ -85,12 +85,13 @@ export async function resolveDrivers(drivers, env) {
 }
 
 /**
+ * Listen, or reject when that fails.
  * @param {import('express').Express} app
  * @param {number} port
  * @param {string} host
  * @returns {Promise<import('node:http').Server>}
  */
-function listen(app, port, host) {
+export function listen(app, port, host) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, host);
     const onError = (err) => {
@@ -109,7 +110,7 @@ function listen(app, port, host) {
 /**
  * @param {import('node:http').Server} server
  */
-function closeServer(server) {
+export function closeServer(server) {
   return new Promise((resolve, reject) => {
     server.close((err) => {
       if (err && /** @type {NodeJS.ErrnoException} */ (err).code !== 'ERR_SERVER_NOT_RUNNING') {

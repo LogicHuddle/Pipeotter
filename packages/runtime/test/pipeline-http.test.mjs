@@ -1,0 +1,415 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { mockBrain, tempDir } from '@pipeotter/testing';
+import { startProject } from '../src/index.mjs';
+
+const NODE_MODULES = fileURLToPath(new URL('../../../node_modules', import.meta.url));
+const MISSING = '00000000-0000-0000-0000-000000000000';
+
+/** @param {string} name @param {string} meta @param {string} body */
+const workflow = (name, meta, body) => `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { defineWorkflow, z } from '@pipeotter/runtime';
+export default defineWorkflow({
+  meta: {
+    name: '${name}',
+    description: 'Test workflow.',
+    tools: [],
+    trigger: { onRequest: true, schedule: null },
+    inputSchema: z.object({}),
+    ${meta}
+  },
+  async run({ input, tool, bench, decide }) { ${body} },
+});
+`;
+
+const MAKER_FILES = {
+  'agent.config.mjs': 'export default { cycle: { maxStepRejects: 0 } };\n',
+  'workflows/files/workflow.mjs': workflow(
+    'files',
+    '',
+    `await fs.mkdir(path.join(bench, 'out'));
+     for (const name of ['out/clip.mp4', 'page.html', 'image.svg', 'PIC.PNG', '.hidden', 'a%20b #1.txt']) {
+       await fs.writeFile(path.join(bench, name), '0123456789');
+     }
+     await fs.symlink(path.resolve(bench, '../../../../../../agents/maker/AGENT.md'), path.join(bench, 'link.md'));
+     return { made: true };`,
+  ),
+  'workflows/publish/workflow.mjs': workflow(
+    'publish',
+    "tools: ['publish'],",
+    "return tool('publish', {});",
+  ),
+  'workflows/title/workflow.mjs': workflow(
+    'title',
+    '',
+    "return decide({ question: 'Choose a title', context: {}, returns: z.object({ title: z.string() }) });",
+  ),
+  'tools/publish/tool.mjs': `
+import { defineTool, z } from '@pipeotter/runtime';
+export default defineTool({
+  name: 'publish',
+  description: 'Publishes. Irreversible.',
+  inputSchema: z.object({}),
+  reversible: false, idempotent: false,
+  async run() { return { published: true }; },
+});
+`,
+};
+
+const flow = (name, workflowName) => `name: ${name}
+steps:
+  - id: one
+    agent: maker
+    workflow: ${workflowName}
+`;
+
+const PIPELINES = {
+  'write.yaml': `name: write
+description: Writes about a topic
+input:
+  topic: What it is about
+steps:
+  - id: research
+    agent: writer
+    ask: "Facts about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Script from {{steps.research.output}}"
+`,
+  'files.yaml': flow('files', 'files'),
+  'publish.yaml': flow('publish', 'publish'),
+  'title.yaml': flow('title', 'title'),
+};
+
+/** A project with the agents `maker` and `writer`. */
+async function makeProject() {
+  const dir = await tempDir();
+  await fs.symlink(NODE_MODULES, path.join(dir, 'node_modules'), 'junction');
+  const files = { 'package.json': '{ "name": "demo" }' };
+  for (const name of ['maker', 'writer']) {
+    files[`agents/${name}/AGENT.md`] =
+      `---\nformat: 1\nname: ${name}\nbrains:\n  maker: claude-code/sonnet\n  checker: claude-code/opus\n  fast: claude-code/haiku\n---\n# Who you are\nYou are ${name}.\n`;
+  }
+  for (const [rel, text] of Object.entries(MAKER_FILES)) files[`agents/maker/${rel}`] = text;
+  for (const [rel, text] of Object.entries(PIPELINES)) files[`pipelines/${rel}`] = text;
+  for (const [rel, text] of Object.entries(files)) {
+    const file = path.join(dir, rel);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, text);
+  }
+  return dir;
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {{ dir?: string, script?: object }} [options]
+ */
+async function boot(t, { dir, script } = {}) {
+  const root = dir ?? (await makeProject());
+  const app = await startProject({ dir: root, drivers: [mockBrain(script)], config: { port: 0 }, env: {} });
+  t.after(() => app.stop());
+
+  const get = (route, options) => fetch(app.url + route, options);
+  const json = async (route) => {
+    const res = await get(route);
+    return { status: res.status, body: await res.json() };
+  };
+  const post = async (route, body, type = 'application/json') => {
+    const res = await get(route, {
+      method: 'POST',
+      headers: type ? { 'content-type': type } : {},
+      body: body === undefined || typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  /** Wait for the run to have the status. */
+  const until = async (id, status) => {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { body } = await json(`/api/pipeline-runs/${id}`);
+      if (body.status === status) return body;
+      if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(body)}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const submit = async (name, input) => {
+    const res = await post(`/api/pipelines/${name}/runs`, { input });
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    return res.body.runId;
+  };
+  return { ...app, dir: root, get, json, post, until, submit };
+}
+
+const code = ({ status, body }) => [status, body.error];
+const ASKS = { maker: ['three facts', 'the script'] };
+
+test('serves the page and describes the project', async (t) => {
+  const app = await boot(t);
+
+  const page = await app.get('/');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /^text\/html/);
+  assert.match(await page.text(), /<h1>Pipeotter<\/h1>/);
+
+  const { body } = await app.json('/api/project');
+  assert.equal(body.name, 'demo');
+  assert.deepEqual(body.agents, ['maker', 'writer']);
+  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish', 'title', 'write']);
+  assert.deepEqual(body.pipelines[3], {
+    name: 'write',
+    description: 'Writes about a topic',
+    input: { topic: 'What it is about' },
+    steps: [
+      { id: 'research', agent: 'writer', kind: 'ask', name: null },
+      { id: 'script', agent: 'writer', kind: 'ask', name: null },
+    ],
+  });
+});
+
+test('runs a pipeline, lists runs and shows a step', async (t) => {
+  const app = await boot(t, { script: { maker: [...ASKS.maker, 'more', 'again'] } });
+
+  const first = await app.submit('write', { topic: 'otters' });
+  const run = await app.until(first, 'done');
+  assert.equal(run.output, 'the script');
+
+  const second = await app.submit('write', { topic: 'seals' });
+  await app.until(second, 'done');
+  assert.deepEqual((await app.json('/api/pipeline-runs')).body.map((r) => r.id), [second, first]);
+  assert.deepEqual((await app.json('/api/pipeline-runs?limit=1')).body.map((r) => r.id), [second]);
+
+  const events = await app.json(`/api/pipeline-runs/${first}/steps/research/events`);
+  assert.equal(events.status, 200);
+  assert.ok(events.body.events.some((e) => e.type === 'answer' && e.text === 'three facts'));
+  assert.deepEqual((await app.json(`/api/pipeline-runs/${first}/steps/research/files`)).body, { files: [] });
+});
+
+test('refuses unknown pipelines, bad input, bad bodies and unknown runs', async (t) => {
+  const app = await boot(t);
+  const start = '/api/pipelines/write/runs';
+
+  assert.deepEqual(code(await app.post('/api/pipelines/nope/runs', { input: {} })), [404, 'unknown_pipeline']);
+  assert.deepEqual(code(await app.post(start, { input: {} })), [400, 'invalid_input']);
+  assert.deepEqual(code(await app.post(start, {})), [400, 'invalid_input']);
+  assert.deepEqual(code(await app.post(start, '{ nope')), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(start, '[]')), [400, 'invalid_body']);
+
+  for (const route of [`/api/pipeline-runs/${MISSING}`, `/api/pipeline-runs/${MISSING}/steps/one/events`]) {
+    assert.deepEqual(code(await app.json(route)), [404, 'unknown_run']);
+  }
+  for (const [action, body] of [['retry', {}], ['signoff', { decision: 'signed' }], ['answer', { value: 'x' }]]) {
+    assert.deepEqual(code(await app.post(`/api/pipeline-runs/${MISSING}/${action}`, body)), [404, 'unknown_run']);
+  }
+  assert.deepEqual((await app.json('/api/pipeline-runs')).body, []);
+});
+
+test('every POST must be JSON', async (t) => {
+  const app = await boot(t);
+  const routes = [
+    '/api/pipelines/write/runs',
+    `/api/pipeline-runs/${MISSING}/retry`,
+    `/api/pipeline-runs/${MISSING}/signoff`,
+    `/api/pipeline-runs/${MISSING}/answer`,
+    '/anything',
+  ];
+  for (const route of routes) {
+    for (const [body, type] of [[undefined, null], ['input=1', 'application/x-www-form-urlencoded'], ['{}', 'text/plain']]) {
+      assert.deepEqual(code(await app.post(route, body, type)), [415, 'json_only'], `${route} ${type}`);
+    }
+  }
+  assert.deepEqual((await app.json('/api/pipeline-runs')).body, []);
+});
+
+test('signs off a waiting step', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('publish', {});
+  const waiting = await app.until(id, 'waiting');
+  assert.equal(waiting.steps[0].waiting.kind, 'signoff');
+  const route = `/api/pipeline-runs/${id}`;
+
+  assert.deepEqual(code(await app.post(`${route}/answer`, { value: 'signed' })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'yes' })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/retry`, {})), [409, 'not_failed']);
+  assert.equal((await app.post(`${route}/signoff`, { decision: 'signed' })).status, 200);
+  assert.deepEqual((await app.until(id, 'done')).output, { published: true });
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed' })), [409, 'not_waiting']);
+});
+
+test('a denied step fails and can be retried', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('publish', {});
+  await app.until(id, 'waiting');
+  const route = `/api/pipeline-runs/${id}`;
+
+  assert.equal((await app.post(`${route}/signoff`, { decision: 'denied' })).status, 200);
+  await app.until(id, 'failed');
+  assert.equal((await app.post(`${route}/retry`, {})).status, 202);
+  assert.equal((await app.until(id, 'waiting')).steps[0].attempts.length, 2);
+});
+
+test('answers a question', async (t) => {
+  const script = { maker: [{ title: 'A' }], checker: [{ approved: false, feedback: 'no' }] };
+  const app = await boot(t, { script });
+  const id = await app.submit('title', {});
+  const waiting = await app.until(id, 'waiting');
+  assert.equal(waiting.steps[0].waiting.kind, 'input');
+  const route = `/api/pipeline-runs/${id}`;
+
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed' })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/answer`, {})), [400, 'invalid_body']);
+  assert.equal((await app.post(`${route}/answer`, { value: { title: 'Otters' } })).status, 200);
+  assert.deepEqual((await app.until(id, 'done')).output, { title: 'Otters' });
+});
+
+test('lists and serves the files of a step', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('files', {});
+  const run = await app.until(id, 'done');
+  const step = `/api/pipeline-runs/${id}/steps/one`;
+  const file = (name, options) => app.get(`${step}/file?path=${encodeURIComponent(name)}`, options);
+
+  const { files } = (await app.json(`${step}/files`)).body;
+  assert.deepEqual(files.map((f) => f.path), ['.hidden', 'PIC.PNG', 'a%20b #1.txt', 'image.svg', 'out/clip.mp4', 'page.html']);
+  assert.equal(files[0].size, 10);
+
+  const part = await file('out/clip.mp4', { headers: { range: 'bytes=0-3' } });
+  assert.equal(part.status, 206);
+  assert.equal(await part.text(), '0123');
+  assert.equal(part.headers.get('content-disposition'), 'inline');
+  assert.equal(part.headers.get('content-type'), 'video/mp4');
+  assert.equal(part.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await file('out/clip.mp4', { headers: { range: 'bytes=50-' } })).status, 416);
+  assert.equal((await file('PIC.PNG')).headers.get('content-disposition'), 'inline');
+
+  for (const name of ['page.html', 'image.svg', '.hidden', 'a%20b #1.txt']) {
+    const res = await file(name);
+    assert.equal(res.status, 200, name);
+    assert.match(res.headers.get('content-disposition'), /^attachment/, name);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', name);
+    assert.equal(await res.text(), '0123456789', name);
+  }
+
+  const outside = path.join(app.dir, 'agents/maker/AGENT.md');
+  for (const name of ['../../AGENT.md', outside, 'link.md', 'out', 'missing.txt', '']) {
+    const res = await file(name);
+    assert.equal(res.status, 404, name);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', name);
+  }
+  assert.equal((await app.get(`${step}/file`)).status, 404);
+  assert.deepEqual(code(await app.json(`/api/pipeline-runs/${id}/steps/nope/files`)), [404, 'unknown_step']);
+
+  await fs.rm(path.join(app.dir, 'data/agents/maker/bench/jobs', run.steps[0].runId), { recursive: true });
+  assert.deepEqual(code(await app.json(`${step}/files`)), [410, 'files_expired']);
+  assert.deepEqual(code(await app.json(`${step}/file?path=page.html`)), [410, 'files_expired']);
+});
+
+test('a step that has not run yet has no events and no files', async (t) => {
+  const app = await boot(t, { script: { maker: [{ throw: { message: 'down' } }] } });
+  const id = await app.submit('write', { topic: 'otters' });
+  await app.until(id, 'failed');
+  const step = `/api/pipeline-runs/${id}/steps/script`;
+
+  assert.deepEqual((await app.json(`${step}/events`)).body, { events: [] });
+  assert.deepEqual((await app.json(`${step}/files`)).body, { files: [] });
+  assert.equal((await app.get(`${step}/file?path=a`)).status, 404);
+});
+
+test('sends runs and step events live', async (t) => {
+  const app = await boot(t, { script: ASKS });
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const res = await app.get('/api/pulse', { signal: abort.signal });
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+
+  const id = await app.submit('write', { topic: 'otters' });
+  let text = '';
+  const events = () =>
+    text
+      .split('\n\n')
+      .slice(0, -1)
+      .flatMap((frame) => frame.match(/^data: (.*)$/m)?.[1] ?? [])
+      .map((data) => JSON.parse(data));
+  while (!events().some((e) => e.type === 'pipeline' && e.run.status === 'done')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += value;
+  }
+
+  const seen = events();
+  assert.ok(seen.every((e) => e.runId === id));
+  const answer = seen.find((e) => e.type === 'step' && e.event.type === 'answer');
+  assert.equal(answer.stepId, 'research');
+  assert.equal(answer.event.text, 'three facts');
+});
+
+test('keeps all history under data/ and nothing under agents/', async (t) => {
+  const dir = await makeProject();
+  const inAgents = async () => (await fs.readdir(path.join(dir, 'agents'), { recursive: true })).sort();
+  const before = await inAgents();
+  const app = await boot(t, { dir });
+  const id = await app.submit('files', {});
+  const run = await app.until(id, 'done');
+
+  for (const rel of [
+    'data/pipeotter.db',
+    'data/agents/writer/pipeotter.db',
+    'data/agents/maker/pipeotter.db',
+    `data/agents/maker/bench/jobs/${run.steps[0].runId}/page.html`,
+  ]) {
+    assert.ok(existsSync(path.join(dir, rel)), rel);
+  }
+  assert.deepEqual(await inAgents(), before);
+});
+
+test('goes on with a waiting run after a restart', async (t) => {
+  const first = await boot(t);
+  const id = await first.submit('publish', {});
+  await first.until(id, 'waiting');
+  await Promise.all([first.stop(), first.stop()]);
+  await first.stop();
+
+  const app = await boot(t, { dir: first.dir });
+  await app.until(id, 'waiting');
+  const deadline = Date.now() + 5000;
+  let res;
+  do {
+    res = await app.post(`/api/pipeline-runs/${id}/signoff`, { decision: 'signed' });
+  } while (res.status === 409 && Date.now() < deadline);
+  assert.equal(res.status, 200);
+  await app.until(id, 'done');
+});
+
+test('a project with problems does not start', async () => {
+  const dir = await makeProject();
+  await fs.writeFile(path.join(dir, 'pipelines/bad.yaml'), 'name: bad\n');
+
+  await assert.rejects(startProject({ dir, drivers: [mockBrain()], env: {} }), {
+    name: 'AgentInvalid',
+    problems: ['pipelines/bad.yaml: needs at least one step'],
+  });
+  assert.equal(existsSync(path.join(dir, 'data')), false);
+});
+
+test('a taken port stops everything that had started', async (t) => {
+  const dir = await makeProject();
+  const other = net.createServer();
+  await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+  t.after(() => other.close());
+  const { port } = other.address();
+
+  await assert.rejects(startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} }), {
+    code: 'EADDRINUSE',
+  });
+  // Closing the last connection of a database removes its write-ahead log.
+  for (const rel of ['data/pipeotter.db', 'data/agents/maker/pipeotter.db', 'data/agents/writer/pipeotter.db']) {
+    assert.ok(existsSync(path.join(dir, rel)), rel);
+    assert.equal(existsSync(path.join(dir, `${rel}-wal`)), false, `${rel} is still open`);
+  }
+});
