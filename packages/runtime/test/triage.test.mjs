@@ -125,7 +125,7 @@ test('plain question → chat', async () => {
 
   const out = await triage({
     agent,
-    text: 'what is Doot?',
+    text: 'what is Pipeotter?',
     brains,
     emit: () => {},
   });

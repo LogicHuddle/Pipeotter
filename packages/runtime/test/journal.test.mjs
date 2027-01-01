@@ -11,7 +11,7 @@ import { createJournal } from '../src/store/journal.mjs';
  * @param {string} [name]
  */
 function tempDb(name = 'store.sqlite') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-journal-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-journal-'));
   return path.join(dir, name);
 }
 
@@ -122,7 +122,7 @@ test('journal divergence throws', (t) => {
 });
 
 test('store survives reopen', () => {
-  const dbPath = tempDb(path.join('nested', 'missing', 'doot.sqlite'));
+  const dbPath = tempDb(path.join('nested', 'missing', 'pipeotter.sqlite'));
   const store = openStore(dbPath);
   const runId = seedRun(store);
   const journal = createJournal(store, runId);

@@ -5,9 +5,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "dependencies": {
-    "@logichuddle/doot-runtime": "0.1.0"
+    "@pipeotter/runtime": "0.1.0"
   },
   "devDependencies": {
-    "@logichuddle/doot-testing": "0.1.0"
+    "@pipeotter/testing": "0.1.0"
   }
 }

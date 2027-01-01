@@ -82,8 +82,8 @@ function createdMessage(name) {
 Next:
   cd ${name}
   npm install
-  npx doot doctor
-  npx doot dev
+  npx pipeotter doctor
+  npx pipeotter dev
 `;
 }
 

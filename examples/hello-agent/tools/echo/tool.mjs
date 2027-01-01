@@ -1,4 +1,4 @@
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: 'echo',
   description: 'Returns the text it is given. Read-only.',

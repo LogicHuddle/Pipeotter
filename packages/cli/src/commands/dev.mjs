@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const bin = fileURLToPath(new URL('../../bin/doot.mjs', import.meta.url));
+const bin = fileURLToPath(new URL('../../bin/pipeotter.mjs', import.meta.url));
 
 /**
- * Restart `doot start` when tools, skills, workflows, or AGENT.md change.
+ * Restart `pipeotter start` when tools, skills, workflows, or AGENT.md change.
  * @param {string} dir
  * @returns {Promise<number>}
  */

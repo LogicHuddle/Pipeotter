@@ -1,11 +1,11 @@
 {
-  "name": "@logichuddle/doot-brain-claude-code",
+  "name": "@pipeotter/brain-claude-code",
   "version": "0.1.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "url": "git+https://github.com/LogicHuddle/Pipeotter.git",
     "directory": "packages/brain-claude-code"
   },
   "exports": {
@@ -18,7 +18,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@logichuddle/doot-runtime": "0.1.0",
+    "@pipeotter/runtime": "0.1.0",
     "zod": "^4.6.7"
   },
   "publishConfig": {

@@ -11,7 +11,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { BrainError, createLogger } from '@logichuddle/doot-runtime/internal';
+import { BrainError, createLogger } from '@pipeotter/runtime/internal';
 
 const log = createLogger();
 
@@ -141,11 +141,11 @@ export function buildEnv(req, env = process.env) {
   const files = req?.hands === 'files';
   const readMode = !files && readDirs.length > 0;
   if ((files || readDirs.length > 0) && typeof req?.cwd === 'string' && req.cwd.length > 0) {
-    out.DOOT_BENCH = req.cwd;
+    out.PIPEOTTER_BENCH = req.cwd;
   }
-  if (readDirs.length > 0) out.DOOT_READ_DIRS = readDirs.join(path.delimiter);
-  if (files) out.DOOT_HANDS = 'files';
-  else if (readMode) out.DOOT_HANDS = 'read';
+  if (readDirs.length > 0) out.PIPEOTTER_READ_DIRS = readDirs.join(path.delimiter);
+  if (files) out.PIPEOTTER_HANDS = 'files';
+  else if (readMode) out.PIPEOTTER_HANDS = 'read';
   return out;
 }
 

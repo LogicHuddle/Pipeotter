@@ -105,7 +105,7 @@ function realOrNull(root) {
 }
 
 function readRoots() {
-  const raw = process.env.DOOT_READ_DIRS;
+  const raw = process.env.PIPEOTTER_READ_DIRS;
   if (!raw) return [];
   /** @type {string[]} */
   const roots = [];
@@ -151,10 +151,10 @@ function permit(msg) {
   const toolInput = msg.tool_input && typeof msg.tool_input === 'object'
     ? /** @type {Record<string, unknown>} */ (msg.tool_input)
     : {};
-  const bench = realOrNull(process.env.DOOT_BENCH ?? '');
+  const bench = realOrNull(process.env.PIPEOTTER_BENCH ?? '');
   const roots = readRoots();
   const targets = collectTargets(toolInput, cwd);
-  const hands = process.env.DOOT_HANDS;
+  const hands = process.env.PIPEOTTER_HANDS;
 
   if (WRITE_TOOLS.has(toolName)) {
     if (hands === 'read') return false;

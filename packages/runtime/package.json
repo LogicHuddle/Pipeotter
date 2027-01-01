@@ -1,11 +1,11 @@
 {
-  "name": "@logichuddle/doot-runtime",
+  "name": "@pipeotter/runtime",
   "version": "0.1.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "url": "git+https://github.com/LogicHuddle/Pipeotter.git",
     "directory": "packages/runtime"
   },
   "exports": {

@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// Use Doot on this machine without publishing anything to npm.
+// Use Pipeotter on this machine without publishing anything to npm.
 //
 //   node scripts/local-agent.mjs pack
-//       Pack every Doot package into .local-packs/ (exactly what npm would get).
+//       Pack every Pipeotter package into .local-packs/ (exactly what npm would get).
 //   node scripts/local-agent.mjs create <name> [--dir <parent>]
 //       Pack, scaffold a new agent in <parent>/<name> (default: current folder),
-//       point its Doot dependencies at the packed files, npm install, validate.
+//       point its Pipeotter dependencies at the packed files, npm install, validate.
 //   node scripts/local-agent.mjs update [--dir <agent>]
-//       Re-pack and reinstall Doot into an existing local agent (default: cwd).
+//       Re-pack and reinstall Pipeotter into an existing local agent (default: cwd).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isOwnPackage } from './set-version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packDir = path.join(root, '.local-packs');
@@ -39,13 +40,13 @@ export function pack() {
   return out;
 }
 
-/** Rewrite @logichuddle/* deps in an agent's package.json to file: tarballs. */
+/** Rewrite Pipeotter deps in an agent's package.json to file: tarballs. */
 export function pointAtPacks(agentDir, tarballs) {
   const file = path.join(agentDir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
   for (const field of ['dependencies', 'devDependencies']) {
     for (const name of Object.keys(pkg[field] ?? {})) {
-      if (!name.startsWith('@logichuddle/')) continue;
+      if (!isOwnPackage(name)) continue;
       if (!tarballs[name]) throw new Error(`no packed tarball for ${name}`);
       pkg[field][name] = `file:${tarballs[name]}`;
     }
@@ -56,9 +57,11 @@ export function pointAtPacks(agentDir, tarballs) {
 function install(agentDir) {
   // Tarball contents change between packs; drop the lock so npm re-reads them.
   fs.rmSync(path.join(agentDir, 'package-lock.json'), { force: true });
-  fs.rmSync(path.join(agentDir, 'node_modules', '@logichuddle'), { recursive: true, force: true });
+  for (const own of ['@pipeotter', 'pipeotter']) {
+    fs.rmSync(path.join(agentDir, 'node_modules', own), { recursive: true, force: true });
+  }
   run(npm, ['install', '--no-audit', '--no-fund'], agentDir);
-  run(process.execPath, [path.join(agentDir, 'node_modules', '@logichuddle', 'doot-cli', 'bin', 'doot.mjs'), 'validate', '--dir', agentDir], agentDir);
+  run(process.execPath, [path.join(agentDir, 'node_modules', 'pipeotter', 'bin', 'pipeotter.mjs'), 'validate', '--dir', agentDir], agentDir);
 }
 
 function flag(args, name) {
@@ -85,13 +88,13 @@ function main(argv) {
     run(process.execPath, [path.join(root, 'packages', 'create-agent', 'bin', 'create.mjs'), name], parent);
     pointAtPacks(agentDir, tarballs);
     install(agentDir);
-    console.log(`\nAgent ready (using local Doot): ${agentDir}\n  cd ${agentDir}\n  npx doot doctor\n  npx doot dev`);
+    console.log(`\nAgent ready (using local Pipeotter): ${agentDir}\n  cd ${agentDir}\n  npx pipeotter doctor\n  npx pipeotter dev`);
   } else if (cmd === 'update') {
     const agentDir = path.resolve(flag(args, '--dir') ?? process.cwd());
     if (!fs.existsSync(path.join(agentDir, 'package.json'))) throw new Error(`${agentDir} has no package.json`);
     pointAtPacks(agentDir, pack());
     install(agentDir);
-    console.log(`\nUpdated ${agentDir} to the current local Doot.`);
+    console.log(`\nUpdated ${agentDir} to the current local Pipeotter.`);
   } else {
     throw new Error('usage: local-agent.mjs pack | create <name> [--dir <parent>] | update [--dir <agent>]');
   }

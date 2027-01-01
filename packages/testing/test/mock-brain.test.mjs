@@ -140,7 +140,7 @@ test('function reply receives the request', async () => {
 });
 
 test('package exports mockBrain, tempDir, and copyFixture', async () => {
-  const api = await import('@logichuddle/doot-testing');
+  const api = await import('@pipeotter/testing');
   assert.equal(typeof api.mockBrain, 'function');
   assert.equal(typeof api.tempDir, 'function');
   assert.equal(typeof api.copyFixture, 'function');

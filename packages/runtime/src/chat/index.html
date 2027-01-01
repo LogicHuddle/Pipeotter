@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>doot</title>
+<title>pipeotter</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -153,9 +153,9 @@
     max-width: 80%; padding: 12px 16px; border-radius: 18px 18px 4px 18px;
     background: #1f1e1b; border: 1px solid var(--line-2); white-space: pre-wrap; overflow-wrap: anywhere;
   }
-  .doot-row { display: flex; gap: 14px; align-items: flex-start; }
-  .doot-row > svg { flex: none; margin-top: 2px; }
-  .doot-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .pipeotter-row { display: flex; gap: 14px; align-items: flex-start; }
+  .pipeotter-row > svg { flex: none; margin-top: 2px; }
+  .pipeotter-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
   .reply { margin: 0; color: #ece8df; white-space: pre-wrap; overflow-wrap: anywhere; }
   .reply.pending { color: var(--muted); }
   .note-err { margin: 0; color: var(--danger); font-size: 14px; }
@@ -325,7 +325,7 @@
 <div class="app">
   <aside class="side" id="side" aria-label="Chats">
     <div class="side-head">
-      <div class="brand" id="brand"><span class="brand-name">doot</span></div>
+      <div class="brand" id="brand"><span class="brand-name">pipeotter</span></div>
       <button type="button" class="side-toggle" id="side-toggle" aria-expanded="false" aria-controls="side-body">Chats</button>
     </div>
     <div class="side-body" id="side-body">
@@ -372,8 +372,8 @@
     <div class="composer-wrap">
       <div class="composer-inner">
         <form class="composer" id="composer">
-          <label for="message" class="sr">Message Doot</label>
-          <textarea id="message" rows="2" placeholder="Give Doot a task…"></textarea>
+          <label for="message" class="sr">Message Pipeotter</label>
+          <textarea id="message" rows="2" placeholder="Give Pipeotter a task…"></textarea>
           <div class="composer-bar">
             <button type="button" class="tools-btn" id="tools-btn" aria-haspopup="true" aria-expanded="false" aria-controls="tools-pop">Tools</button>
             <button type="submit" class="send" id="send" aria-label="Send message"></button>
@@ -381,7 +381,7 @@
           <div class="pop" id="tools-pop" role="region" aria-label="Skills and workflows" hidden></div>
         </form>
         <div class="fine">
-          <span>Doot can make mistakes. Check important work.</span>
+          <span>Pipeotter can make mistakes. Check important work.</span>
           <span class="built" id="built">Built by</span>
         </div>
       </div>
@@ -392,8 +392,8 @@
 (function () {
   'use strict';
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const CHAT_KEY = 'doot.chatId';
-  const INDEX_KEY = 'doot.chats';
+  const CHAT_KEY = 'pipeotter.chatId';
+  const INDEX_KEY = 'pipeotter.chats';
   const PREVIEW_MAX = 400;
 
   const $ = function (id) { return document.getElementById(id); };
@@ -652,7 +652,7 @@
   function setTitle() {
     const t = jobId ? (jobTitle || 'Job') : chatId ? chatTitle(chatId) : 'New chat';
     titleEl.textContent = t;
-    document.title = (t === 'New chat' ? '' : t + ' · ') + (agent.name || 'doot');
+    document.title = (t === 'New chat' ? '' : t + ' · ') + (agent.name || 'pipeotter');
   }
   function updateSession() {
     let total = 0;
@@ -694,7 +694,7 @@
   function showEmpty() {
     if (emptyEl || convo.children.length) return;
     emptyEl = el('div', 'empty');
-    emptyEl.append(logo(52), el('h2', '', 'What should Doot do?'),
+    emptyEl.append(logo(52), el('h2', '', 'What should Pipeotter do?'),
       el('p', '', 'Give it a task. You’ll see each step and what the run cost, right under its reply.'));
     convo.append(emptyEl);
   }
@@ -711,12 +711,12 @@
     });
   }
 
-  function addPlainDoot(text) {
+  function addPlainPipeotter(text) {
     hideEmpty();
-    const row = el('div', 'doot-row');
-    const body = el('div', 'doot-body');
+    const row = el('div', 'pipeotter-row');
+    const body = el('div', 'pipeotter-body');
     const reply = el('p', 'reply', text);
-    const asks = el('div', 'doot-asks');
+    const asks = el('div', 'pipeotter-asks');
     asks.style.display = 'contents';
     body.append(reply, asks);
     row.append(avatar(), body);
@@ -726,10 +726,10 @@
 
   function makeTurn() {
     hideEmpty();
-    const row = el('div', 'doot-row');
-    const body = el('div', 'doot-body');
+    const row = el('div', 'pipeotter-row');
+    const body = el('div', 'pipeotter-body');
     const reply = el('p', 'reply pending', 'Working…');
-    const asks = el('div', 'doot-asks');
+    const asks = el('div', 'pipeotter-asks');
     asks.style.display = 'contents';
     body.append(reply, asks);
     row.append(avatar(), body);
@@ -762,7 +762,7 @@
     const status = el('span', 'status hot', 'Running');
     const cost = el('span', 'act-cost', money(0));
     toggle.append(icon(14, ['m9 6 6 6-6 6'], { 'stroke-width': 2.4, class: 'chev' }),
-      el('span', 'act-title', 'What Doot did'), count, el('span', 'grow'), status, cost);
+      el('span', 'act-title', 'What Pipeotter did'), count, el('span', 'grow'), status, cost);
     const list = el('div', 'steps');
     list.id = stepsId;
     const foot = el('div', 'act-foot');
@@ -933,7 +933,7 @@
     box.setAttribute('aria-label', 'Sign-off needed');
     const head = el('div', 'ask-head');
     head.append(icon(16, ['M12 9v4M12 17h.01M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'], { style: 'stroke: var(--accent)', 'stroke-width': 2.2 }),
-      document.createTextNode('Doot wants to run '), el('span', 'mono', tool || 'a tool'));
+      document.createTextNode('Pipeotter wants to run '), el('span', 'mono', tool || 'a tool'));
     const code = el('pre', 'code', prettyJson(args === undefined ? {} : args));
     const actions = el('div', 'ask-actions');
     const approve = el('button', 'primary', 'Approve');
@@ -969,7 +969,7 @@
     if (!run.answered && !looksProse(run.text)) setReply(run, 'I need your input to continue.');
     const box = el('form', 'ask');
     box.setAttribute('aria-label', 'Input needed');
-    const head = el('div', 'ask-head', question || 'Doot needs your input');
+    const head = el('div', 'ask-head', question || 'Pipeotter needs your input');
     box.append(head);
     if (payload && payload.proposal !== undefined) {
       box.append(el('pre', 'code', 'Proposal: ' + prettyJson(payload.proposal)));
@@ -1328,7 +1328,7 @@
         addUser(turn.text || '');
         return;
       }
-      const view = addPlainDoot(turn.text || '');
+      const view = addPlainPipeotter(turn.text || '');
       const row = pairByTurn.get(i);
       if (row) replayed.push([attachRun(row, view, true), row]);
     });
@@ -1461,7 +1461,7 @@
     } catch (err) { row = null; }
     if (jobId !== id) return;
     if (!row || typeof row.id !== 'string') {
-      addPlainDoot('This job could not be found.');
+      addPlainPipeotter('This job could not be found.');
       return;
     }
     jobTitle = jobName(row) + ' · ' + String(row.source || 'job');

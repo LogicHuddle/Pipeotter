@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { start } from '@logichuddle/doot-runtime';
+import { start } from '@pipeotter/runtime';
 import { copyFixture, defineTrial, runTrials } from '../src/index.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -22,7 +22,7 @@ async function prepareAgent(t) {
   );
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
-    `import { defineConfig } from '@logichuddle/doot-runtime';
+    `import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({ port: 0 });
 `,
   );
@@ -46,7 +46,7 @@ test('passing and failing trials reported', async (t) => {
   await writeTrial(
     dir,
     'ok.trial.mjs',
-    `import { defineTrial } from '@logichuddle/doot-testing';
+    `import { defineTrial } from '@pipeotter/testing';
 export default defineTrial({
   name: 'passes',
   request: 'Please greet Asha',
@@ -56,7 +56,7 @@ export default defineTrial({
   await writeTrial(
     dir,
     'bad.trial.mjs',
-    `import { defineTrial } from '@logichuddle/doot-testing';
+    `import { defineTrial } from '@pipeotter/testing';
 export default defineTrial({
   name: 'fails expectation',
   request: 'Please greet Asha',
@@ -67,7 +67,7 @@ export default defineTrial({
   const report = await runTrials({
     dir,
     start,
-    env: { DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+    env: { PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
   });
 
   assert.equal(report.passed, 1);
@@ -87,7 +87,7 @@ test('string return becomes message', async (t) => {
   await writeTrial(
     dir,
     'msg.trial.mjs',
-    `import { defineTrial } from '@logichuddle/doot-testing';
+    `import { defineTrial } from '@pipeotter/testing';
 export default defineTrial({
   name: 'string message',
   request: 'Please greet Asha',
@@ -98,7 +98,7 @@ export default defineTrial({
   const report = await runTrials({
     dir,
     start,
-    env: { DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+    env: { PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
   });
 
   assert.equal(report.failed, 1);
@@ -118,7 +118,7 @@ test('waiting run fails clearly', async (t) => {
   await writeTrial(
     dir,
     'wait.trial.mjs',
-    `import { defineTrial } from '@logichuddle/doot-testing';
+    `import { defineTrial } from '@pipeotter/testing';
 export default defineTrial({
   name: 'needs signoff',
   workflow: 'note-day',
@@ -130,7 +130,7 @@ export default defineTrial({
   const report = await runTrials({
     dir,
     start,
-    env: { DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+    env: { PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
   });
 
   assert.equal(report.failed, 1);

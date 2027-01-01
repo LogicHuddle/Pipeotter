@@ -10,7 +10,7 @@ import { openStore } from '../src/store/db.mjs';
  * @param {string} [name]
  */
 function tempDb(name = 'store.sqlite') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-recall-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-recall-'));
   return path.join(dir, name);
 }
 

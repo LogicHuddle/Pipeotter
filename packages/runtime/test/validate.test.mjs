@@ -207,7 +207,7 @@ test('old keepJobs gives a warning, not a problem', () => {
  * @param {{ schedules?: unknown[], gates?: object, writeNoteSource?: string, trigger?: object }} [opts]
  */
 function scheduledAgent(t, opts = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-validate-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-validate-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sources = {
     echo: 'export default { name: "echo", reversible: true };\n',
@@ -431,7 +431,7 @@ test('runs-commands warning follows the tool file, not the folder name', (t) => 
 });
 
 test('loadAgent records each tool source file by tool name', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-toolfiles-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-toolfiles-'));
   try {
     fs.cpSync(basicDir, dir, { recursive: true });
     fs.mkdirSync(path.join(dir, 'tools', 'odd-folder'), { recursive: true });

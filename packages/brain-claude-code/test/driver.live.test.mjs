@@ -50,7 +50,7 @@ test('haiku schema picks cheaper choice B', { skip: skipRun }, async () => {
 });
 
 test('haiku files hands writes inside the bench only', { skip: skipRun }, async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'doot-live-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'pipeotter-live-'));
   const bench = path.join(root, 'bench');
   await mkdir(bench);
   const outside = path.join(root, 'outside.txt');

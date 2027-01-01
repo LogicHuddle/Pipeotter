@@ -18,7 +18,7 @@ import {
   toCliJsonSchema,
 } from '../src/index.mjs';
 
-const GUARD = '/opt/doot/hooks/bench-guard.mjs';
+const GUARD = '/opt/pipeotter/hooks/bench-guard.mjs';
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
 /**
@@ -200,8 +200,8 @@ test('hands files uses Read,Write,Edit,Glob, acceptEdits and --settings containi
   assert.equal(hook.hooks[0].type, 'command');
   assert.equal(hook.hooks[0].command, `node ${JSON.stringify(guardPath)}`);
   assert.ok(args.indexOf('--setting-sources') > args.indexOf('--settings'));
-  assert.equal(fake.calls[0].opts.env.DOOT_BENCH, '/tmp/bench');
-  assert.equal(fake.calls[0].opts.env.DOOT_HANDS, 'files');
+  assert.equal(fake.calls[0].opts.env.PIPEOTTER_BENCH, '/tmp/bench');
+  assert.equal(fake.calls[0].opts.env.PIPEOTTER_HANDS, 'files');
 });
 
 test('readDirs uses Read,Glob and --add-dir', async () => {
@@ -220,12 +220,12 @@ test('readDirs uses Read,Glob and --add-dir', async () => {
   assert.equal(args[addAt + 3], '--settings');
   assert.equal(args.includes('--permission-mode'), false);
   assert.equal(args.includes('Read,Write,Edit,Glob'), false);
-  assert.equal(fake.calls[0].opts.env.DOOT_HANDS, 'read');
+  assert.equal(fake.calls[0].opts.env.PIPEOTTER_HANDS, 'read');
   assert.equal(
-    fake.calls[0].opts.env.DOOT_READ_DIRS,
+    fake.calls[0].opts.env.PIPEOTTER_READ_DIRS,
     ['/skills/a', '/skills/b'].join(path.delimiter),
   );
-  assert.equal(fake.calls[0].opts.env.DOOT_BENCH, '/tmp/bench');
+  assert.equal(fake.calls[0].opts.env.PIPEOTTER_BENCH, '/tmp/bench');
 });
 
 test('schema adds --json-schema', async () => {
@@ -275,15 +275,15 @@ test('buildEnv passes only allowed vars', () => {
     PATH: '/bin',
   });
   const files = buildEnv({ cwd: '/bench', hands: 'files', readDirs: ['/skills/a'] }, env);
-  assert.equal(files.DOOT_BENCH, '/bench');
-  assert.equal(files.DOOT_HANDS, 'files');
-  assert.equal(files.DOOT_READ_DIRS, '/skills/a');
+  assert.equal(files.PIPEOTTER_BENCH, '/bench');
+  assert.equal(files.PIPEOTTER_HANDS, 'files');
+  assert.equal(files.PIPEOTTER_READ_DIRS, '/skills/a');
   assert.equal(files.SECRET, undefined);
   assert.equal(files.USER, 'me');
   const read = buildEnv({ cwd: '/bench', hands: 'none', readDirs: ['/skills/a', '/skills/b'] }, env);
-  assert.equal(read.DOOT_HANDS, 'read');
-  assert.equal(read.DOOT_BENCH, '/bench');
-  assert.equal(read.DOOT_READ_DIRS, ['/skills/a', '/skills/b'].join(path.delimiter));
+  assert.equal(read.PIPEOTTER_HANDS, 'read');
+  assert.equal(read.PIPEOTTER_BENCH, '/bench');
+  assert.equal(read.PIPEOTTER_READ_DIRS, ['/skills/a', '/skills/b'].join(path.delimiter));
   assert.equal(Object.hasOwn(read, 'SECRET'), false);
 });
 
@@ -403,7 +403,7 @@ test('prompt written to stdin, not argv', async () => {
 });
 
 test('attachments send one stream-json line and --input-format', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'doot-attach-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'pipeotter-attach-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const png = path.join(dir, 'shot.png');
   writeFileSync(png, Buffer.from([1, 2, 3, 4]));

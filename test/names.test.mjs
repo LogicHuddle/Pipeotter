@@ -28,7 +28,7 @@ test('root package.json declares workspaces and engines', () => {
 
 test('repo has no forbidden third-party product names', () => {
   const forbidden = JSON.parse(
-    Buffer.from(process.env.DOOT_FORBIDDEN_B64 ?? DEFAULT_B64, 'base64').toString(),
+    Buffer.from(process.env.PIPEOTTER_FORBIDDEN_B64 ?? DEFAULT_B64, 'base64').toString(),
   );
   const patterns = forbidden.map((source) => new RegExp(source, 'i'));
   const files = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' })

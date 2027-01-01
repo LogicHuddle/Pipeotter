@@ -1,8 +1,8 @@
-# Doot — Design
+# Pipeotter — Design
 
 Date: 2026-12-08
 Status: draft, awaiting approval
-Doot (दूत, "envoy": the one sent to do a job) is a LogicHuddle project.
+Pipeotter (first called Doot; renamed 2027-01-01) is a LogicHuddle project.
 
 ## 1. Intent
 
@@ -12,7 +12,7 @@ No new runtime code per agent.
 
 The first agent built on it is a **website generator** (requirements in →
 finished local preview out). Others follow, e.g. a **sales-pipeline agent**
-that finds prospective buyers. Doot is the product; those agents are its
+that finds prospective buyers. Pipeotter is the product; those agents are its
 consumers and its proof.
 
 Design principles:
@@ -79,7 +79,7 @@ control. It is one driver instead.
 | Term | Meaning |
 |---|---|
 | **agent** | One deployable assistant: `AGENT.md` + tools + skills + workflows |
-| **brain** | The AI-calling layer; drivers are `@logichuddle/doot-brain-*`; call is `brain.ask()` |
+| **brain** | The AI-calling layer; drivers are `@pipeotter/brain-*`; call is `brain.ask()` |
 | **maker / checker** | The two roles: maker does the work, checker independently approves it |
 | **tool** | A person-written action; the only way the agent affects anything |
 | **skill** | A playbook: instructions for a kind of job (Agent Skills format) |
@@ -101,17 +101,17 @@ control. It is one driver instead.
 
 ### 5.2 Package structure
 
-Doot is a **set of npm packages**, not a template to copy. An agent is a
+Pipeotter is a **set of npm packages**, not a template to copy. An agent is a
 small project that depends on them; upgrading the packages upgrades every
 agent.
 
 **This repo — an npm-workspaces monorepo:**
 
 ```
-doot/   (this repo)
+pipeotter/   (this repo)
 ├── package.json                 workspaces: packages/*, examples/*
 ├── packages/
-│   ├── runtime/                 @logichuddle/doot-runtime
+│   ├── runtime/                 @pipeotter/runtime
 │   │   ├── src/
 │   │   │   ├── index.mjs        public API (below); nothing else is importable
 │   │   │   ├── start.mjs        boot: load agent folder → validate → serve
@@ -126,12 +126,12 @@ doot/   (this repo)
 │   │   │   ├── chat/            chat UI assets + pulse
 │   │   │   └── skills-install/  copy skill, list scripts, offer tool scaffolds
 │   │   └── package.json
-│   ├── brain-claude-code/       @logichuddle/doot-brain-claude-code   (v1)
-│   ├── brain-gemini-cli/        @logichuddle/doot-brain-gemini-cli    (later)
-│   ├── brain-opencode/          @logichuddle/doot-brain-opencode      (later)
-│   ├── cli/                     @logichuddle/doot-cli → `doot` command
-│   ├── create-agent/            npm create @logichuddle/doot-agent my-agent
-│   └── testing/                 @logichuddle/doot-testing: mock brain, tool/workflow
+│   ├── brain-claude-code/       @pipeotter/brain-claude-code   (v1)
+│   ├── brain-gemini-cli/        @pipeotter/brain-gemini-cli    (later)
+│   ├── brain-opencode/          @pipeotter/brain-opencode      (later)
+│   ├── cli/                     pipeotter → `pipeotter` command
+│   ├── create-agent/            npm create pipeotter my-agent
+│   └── testing/                 @pipeotter/testing: mock brain, tool/workflow
 │                                test helpers, trials runner
 ├── docker/
 │   └── Dockerfile.base          base image: Node + runtime + brain CLIs
@@ -144,7 +144,7 @@ doot/   (this repo)
 Brains are separate packages so an agent installs only the providers it uses,
 and a new provider never touches the runtime.
 
-**Public API of `@logichuddle/doot-runtime`** (the only contract agents rely on):
+**Public API of `@pipeotter/runtime`** (the only contract agents rely on):
 
 | Export | Used in |
 |---|---|
@@ -158,40 +158,40 @@ and a new provider never touches the runtime.
 Extension points through config, never by editing the runtime: extra brain
 drivers, sign-off handler, recall store, bench backend.
 
-**`doot` CLI:**
+**`pipeotter` CLI:**
 
 | Command | Does |
 |---|---|
-| `doot dev` | run the agent locally with reload |
-| `doot start` | run in production (what the Docker image calls) |
-| `doot validate` | run startup validation (§5.11) without starting |
-| `doot doctor` | check Node, brain CLIs, logins/keys |
-| `doot new tool\|skill\|workflow <name>` | scaffold one item |
-| `doot skill install <path\|git-url>` | §5.6 install |
-| `doot run <workflow> --input file.json` | run one workflow once |
-| `doot trial` | run the agent's trials |
+| `pipeotter dev` | run the agent locally with reload |
+| `pipeotter start` | run in production (what the Docker image calls) |
+| `pipeotter validate` | run startup validation (§5.11) without starting |
+| `pipeotter doctor` | check Node, brain CLIs, logins/keys |
+| `pipeotter new tool\|skill\|workflow <name>` | scaffold one item |
+| `pipeotter skill install <path\|git-url>` | §5.6 install |
+| `pipeotter run <workflow> --input file.json` | run one workflow once |
+| `pipeotter trial` | run the agent's trials |
 
 **An agent project (its own repo):**
 
 ```
 website-generator/
-├── package.json        deps: @logichuddle/doot-runtime, @logichuddle/doot-brain-claude-code
+├── package.json        deps: @pipeotter/runtime, @pipeotter/brain-claude-code
 │                       scripts: dev / start / validate / test
 ├── agent.config.mjs    technical settings
 ├── AGENT.md
 ├── tools/  skills/  workflows/
 ├── trials/             optional
-├── tests/              optional, using @logichuddle/doot-testing
-├── Dockerfile          FROM doot-base:<version>; COPY . ; npm ci; CMD doot start
+├── tests/              optional, using @pipeotter/testing
+├── Dockerfile          FROM pipeotter-base:<version>; COPY . ; npm ci; CMD pipeotter start
 └── docker-compose.yml  ports, env (tokens/keys), bench volume
 ```
 
-`npm create @logichuddle/doot-agent my-agent` produces exactly this, with one sample
+`npm create pipeotter my-agent` produces exactly this, with one sample
 tool, skill and workflow, and a `.gitignore` covering `bench/`. The
 **architect** skill (for Claude Code) interviews the author and fills these in.
 
 **Versioning and compatibility**
-- Semver across all `@logichuddle/doot-*` packages, released together (one version).
+- Semver across all `@pipeotter/*` packages, released together (one version).
 - The agent-folder format is the compatibility contract: `AGENT.md` carries
   `format: 1`; the runtime refuses formats it doesn't know, naming the fix.
 - Breaking changes to the format or public API only in major versions, with
@@ -284,7 +284,7 @@ export default defineTool({
   skill's full body and **only its listed tools** are loaded for the job.
 - Reference files: the brain may read files in the active skill's folder
   (read-only), so long references load on demand.
-- **Installing** (`doot skill install <path|git-url>`): copy the folder into
+- **Installing** (`pipeotter skill install <path|git-url>`): copy the folder into
   `skills/`. Instruction-only skills work immediately. Bundled `scripts/` are
   **never executed**; the installer lists them and offers to scaffold each as a
   tool in `tools/` for human review. Until converted, the skill runs without
@@ -334,7 +334,7 @@ export default defineWorkflow({
   deterministic order; a replay that diverges from the journal fails loudly.
   A step waiting for sign-off or human input asks again after restart.
 - Written by people only.
-- Triggers: chat/MCP request (via triage), clock (cron), HTTP API, `doot run`.
+- Triggers: chat/MCP request (via triage), clock (cron), HTTP API, `pipeotter run`.
 
 ### 5.8 Brains
 
@@ -356,7 +356,7 @@ brain.ask({
 }) → { text, data?, session, usage: { inputTokens, outputTokens, costUsd } }
 ```
 
-**Way 2 is the model:** the brain only produces text; Doot runs the loop and
+**Way 2 is the model:** the brain only produces text; Pipeotter runs the loop and
 every tool. Brains never act on their own (except fenced file writing via
 `hands: files`).
 
@@ -444,7 +444,7 @@ skill or workflow; otherwise the agent says it can't.
 
 ### 5.12 Live progress (pulse)
 
-Because Doot runs the loop, everything that happens is streamed live to the
+Because Pipeotter runs the loop, everything that happens is streamed live to the
 chat UI and the `/api/pulse` stream. The event list is open-ended (new kinds
 can be added without changing clients, which ignore unknown kinds). v1 emits:
 
@@ -518,7 +518,7 @@ unrelated toy agent runs with zero runtime changes.
 
 ## 8. First consumer: website generator (validation example)
 
-Not part of Doot; shown to prove it covers a real job. All of it is in
+Not part of Pipeotter; shown to prove it covers a real job. All of it is in
 v1.
 
 **Templates:** `…/WebsiteGenerator/TemplateCollection/motionsites-free-prompts`
@@ -553,6 +553,6 @@ website-generator/
 ## 9. Left to the builder
 
 - Retry counts and backoff; idle timeout for chat folders.
-- Exact `doot` CLI flags.
+- Exact `pipeotter` CLI flags.
 - How triage scores matches.
 - Storage engine for runs/journal/recall (SQLite suggested).

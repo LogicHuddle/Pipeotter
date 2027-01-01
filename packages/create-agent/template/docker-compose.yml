@@ -5,6 +5,6 @@ services:
     environment:
       - CLAUDE_CODE_OAUTH_TOKEN
       - ANTHROPIC_API_KEY
-      - DOOT_HOST=0.0.0.0
+      - PIPEOTTER_HOST=0.0.0.0
     volumes: ["./bench:/agent/bench"]
     restart: unless-stopped

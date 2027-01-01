@@ -10,7 +10,7 @@ import { listFiles, tarGz } from '../src/bench/archive.mjs';
 const run = promisify(execFile);
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'doot-archive-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-archive-'));
 }
 
 test('listFiles skips symlinks and .active', async (t) => {

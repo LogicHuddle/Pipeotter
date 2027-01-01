@@ -7,7 +7,7 @@ import path from 'node:path';
  * @returns {Promise<string>}
  */
 export async function tempDir() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-'));
   const { after } = await import('node:test');
   after(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;

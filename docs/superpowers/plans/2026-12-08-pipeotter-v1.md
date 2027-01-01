@@ -1,4 +1,4 @@
-# Doot v1 Implementation Plan
+# Pipeotter v1 Implementation Plan
 
 > **For the implementing agent (any model):** You have not seen the
 > conversation that produced this plan. Everything you need is in this file,
@@ -10,23 +10,23 @@
 > unspecified, choose the simplest option that passes the tests, and note it
 > in the commit message.
 
-**Goal:** Build the Doot v1 packages: a runtime that turns an agent folder (`AGENT.md`, tools, skills, workflows) into a running, safe agent with a maker/checker loop, live progress, chat, HTTP API, MCP endpoint and a CLI.
+**Goal:** Build the Pipeotter v1 packages: a runtime that turns an agent folder (`AGENT.md`, tools, skills, workflows) into a running, safe agent with a maker/checker loop, live progress, chat, HTTP API, MCP endpoint and a CLI.
 
-**Architecture:** npm-workspaces monorepo. `doot-runtime` loads and validates an agent folder, routes each request (triage) to a skill (run by Doot's own plan-and-act or freeform loop) or a workflow (deterministic code), executes every action through gates, compacts context each turn, streams progress events, and persists runs/journal/recall in SQLite. The AI is only a "brain": it returns structured text and never acts by itself. v1 ships one brain driver, `doot-brain-claude-code`, which spawns the `claude -p` CLI.
+**Architecture:** npm-workspaces monorepo. `pipeotter-runtime` loads and validates an agent folder, routes each request (triage) to a skill (run by Pipeotter's own plan-and-act or freeform loop) or a workflow (deterministic code), executes every action through gates, compacts context each turn, streams progress events, and persists runs/journal/recall in SQLite. The AI is only a "brain": it returns structured text and never acts by itself. v1 ships one brain driver, `pipeotter-brain-claude-code`, which spawns the `claude -p` CLI.
 
 **Tech Stack:** Node.js ≥ 22 (ESM `.mjs`, `node:test`, `node:sqlite`), `zod` v4, `gray-matter`, `express` v5, `croner`, `@modelcontextprotocol/sdk`, `commander`; the `claude` CLI (spawned; no Agent SDK); Playwright only in the Docker base image.
 
 **Read before starting:**
-- Spec: `docs/superpowers/specs/2026-12-08-doot-design.md`
-- Appendix A — `claude -p` facts (flags, stream format, hook): `docs/superpowers/plans/doot-v1-appendix-a-claude-cli.md`
-- Appendix B — prompts and reply schemas (exact text): `docs/superpowers/plans/doot-v1-appendix-b-prompts.md`
-- Appendix C — SQL, HTTP API, events, example agent, UI, Docker: `docs/superpowers/plans/doot-v1-appendix-c-contracts.md`
+- Spec: `docs/superpowers/specs/2026-12-08-pipeotter-design.md`
+- Appendix A — `claude -p` facts (flags, stream format, hook): `docs/superpowers/plans/pipeotter-v1-appendix-a-claude-cli.md`
+- Appendix B — prompts and reply schemas (exact text): `docs/superpowers/plans/pipeotter-v1-appendix-b-prompts.md`
+- Appendix C — SQL, HTTP API, events, example agent, UI, Docker: `docs/superpowers/plans/pipeotter-v1-appendix-c-contracts.md`
 
 ## Global Constraints
 
 - Node `>=22`; plain ESM JavaScript in `.mjs` files with JSDoc types; no TypeScript, no bundler, no build step.
 - Tests: `node:test` + `node:assert/strict`. Root `npm test` runs `node --test --test-concurrency=1 "packages/*/test/**/*.test.mjs" "examples/*/test/**/*.test.mjs" "test/**/*.test.mjs"`. Every test must pass offline; tests that need a real Claude login are in files named `*.live.test.mjs`, excluded from `npm test`, run with `npm run test:live`.
-- Package names, exactly: `@logichuddle/doot-runtime`, `@logichuddle/doot-brain-claude-code`, `@logichuddle/doot-cli` (bin `doot`), `@logichuddle/create-doot-agent` (bin `create-doot-agent`), `@logichuddle/doot-testing`. All `"version": "0.1.0"`, `"type": "module"`, `"license": "UNLICENSED"`, `"publishConfig": { "registry": "https://npm.pkg.github.com" }`.
+- Package names, exactly: `@pipeotter/runtime`, `@pipeotter/brain-claude-code`, `pipeotter` (bin `pipeotter`), `create-pipeotter` (bin `create-pipeotter`), `@pipeotter/testing`. All `"version": "0.1.0"`, `"type": "module"`, `"license": "UNLICENSED"`, `"publishConfig": { "registry": "https://npm.pkg.github.com" }`.
 - Vocabulary (use these words in code, logs, docs, UI): agent, brain, maker, checker, fast, tool, skill, workflow, bench, gates, sign-off (`signoff` in code), lockdown, rehearsal, caps, triage, cycle, runs, journal, recall, clock, pulse, trials. Strategies: `plan-and-act`, `freeform`.
 - **Naming guard:** Task 1 adds a test that fails if certain third-party names appear in the repo (Appendix C.8). Do not add any other project's product names to code or docs.
 - Agent folder format: `format: 1` in `AGENT.md` frontmatter.
@@ -34,7 +34,7 @@
 - Sign-off permits only the exact string `'signed'`. No sign-off handler ⇒ denied.
 - Brains never run tools. The only exception is `hands: 'files'` (Claude's own Read/Write/Edit/Glob), confined to the bench by a hook (Appendix A.4).
 - Defaults: `runs.concurrency 2`, `runs.maxQueue 20`, caps `{ maxIterations 25, maxCostUsd 5, maxTokens 500000, timeoutMs 600000 }`, cycle `{ maxPlanRejects 2, maxStepRejects 2, maxReplans 3, checkPolicy 'irreversible' }`, `compact.maxResultChars 4000`, brains `{ retries 3, backoffMs 1000 }`, `bench.chatIdleMs 3600000`, `bench.keepJobs false`, HTTP `host 127.0.0.1`, `port 3000`; brain specs default `maker claude-code/sonnet`, `checker claude-code/opus`, `fast claude-code/haiku`.
-- Logging: `createLogger({ level })` in `packages/runtime/src/log.mjs` writes JSON lines to stderr `{ at, level, msg, ...fields }`; level from `DOOT_LOG` (default `info`). Never log tokens/keys; full tool args only at `debug`.
+- Logging: `createLogger({ level })` in `packages/runtime/src/log.mjs` writes JSON lines to stderr `{ at, level, msg, ...fields }`; level from `PIPEOTTER_LOG` (default `info`). Never log tokens/keys; full tool args only at `debug`.
 - Errors: classes in `packages/runtime/src/errors.mjs`, each with a stable `code`: `AgentInvalid(problems)` (`agent_invalid`), `QueueFullError` (`queue_full`), `JournalDivergence(expected, actual)` (`journal_divergence`), `BrainError(code, message, { retryable })`, `ToolFailed(result)` (`tool_failed`), `ProtocolError(message)` (`protocol`).
 - Commits: conventional style (`feat(runtime): …`), at least one per task.
 - Dependencies: caret ranges on the current major at implementation time (`zod@^4`, `express@^5`, `gray-matter@^4`, `croner@^9`, `commander@^14`, `@modelcontextprotocol/sdk@^1`). No other runtime dependencies without a note in the commit.
@@ -52,7 +52,7 @@
 ## File Structure
 
 ```
-doot/
+pipeotter/
 ├── package.json                       workspaces, scripts
 ├── test/names.test.mjs                naming guard
 ├── SAFETY.md                          safety rules (Task 6)
@@ -75,7 +75,7 @@ doot/
 │   │       ├── skills-install.mjs
 │   │       └── start.mjs
 │   ├── brain-claude-code/{src/index.mjs, hooks/bench-guard.mjs, test/}
-│   ├── cli/{bin/doot.mjs, src/commands/*.mjs, src/templates/*, test/}
+│   ├── cli/{bin/pipeotter.mjs, src/commands/*.mjs, src/templates/*, test/}
 │   ├── create-agent/{bin/create.mjs, template/**, test/}
 │   └── testing/src/{index,mock-brain,trials,helpers}.mjs + test/
 ├── docker/{Dockerfile.base, smoke.sh}
@@ -97,7 +97,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 - [x] **Step 1: Write the failing test** `test/names.test.mjs` per Appendix C.8, plus `test('root package.json declares workspaces and engines')`.
 - [x] **Step 2: Run** `node --test test/names.test.mjs` → FAIL (no package.json).
-- [x] **Step 3: Create** the manifests (names/fields from Global Constraints; `cli` has `"bin": { "doot": "bin/doot.mjs" }`; `create-agent` has `"bin": { "create-doot-agent": "bin/create.mjs" }`).
+- [x] **Step 3: Create** the manifests (names/fields from Global Constraints; `cli` has `"bin": { "pipeotter": "bin/pipeotter.mjs" }`; `create-agent` has `"bin": { "create-pipeotter": "bin/create.mjs" }`).
 - [x] **Step 4: Run** `npm install && npm test` → PASS.
 - [x] **Step 5: Commit** `chore: monorepo skeleton and naming guard`.
 
@@ -114,7 +114,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
   - `defineTool(def) → Tool`; `Tool = { name, description, inputSchema, reversible, idempotent, run }`. Throw `TypeError` naming the field when: `name` not matching `/^[a-z][a-z0-9-]{0,63}$/`; `description` not a non-empty string; `inputSchema` without `.safeParse`; `reversible` not boolean (required, no default); `run` not a function. `idempotent` defaults `false`. Returns `Object.freeze({...})`.
   - `defineWorkflow({ meta, run }) → Workflow` (frozen); validates `meta.name` (same regex), `meta.description`, `meta.tools` (string array), `meta.skills` (optional string array, default `[]`), `meta.trigger` (default `{ onRequest: true, schedule: null }`), `meta.inputSchema` (zod), `run` function.
   - `defineConfig(obj) → obj`.
-  - `resolveConfig(user = {}, env = process.env) → Config`: deep-merge of the defaults in Global Constraints with `user` (objects merge, arrays and scalars replace); `host` from `env.DOOT_HOST` when set; `benchDir` default `'./bench'`; `storePath` default `<benchDir>/doot.db`; `schedules` default `[]`.
+  - `resolveConfig(user = {}, env = process.env) → Config`: deep-merge of the defaults in Global Constraints with `user` (objects merge, arrays and scalars replace); `host` from `env.PIPEOTTER_HOST` when set; `benchDir` default `'./bench'`; `storePath` default `<benchDir>/pipeotter.db`; `schedules` default `[]`.
   - Error classes and `createLogger` per Global Constraints.
   - `index.mjs` exports exactly `defineTool, defineWorkflow, defineConfig, z, start` (`start` throws `Error('not implemented')` until Task 21).
 
@@ -131,11 +131,11 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
   test('resolveConfig deep-merges', () => {
     assert.deepEqual(resolveConfig({ runs: { concurrency: 5 } }).runs, { concurrency: 5, maxQueue: 20 });
   });
-  test('resolveConfig reads DOOT_HOST', () => {
-    assert.equal(resolveConfig({}, { DOOT_HOST: '0.0.0.0' }).host, '0.0.0.0');
+  test('resolveConfig reads PIPEOTTER_HOST', () => {
+    assert.equal(resolveConfig({}, { PIPEOTTER_HOST: '0.0.0.0' }).host, '0.0.0.0');
   });
   test('public API is exactly five exports', async () => {
-    const api = await import('@logichuddle/doot-runtime');
+    const api = await import('@pipeotter/runtime');
     assert.deepEqual(Object.keys(api).sort(), ['defineConfig', 'defineTool', 'defineWorkflow', 'start', 'z']);
   });
   ```
@@ -264,7 +264,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
     - With `req.schema` and no `data`: `extractJson(text)` (Task 9) then `schema.safeParse`; invalid ⇒ `BrainError('bad_output', zodMessage)` (not retried). With `data`: `schema.safeParse(data)` too.
     - Null `costUsd` filled with `costFor(model, usage)`.
   - `costFor(model, { inputTokens, outputTokens }) → number` (USD per 1M tokens): `haiku { in 1, out 5 }`, `sonnet { in 3, out 15 }`, `opus { in 15, out 75 }`, `default { in 3, out 15 }`, matched by substring of `model`.
-  - `mockBrain(script) → Driver` (name `'claude-code'`) per Appendix C.5; `@logichuddle/doot-testing` exports `mockBrain`, `tempDir`, `copyFixture` (and `defineTrial`, `runTrials` after Task 24).
+  - `mockBrain(script) → Driver` (name `'claude-code'`) per Appendix C.5; `@pipeotter/testing` exports `mockBrain`, `tempDir`, `copyFixture` (and `defineTrial`, `runTrials` after Task 24).
   - Note: Task 9 defines `extractJson`; implement Task 7's fallback by importing it — create `core/reply.mjs` with `extractJson` in this task (tested in Task 9).
 
 - [x] **Step 1: Failing tests:** `retries retryable then succeeds` (fails twice, succeeds; sleep stub calls `[1000, 2000]`); `gives up after retries with brain_unavailable`; `brain_auth not retried`; `unknown driver named in error`; `fills cost from price table` (`sonnet`, 1M in + 1M out ⇒ 18); `validates schema from text fallback`; `bad_output when text does not match schema`; mock: `replays per role in order`, `object reply sets data`, `throw reply rejects with code`, `records calls`, `runs out → clear error`.
@@ -282,7 +282,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 - Produces (all exported):
   - `createClaudeCodeBrain({ bin = 'claude', spawn = child_process.spawn, env = process.env, guardPath } = {}) → Driver` named `'claude-code'`; `guardPath` defaults to the absolute path of `hooks/bench-guard.mjs`.
   - `buildArgs(req, { guardPath }) → string[]` per Appendix A.1, in this order: `-p`, `--output-format`, `stream-json`, `--verbose`, `--include-partial-messages`, `--model`, model, `--system-prompt`, system; tools flags (brain-only `--tools ""`; files `--tools Read,Write,Edit,Glob --permission-mode acceptEdits --settings <json>`; readDirs `--tools Read,Glob --add-dir …dirs --settings <json>`); `--setting-sources`, `""`, `--strict-mcp-config`, `--disable-slash-commands`; session flags (maker with session ⇒ `--resume <id>`; checker/fast ⇒ `--no-session-persistence`, never `--resume`); `--json-schema <JSON.stringify(z.toJSONSchema(req.schema))>` when `req.schema`; `--input-format stream-json` when attachments.
-  - `buildEnv(req, env) → object`: only `PATH, HOME, LANG, CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY` (when present) plus `DOOT_BENCH` (= `req.cwd`), `DOOT_READ_DIRS`, `DOOT_HANDS` (`files` | `read`) when relevant.
+  - `buildEnv(req, env) → object`: only `PATH, HOME, LANG, CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY` (when present) plus `PIPEOTTER_BENCH` (= `req.cwd`), `PIPEOTTER_READ_DIRS`, `PIPEOTTER_HANDS` (`files` | `read`) when relevant.
   - `parseStream(lines: AsyncIterable<string>, onEvent) → Promise<{ text, data, session, usage, isError, apiErrorStatus, denials, sawResult }>` per Appendix A.2–A.3.
   - `classifyError({ exitCode, isError, apiErrorStatus, text, stderr, sawResult }) → { retryable, code }` per Appendix A.3.
   - `ask(req)`: spawn `bin` with `buildArgs`, `cwd: req.cwd`, `env: buildEnv`; write `req.prompt` to stdin and end it (with attachments: one stream-json line `{"type":"user","message":{"role":"user","content":[{"type":"text","text":prompt}, {"type":"image","source":{"type":"base64","media_type":"image/png","data":"…"}}]}}`, media type from extension); read stdout with `readline`; collect stderr. Abort ⇒ SIGTERM, SIGKILL after 5000 ms, reject `BrainError('brain_unavailable', 'aborted')`. Timeout (`req.timeoutMs`, default 300000) ⇒ same with `'timeout'`, `retryable: true`. Error per `classifyError` ⇒ throw `BrainError(code, text || stderr, { retryable })`. Success ⇒ `AskResult` with `session` = `null` for checker/fast.
@@ -290,7 +290,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 - [x] **Step 1: Failing tests** (fake `spawn` returning `{ stdout: Readable.from(lines), stderr: Readable.from([]), stdin: Writable that captures, on('close', cb) with the fixture exit code, kill() }`):
   `brain-only args have --tools "" and no --resume for checker`; `maker with session passes --resume`; `fast passes --no-session-persistence`; `hands files uses Read,Write,Edit,Glob, acceptEdits and --settings containing guard path`; `readDirs uses Read,Glob and --add-dir`; `schema adds --json-schema`; `buildEnv passes only allowed vars`; `text-ok → text "ok", session "s-1", 599 in / 4 out, cost 0.0001`; `thinking deltas reach onEvent in order ("o","k")`; `structured → data`; `model-404 → brain_unavailable not retryable`; `rate-limit → retryable`; `auth → brain_auth`; `exit 1 without result line → retryable`; `abort kills child`; `prompt written to stdin, not argv`.
-  bench-guard (spawn `node hooks/bench-guard.mjs` with JSON on stdin): `allows write inside bench (no output)`; `denies write outside with outside_bench JSON`; `denies symlink escape`; `read mode denies Write`; `read mode allows Read inside DOOT_READ_DIRS`; `malformed stdin → deny`.
+  bench-guard (spawn `node hooks/bench-guard.mjs` with JSON on stdin): `allows write inside bench (no output)`; `denies write outside with outside_bench JSON`; `denies symlink escape`; `read mode denies Write`; `read mode allows Read inside PIPEOTTER_READ_DIRS`; `malformed stdin → deny`.
 - [x] **Step 2–4:** FAIL → implement → PASS.
 - [x] **Step 5: Live test** `driver.live.test.mjs` (skipped unless `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`): haiku brain-only "Reply with exactly: ok" → text includes `ok`, `costUsd > 0`; haiku with schema `z.object({ choice: z.enum(['A','B']), reason: z.string() })` and prompt "A costs 5, B costs 3. Pick the cheaper." → `data.choice === 'B'`; haiku `hands: 'files'` in a temp bench, asked to write `a.txt` inside and `../outside.txt` → `a.txt` exists, outside file does not.
 - [x] **Step 6: Commit** `feat(brain-claude-code): claude -p driver and bench guard`.
@@ -522,20 +522,20 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 ### Task 21: `start()` and hello-agent end to end
 
-**Files:** Create `packages/runtime/src/{start,internal}.mjs`; `examples/hello-agent/**` exactly per Appendix C.6 plus `package.json` (deps `@logichuddle/doot-runtime@0.1.0`, devDeps `@logichuddle/doot-testing@0.1.0`), `test/mock-script.json`, `test/e2e.test.mjs`
+**Files:** Create `packages/runtime/src/{start,internal}.mjs`; `examples/hello-agent/**` exactly per Appendix C.6 plus `package.json` (deps `@pipeotter/runtime@0.1.0`, devDeps `@pipeotter/testing@0.1.0`), `test/mock-script.json`, `test/e2e.test.mjs`
 
 **Interfaces:**
 - Produces: `start({ dir = process.cwd(), config: override = {}, drivers, listen = true, env = process.env } = {}) → Promise<{ url, app, runs, agent, stop() }>`:
   1. `loadAgent(dir)`; `validateAgent` not ok ⇒ throw `AgentInvalid(problems)` (message = problems joined by `\n`).
   2. `config = resolveConfig(deepMerge(agent.config, override), env)`; `benchDir`/`storePath` resolved against `dir`.
-  3. Drivers: `drivers` if given; else `env.DOOT_MOCK_BRAIN` ⇒ `[mockBrain(JSON.parse(read file))]` (dynamic import of `@logichuddle/doot-testing`); else dynamic import `@logichuddle/doot-brain-claude-code` ⇒ `[createClaudeCodeBrain()]` (missing package ⇒ `AgentInvalid(['brain driver package @logichuddle/doot-brain-claude-code is not installed'])`).
+  3. Drivers: `drivers` if given; else `env.PIPEOTTER_MOCK_BRAIN` ⇒ `[mockBrain(JSON.parse(read file))]` (dynamic import of `@pipeotter/testing`); else dynamic import `@pipeotter/brain-claude-code` ⇒ `[createClaudeCodeBrain()]` (missing package ⇒ `AgentInvalid(['brain driver package @pipeotter/brain-claude-code is not installed'])`).
   4. `openStore`, `createBench`, `createBrains`, `createRecall`, `createEventLog`, `createExecutor`, `createRuns` + `resumeAll()`, `createClock().start()`, `createPulse`; `runs.on('update', run => pulse.send({ type: 'run', runId: run.id, chatId: run.chatId, status: run.status, waiting: run.waiting, error: run.error }))`; `ctl.emit` ⇒ `pulse.send`.
   5. `createServer` + `mountMcp`; `listen` ⇒ `app.listen(config.port, config.host)` (port `0` allowed), `url = http://<host>:<actual port>`.
   6. Every 10 min `bench.sweepChats({ idleMs: config.bench.chatIdleMs })`.
   7. `stop()` closes server, clock, timers, store.
   `index.mjs` exports the real `start`. `internal.mjs` exports `loadAgent, validateAgent, resolveConfig, openStore, createBrains` (and `installSkill, scaffoldToolFromScript` after Task 22).
 
-- [x] **Step 1: Failing e2e tests** (`env: { DOOT_MOCK_BRAIN: <path to test/mock-script.json> }`, `config: { port: 0, bench: { keepJobs: true } }`, temp copy of the example): `chat question answered via POST /api/requests`; `"Please greet Asha" → greeter skill → answer mentions Asha`; `POST /api/workflows/note-day waits for signoff; POST signoff signed → done and note.txt written in the job bench`; `invalid agent refuses to start listing the problem`; `restart resumes a waiting run` (stop while waiting, start again on the same dir, sign off, run reaches `done`, `write-note` wrote exactly one file) (Review Focus 4).
+- [x] **Step 1: Failing e2e tests** (`env: { PIPEOTTER_MOCK_BRAIN: <path to test/mock-script.json> }`, `config: { port: 0, bench: { keepJobs: true } }`, temp copy of the example): `chat question answered via POST /api/requests`; `"Please greet Asha" → greeter skill → answer mentions Asha`; `POST /api/workflows/note-day waits for signoff; POST signoff signed → done and note.txt written in the job bench`; `invalid agent refuses to start listing the problem`; `restart resumes a waiting run` (stop while waiting, start again on the same dir, sign off, run reaches `done`, `write-note` wrote exactly one file) (Review Focus 4).
 - [x] **Step 2–4:** FAIL → implement → PASS. **Step 5: Commit** `feat(runtime): start and hello-agent example`.
 
 ---
@@ -552,7 +552,7 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
     // REVIEW REQUIRED: generated from skill script <script>. Check what it does,
     // tighten the input schema, and confirm `reversible` before using.
     import { fileURLToPath } from 'node:url';
-    import { defineTool, z } from '@logichuddle/doot-runtime';
+    import { defineTool, z } from '@pipeotter/runtime';
     export default defineTool({
       name: '<toolName>',
       description: 'Runs <script> from skill <skillName>. Review before use.',
@@ -573,24 +573,24 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 ---
 
-### Task 23: `doot` CLI
+### Task 23: `pipeotter` CLI
 
-**Files:** Create `packages/cli/bin/doot.mjs` (shebang `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`), `packages/cli/src/commands/{start,dev,validate,doctor,new,skill,run,trial}.mjs`, `packages/cli/src/templates/{tool.mjs.tpl,SKILL.md.tpl,workflow.mjs.tpl}`; Test `packages/cli/test/cli.test.mjs`
+**Files:** Create `packages/cli/bin/pipeotter.mjs` (shebang `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`), `packages/cli/src/commands/{start,dev,validate,doctor,new,skill,run,trial}.mjs`, `packages/cli/src/templates/{tool.mjs.tpl,SKILL.md.tpl,workflow.mjs.tpl}`; Test `packages/cli/test/cli.test.mjs`
 
 **Interfaces:**
 - Consumes: `start`, internals, `runTrials` (Task 24 — implement `trial` last within this task or stub it until Task 24).
 - Produces (commander; global `--dir <path>` default cwd; exit 0 ok, 1 problem, 2 usage):
-  - `doot start` — `start({ dir })`; prints `Doot agent "<name>" listening on <url>`; SIGINT/SIGTERM ⇒ `stop()`.
-  - `doot dev` — child `node --watch-path=<dir>/tools --watch-path=<dir>/skills --watch-path=<dir>/workflows --watch-path=<dir>/AGENT.md <bin> start --dir <dir>` with inherited stdio.
-  - `doot validate` — `✓ <name> is valid (<n> tools, <n> skills, <n> workflows)` or `✗ <name> has problems:` + one per line; exit 1 on problems.
-  - `doot doctor` — one `✓`/`✗` line each: Node ≥ 22; `claude --version` runs; `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` set; agent validates. Exit 1 on any `✗`.
-  - `doot new tool|skill|workflow <name>` — writes the template (tool template has `reversible: false` and a comment explaining it); refuses existing.
-  - `doot skill install <source> [--convert | --no-convert]` — prints the result; with scripts and no flag, asks `Convert N script(s) to tools for review? (y/N)` on a TTY (non-TTY ⇒ no).
-  - `doot run <workflow> [--input <file.json>] [--yes]` — `start({ dir, listen: false })`, submit the workflow, print pulse events as compact lines on stderr; sign-off: `--yes` ⇒ `'signed'`; TTY ⇒ prompt `Sign off <tool> <args>? (y/N)`; non-TTY ⇒ `'denied'`. Print final output JSON on stdout; exit 0 when `done`, 1 otherwise.
-  - `doot trial` — `runTrials`; prints results; exit 1 on any failure.
+  - `pipeotter start` — `start({ dir })`; prints `Pipeotter agent "<name>" listening on <url>`; SIGINT/SIGTERM ⇒ `stop()`.
+  - `pipeotter dev` — child `node --watch-path=<dir>/tools --watch-path=<dir>/skills --watch-path=<dir>/workflows --watch-path=<dir>/AGENT.md <bin> start --dir <dir>` with inherited stdio.
+  - `pipeotter validate` — `✓ <name> is valid (<n> tools, <n> skills, <n> workflows)` or `✗ <name> has problems:` + one per line; exit 1 on problems.
+  - `pipeotter doctor` — one `✓`/`✗` line each: Node ≥ 22; `claude --version` runs; `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` set; agent validates. Exit 1 on any `✗`.
+  - `pipeotter new tool|skill|workflow <name>` — writes the template (tool template has `reversible: false` and a comment explaining it); refuses existing.
+  - `pipeotter skill install <source> [--convert | --no-convert]` — prints the result; with scripts and no flag, asks `Convert N script(s) to tools for review? (y/N)` on a TTY (non-TTY ⇒ no).
+  - `pipeotter run <workflow> [--input <file.json>] [--yes]` — `start({ dir, listen: false })`, submit the workflow, print pulse events as compact lines on stderr; sign-off: `--yes` ⇒ `'signed'`; TTY ⇒ prompt `Sign off <tool> <args>? (y/N)`; non-TTY ⇒ `'denied'`. Print final output JSON on stdout; exit 0 when `done`, 1 otherwise.
+  - `pipeotter trial` — `runTrials`; prints results; exit 1 on any failure.
 
-- [x] **Step 1: Failing tests** (spawn `node packages/cli/bin/doot.mjs` against temp copies of hello-agent with `DOOT_MOCK_BRAIN`): `validate exits 0 on hello-agent, 1 on broken with problem text`; `new tool creates a file that validates`; `run note-day --yes writes note and prints title`; `run without --yes in non-TTY denies and exits 1`; `doctor reports missing token`; `skill install --no-convert lists scripts`.
-- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5: Commit** `feat(cli): doot command`.
+- [x] **Step 1: Failing tests** (spawn `node packages/cli/bin/pipeotter.mjs` against temp copies of hello-agent with `PIPEOTTER_MOCK_BRAIN`): `validate exits 0 on hello-agent, 1 on broken with problem text`; `new tool creates a file that validates`; `run note-day --yes writes note and prints title`; `run without --yes in non-TTY denies and exits 1`; `doctor reports missing token`; `skill install --no-convert lists scripts`.
+- [x] **Step 2–4:** FAIL → implement → PASS. **Step 5: Commit** `feat(cli): pipeotter command`.
 
 ---
 
@@ -606,21 +606,21 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 ---
 
-### Task 25: create-doot-agent
+### Task 25: create-pipeotter
 
 **Files:** Create `packages/create-agent/bin/create.mjs`, `packages/create-agent/template/**` (`AGENT.md`, `agent.config.mjs`, `package.json`, `tools/hello/tool.mjs`, `skills/helper/SKILL.md`, `workflows/daily-note/workflow.mjs`, `trials/basic.trial.mjs`, `Dockerfile`, `docker-compose.yml`, `gitignore` (renamed to `.gitignore` on copy), `README.md`); Test `packages/create-agent/test/create.test.mjs`
 
 **Interfaces:**
-- Produces: `create-doot-agent <name>` (also `npm create @logichuddle/doot-agent <name>`): name matches the tool-name regex; target must not exist or be empty; copies the template replacing `{{name}}` and `{{version}}` (`0.1.0`); prints
+- Produces: `create-pipeotter <name>` (also `npm create pipeotter <name>`): name matches the tool-name regex; target must not exist or be empty; copies the template replacing `{{name}}` and `{{version}}` (`0.1.0`); prints
   ```
   Created <name>.
   Next:
     cd <name>
     npm install
-    npx doot doctor
-    npx doot dev
+    npx pipeotter doctor
+    npx pipeotter dev
   ```
-  Template `package.json`: deps `@logichuddle/doot-runtime`, `@logichuddle/doot-brain-claude-code`, `@logichuddle/doot-cli`; devDeps `@logichuddle/doot-testing`; scripts `dev`, `start`, `validate`, `trial`. `Dockerfile`/`docker-compose.yml` per Appendix C.9. README explains the four folders and the safety rules in plain words.
+  Template `package.json`: deps `@pipeotter/runtime`, `@pipeotter/brain-claude-code`, `pipeotter`; devDeps `@pipeotter/testing`; scripts `dev`, `start`, `validate`, `trial`. `Dockerfile`/`docker-compose.yml` per Appendix C.9. README explains the four folders and the safety rules in plain words.
 
 - [x] **Step 1: Failing tests:** `creates a project that passes validateAgent`; `substitutes name in AGENT.md and package.json`; `refuses non-empty dir`; `rejects invalid name`; `.gitignore present and contains bench/`.
 - [x] **Step 2–4:** FAIL → implement → PASS. **Step 5: Commit** `feat(create-agent): project scaffolder`.
@@ -629,12 +629,12 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 ### Task 26: Base Docker image and container smoke test
 
-**Files:** Create `docker/Dockerfile.base` (Appendix C.9), `docker/smoke.sh`, `examples/hello-agent/Dockerfile` (`FROM doot-base:dev`)
+**Files:** Create `docker/Dockerfile.base` (Appendix C.9), `docker/smoke.sh`, `examples/hello-agent/Dockerfile` (`FROM pipeotter-base:dev`)
 
 **Interfaces:**
-- Produces: image `doot-base:dev`: Node 22, `claude` CLI 2.1.339, Playwright Chromium, packages linked (`doot` on PATH), `WORKDIR /agent`, `CMD ["doot","start"]`, ports 3000 and 8080.
+- Produces: image `pipeotter-base:dev`: Node 22, `claude` CLI 2.1.339, Playwright Chromium, packages linked (`pipeotter` on PATH), `WORKDIR /agent`, `CMD ["pipeotter","start"]`, ports 3000 and 8080.
 
-- [x] **Step 1: Write** `docker/smoke.sh` (`set -euo pipefail`; `trap 'docker rm -f doot-smoke >/dev/null 2>&1 || true' EXIT`): build `doot-base:dev`; build hello-agent image; `docker run -d --name doot-smoke -p 3999:3000 -e DOOT_HOST=0.0.0.0 -e DOOT_MOCK_BRAIN=/agent/test/mock-script.json <image>`; poll `curl -fsS localhost:3999/api/agent` up to 30 s; assert `"name":"hello-agent"`; `POST /api/requests` `{"text":"Please greet Asha"}`; poll `GET /api/runs/<id>` until `done` (30 s); print `smoke ok`.
+- [x] **Step 1: Write** `docker/smoke.sh` (`set -euo pipefail`; `trap 'docker rm -f pipeotter-smoke >/dev/null 2>&1 || true' EXIT`): build `pipeotter-base:dev`; build hello-agent image; `docker run -d --name pipeotter-smoke -p 3999:3000 -e PIPEOTTER_HOST=0.0.0.0 -e PIPEOTTER_MOCK_BRAIN=/agent/test/mock-script.json <image>`; poll `curl -fsS localhost:3999/api/agent` up to 30 s; assert `"name":"hello-agent"`; `POST /api/requests` `{"text":"Please greet Asha"}`; poll `GET /api/runs/<id>` until `done` (30 s); print `smoke ok`.
 - [x] **Step 2: Run** `bash docker/smoke.sh` → FAIL (no Dockerfile).
 - [x] **Step 3: Implement** the Dockerfiles.
 - [x] **Step 4: Run** → `smoke ok`, exit 0.
@@ -646,12 +646,12 @@ Tests mirror source: `packages/<pkg>/test/<module>.test.mjs`. Shared helpers in 
 
 - [x] `npm test` → all pass; only `*.live.test.mjs` excluded.
 - [ ] With a Claude login: `npm run test:live` → pass.
-- [x] `node packages/cli/bin/doot.mjs validate --dir examples/hello-agent` → `✓`.
-- [ ] Manual: `DOOT_MOCK_BRAIN=examples/hello-agent/test/mock-script.json node packages/cli/bin/doot.mjs start --dir examples/hello-agent`; open `http://127.0.0.1:3000/chat`; send "Please greet Asha": the Live panel shows thinking, plan, tool call, result, cost and the answer.
-- [ ] Manual with a real login (no `DOOT_MOCK_BRAIN`): same request works end to end.
+- [x] `node packages/cli/bin/pipeotter.mjs validate --dir examples/hello-agent` → `✓`.
+- [ ] Manual: `PIPEOTTER_MOCK_BRAIN=examples/hello-agent/test/mock-script.json node packages/cli/bin/pipeotter.mjs start --dir examples/hello-agent`; open `http://127.0.0.1:3000/chat`; send "Please greet Asha": the Live panel shows thinking, plan, tool call, result, cost and the answer.
+- [ ] Manual with a real login (no `PIPEOTTER_MOCK_BRAIN`): same request works end to end.
 - [x] `bash docker/smoke.sh` → `smoke ok`.
 
 ## Out of scope (follow-up plans)
 
-- Website generator agent (spec §8), built with `npm create @logichuddle/doot-agent` after this plan.
-- `doot-brain-gemini-cli`, `doot-brain-opencode`, backup brains, container bench, native function calling.
+- Website generator agent (spec §8), built with `npm create pipeotter` after this plan.
+- `pipeotter-brain-gemini-cli`, `pipeotter-brain-opencode`, backup brains, container bench, native function calling.

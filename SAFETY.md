@@ -39,6 +39,6 @@
    added to the workflow later is not pre-approved unless listed or `'all'`,
    and lockdown and `deny` policies always win. Pre-approved sign-offs are
    recorded as `signoff` events with `preapproved: true` and the schedule
-   name. `doot validate` warns when a pre-approved tool runs commands.
+   name. `pipeotter validate` warns when a pre-approved tool runs commands.
 
    Tests: `scheduled run with preapprove write-note does not wait and records preapproved`, `'all' pre-approves every irreversible tool`, `tool not listed still waits`, `lockdown beats preapprove`, `deny policy beats preapprove`, `same workflow from chat/api still waits`, `schedule for another workflow does not pre-approve`, `pre-approved tool that runs commands warns`

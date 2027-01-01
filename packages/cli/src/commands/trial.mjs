@@ -1,5 +1,5 @@
-import { start } from '@logichuddle/doot-runtime';
-import { runTrials } from '@logichuddle/doot-testing';
+import { start } from '@pipeotter/runtime';
+import { runTrials } from '@pipeotter/testing';
 
 /**
  * @param {{ dir: string }} opts

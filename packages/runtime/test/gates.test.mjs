@@ -45,7 +45,7 @@ function makeTool({
  * @param {(ctx: { bench: ReturnType<typeof createBench>, benchDir: string, root: string }) => Promise<void>} fn
  */
 async function withBench(fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-gates-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-gates-'));
   const bench = createBench({ root });
   const benchDir = await bench.forJob('run-1');
   try {
@@ -371,7 +371,7 @@ test('outside_bench for ../ and absolute paths in nested args', async () => {
     assert.match(tilde.message, /~\/outside/);
     assert.equal(homeish.calls, 0);
 
-    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-gates-out-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-gates-out-'));
     try {
       const link = path.join(benchDir, 'link');
       await fs.symlink(outside, link);

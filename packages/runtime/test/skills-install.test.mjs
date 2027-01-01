@@ -55,8 +55,8 @@ async function seedMinimalAgent(dir) {
 }
 
 test('installs instruction-only skill', async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-install-'));
-  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-install-'));
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
   try {
     await seedMinimalAgent(agentDir);
     await write(
@@ -96,9 +96,9 @@ test('installs instruction-only skill', async () => {
 });
 
 test('reports scripts without running them', async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-install-'));
-  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
-  const marker = path.join(os.tmpdir(), `doot-skill-marker-${process.pid}`);
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-install-'));
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
+  const marker = path.join(os.tmpdir(), `pipeotter-skill-marker-${process.pid}`);
   try {
     await seedMinimalAgent(agentDir);
     await write(
@@ -130,8 +130,8 @@ test('reports scripts without running them', async () => {
 });
 
 test('refuses duplicate', async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-install-'));
-  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-install-'));
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
   try {
     await seedMinimalAgent(agentDir);
     await write(
@@ -150,8 +150,8 @@ test('refuses duplicate', async () => {
 });
 
 test('rejects folder without SKILL.md', async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-install-'));
-  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-install-'));
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
   try {
     await seedMinimalAgent(agentDir);
     await write(path.join(sourceDir, 'README.md'), 'not a skill\n');
@@ -166,8 +166,8 @@ test('rejects folder without SKILL.md', async () => {
 });
 
 test('scaffolded tool loads, is irreversible, and the agent still validates', async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-install-'));
-  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-install-'));
+  const sourceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
   try {
     await seedMinimalAgent(agentDir);
     await write(
@@ -193,7 +193,7 @@ test('scaffolded tool loads, is irreversible, and the agent still validates', as
     const source = await fs.readFile(toolPath, 'utf8');
     assert.match(source, /REVIEW REQUIRED/);
     assert.match(source, /reversible: false/);
-    assert.match(source, /import \{ defineTool, z \} from '@logichuddle\/doot-runtime'/);
+    assert.match(source, /import \{ defineTool, z \} from '@pipeotter\/runtime'/);
 
     const mod = await import(`${pathToFileURL(toolPath).href}?v=${Date.now()}`);
     assert.equal(mod.default.reversible, false);

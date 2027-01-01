@@ -1,19 +1,19 @@
 {
-  "name": "@logichuddle/doot-cli",
+  "name": "pipeotter",
   "version": "0.1.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "url": "git+https://github.com/LogicHuddle/Pipeotter.git",
     "directory": "packages/cli"
   },
   "bin": {
-    "doot": "bin/doot.mjs"
+    "pipeotter": "bin/pipeotter.mjs"
   },
   "dependencies": {
-    "@logichuddle/doot-runtime": "0.1.0",
-    "@logichuddle/doot-testing": "0.1.0",
+    "@pipeotter/runtime": "0.1.0",
+    "@pipeotter/testing": "0.1.0",
     "commander": "^14"
   },
   "files": [

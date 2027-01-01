@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadAgent, validateAgent } from '@logichuddle/doot-runtime/internal';
+import { loadAgent, validateAgent } from '@pipeotter/runtime/internal';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(pkgDir, '../..');
@@ -61,7 +61,7 @@ function runCreate(cwd, args) {
  * @param {import('node:test').TestContext} t
  */
 async function tempParent(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-create-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-create-'));
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
@@ -87,8 +87,8 @@ function createdMessage(name) {
 Next:
   cd ${name}
   npm install
-  npx doot doctor
-  npx doot dev
+  npx pipeotter doctor
+  npx pipeotter dev
 `;
 }
 
@@ -128,14 +128,14 @@ test('substitutes name in AGENT.md and package.json', async (t) => {
   assert.equal(pkg.version, '0.1.0');
   assert.equal(JSON.stringify(pkg).includes('{{name}}'), false);
   assert.equal(JSON.stringify(pkg).includes('{{version}}'), false);
-  assert.equal(pkg.dependencies['@logichuddle/doot-runtime'], '0.1.0');
-  assert.equal(pkg.dependencies['@logichuddle/doot-brain-claude-code'], '0.1.0');
-  assert.equal(pkg.dependencies['@logichuddle/doot-cli'], '0.1.0');
-  assert.equal(pkg.devDependencies['@logichuddle/doot-testing'], '0.1.0');
-  assert.equal(pkg.scripts.dev, 'doot dev');
-  assert.equal(pkg.scripts.start, 'doot start');
-  assert.equal(pkg.scripts.validate, 'doot validate');
-  assert.equal(pkg.scripts.trial, 'doot trial');
+  assert.equal(pkg.dependencies['@pipeotter/runtime'], '0.1.0');
+  assert.equal(pkg.dependencies['@pipeotter/brain-claude-code'], '0.1.0');
+  assert.equal(pkg.dependencies['pipeotter'], '0.1.0');
+  assert.equal(pkg.devDependencies['@pipeotter/testing'], '0.1.0');
+  assert.equal(pkg.scripts.dev, 'pipeotter dev');
+  assert.equal(pkg.scripts.start, 'pipeotter start');
+  assert.equal(pkg.scripts.validate, 'pipeotter validate');
+  assert.equal(pkg.scripts.trial, 'pipeotter trial');
 });
 
 test('refuses non-empty dir', async (t) => {
