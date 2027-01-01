@@ -1,0 +1,549 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { mockBrain, tempDir } from '@pipeotter/testing';
+import { createPipelineRunner } from '../src/pipeline/runner.mjs';
+import { openPipelineStore } from '../src/pipeline/store.mjs';
+import { start } from '../src/start.mjs';
+
+const NODE_MODULES = fileURLToPath(new URL('../../../node_modules', import.meta.url));
+const COST = 0.001;
+const NEVER = new Promise(() => {});
+
+/** @param {string} name @param {string} meta @param {string} body */
+const workflow = (name, meta, body) => `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { defineWorkflow, z } from '@pipeotter/runtime';
+export default defineWorkflow({
+  meta: {
+    name: '${name}',
+    description: 'Test workflow.',
+    tools: [],
+    trigger: { onRequest: true, schedule: null },
+    inputSchema: z.object({}),
+    ${meta}
+  },
+  async run({ input, tool, bench }) { ${body} },
+});
+`;
+
+const MAKER_FILES = {
+  'workflows/make/workflow.mjs': workflow(
+    'make',
+    'inputSchema: z.object({ text: z.string() }),',
+    `await fs.mkdir(path.join(bench, 'out'));
+     await fs.writeFile(path.join(bench, 'out', 'made.txt'), input.text);
+     return { file: 'out/made.txt', size: input.text.length };`,
+  ),
+  'workflows/read/workflow.mjs': workflow(
+    'read',
+    'inputSchema: z.object({ file: z.string(), size: z.number() }),',
+    "return { text: await fs.readFile(path.join(bench, input.file), 'utf8') };",
+  ),
+  'workflows/publish/workflow.mjs': workflow(
+    'publish',
+    "tools: ['publish'],",
+    "return tool('publish', {});",
+  ),
+  'tools/publish/tool.mjs': `
+import { defineTool, z } from '@pipeotter/runtime';
+export default defineTool({
+  name: 'publish',
+  description: 'Publishes. Irreversible.',
+  inputSchema: z.object({}),
+  reversible: false, idempotent: false,
+  async run() { return { published: true }; },
+});
+`,
+};
+
+/** A folder with the agents `researcher`, `writer` and `maker`; only the last has workflows. */
+async function project() {
+  const dir = await tempDir();
+  await fs.symlink(NODE_MODULES, path.join(dir, 'node_modules'), 'junction');
+  for (const name of ['researcher', 'writer', 'maker']) {
+    const files = {
+      'AGENT.md': `---\nformat: 1\nname: ${name}\nbrains:\n  maker: claude-code/sonnet\n  checker: claude-code/opus\n  fast: claude-code/haiku\n---\n# Who you are\nYou are ${name}.\n`,
+      ...(name === 'maker' ? MAKER_FILES : {}),
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      const file = path.join(dir, 'agents', name, rel);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, text);
+    }
+  }
+  return dir;
+}
+
+/**
+ * A brain that answers every agent from one list. A promise in the list holds
+ * that call until it settles, then answers with its value.
+ * @param {unknown[]} replies
+ */
+function brainOf(replies) {
+  const queue = [...replies];
+  const calls = [];
+  return {
+    name: 'claude-code',
+    calls,
+    async ask(req) {
+      calls.push(req.prompt);
+      const reply = await queue.shift();
+      return mockBrain({ maker: reply === undefined ? [] : [reply] }).ask(req);
+    },
+  };
+}
+
+const failure = { throw: { code: 'brain_unavailable', message: 'brain is down' } };
+
+/**
+ * Start the agents, the store and a runner on a project folder.
+ * @param {import('node:test').TestContext} t
+ * @param {{ dir?: string, replies?: unknown[], configs?: Record<string, object> }} [options] `configs` is by agent name.
+ */
+async function boot(t, { dir, replies = [], configs = {} } = {}) {
+  const root = dir ?? (await project());
+  const brain = brainOf(replies);
+  const agents = new Map();
+  for (const name of ['researcher', 'writer', 'maker']) {
+    agents.set(
+      name,
+      await start({
+        dir: path.join(root, 'agents', name),
+        drivers: [brain],
+        config: configs[name],
+        listen: false,
+        env: {},
+      }),
+    );
+  }
+  const apps = [...agents.values()];
+  const store = openPipelineStore(path.join(root, 'data', 'pipeotter.db'));
+  const runner = createPipelineRunner({ agents, store });
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    runner.stop();
+    for (const app of apps) await app.stop();
+    store.close();
+  };
+  t.after(stop);
+  return { dir: root, agents, store, runner, brain, stop };
+}
+
+/**
+ * Wait until `look` returns something truthy, and return that.
+ * @template T
+ * @param {() => T} look
+ * @param {() => unknown} [state] Shown when it takes too long.
+ */
+async function eventually(look, state = () => '') {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const found = look();
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(state())}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+/**
+ * @param {ReturnType<typeof createPipelineRunner>} runner
+ * @param {string} id
+ * @param {(run: import('../src/pipeline/store.mjs').PipelineRun) => boolean} ready
+ */
+function until(runner, id, ready) {
+  const look = () => {
+    const run = runner.get(id);
+    return ready(run) && run;
+  };
+  return eventually(look, () => runner.get(id));
+}
+
+/** @param {string} status */
+const is = (status) => (run) => run.status === status;
+
+/** @param {object} over */
+const step = (over) => ({ kind: 'ask', name: null, files: [], ...over });
+
+const flow = (name, input, over) => step({ agent: 'maker', kind: 'workflow', name, input, ...over });
+
+/** @param {object[]} steps @param {object} [over] */
+function pipeline(steps, over = {}) {
+  return {
+    name: 'test',
+    description: '',
+    input: {},
+    steps,
+    output: `{{steps.${steps.at(-1).id}.output}}`,
+    ...over,
+  };
+}
+
+const TWO_ASKS = pipeline(
+  [
+    step({ id: 'research', agent: 'researcher', input: 'Facts about {{input.topic}}' }),
+    step({ id: 'script', agent: 'writer', input: 'Script from: {{steps.research.output}}' }),
+  ],
+  { input: { topic: 'What it is about' } },
+);
+const LOW_LIMIT = { caps: { maxCostUsd: 0.0001 } };
+const TOPIC = { topic: 'otters' };
+const PUBLISH = pipeline([flow('publish', {}, { id: 'publish' })]);
+
+/** @param {number} actual @param {number} expected */
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+
+test('runs steps in order and passes each output on', async (t) => {
+  const { runner, brain, agents } = await boot(t, { replies: ['three facts', 'the script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const run = await until(runner, id, is('done'));
+
+  assert.match(brain.calls[0], /Facts about otters/);
+  assert.match(brain.calls[1], /Script from: three facts/);
+  assert.equal(run.output, 'the script');
+  assert.equal(run.error, null);
+  assert.equal(run.pipeline, 'test');
+  assert.deepEqual(run.input, TOPIC);
+  assert.deepEqual(run.definition, TWO_ASKS);
+  near(run.usage.costUsd, 2 * COST);
+  assert.equal(run.usage.tokens, 220);
+  assert.equal(run.usage.steps, 2);
+
+  const [first] = run.steps;
+  assert.equal(first.status, 'done');
+  assert.equal(first.input, 'Facts about otters');
+  assert.equal(first.output, 'three facts');
+  assert.deepEqual(first.attempts, [first.runId]);
+  assert.ok(first.startedAt && first.finishedAt);
+  assert.equal(agents.get('researcher').runs.get(first.runId).source, 'pipeline');
+  assert.deepEqual(runner.get(id), run);
+  assert.deepEqual(runner.list(10), [run]);
+});
+
+test('input must be exactly the declared, non-blank texts', async (t) => {
+  const { runner } = await boot(t);
+
+  for (const input of [{}, { topic: ' ' }, { topic: 5 }, { ...TOPIC, extra: 'x' }, null, undefined, []]) {
+    assert.throws(() => runner.submit(TWO_ASKS, input), { code: 'invalid_input' });
+  }
+  assert.deepEqual(runner.list(10), []);
+});
+
+test('a failed step stops the pipeline', async (t) => {
+  const { runner, brain } = await boot(t, { replies: [failure] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const run = await until(runner, id, is('failed'));
+
+  assert.deepEqual(run.error, { code: 'brain_unavailable', message: 'step "research": brain is down' });
+  assert.deepEqual(run.steps[0].error, { code: 'brain_unavailable', message: 'brain is down' });
+  assert.deepEqual(run.steps.map((item) => item.status), ['failed', 'pending']);
+  assert.equal(brain.calls.length, 1);
+});
+
+test('reaching an agent limit fails the step', async (t) => {
+  const { runner } = await boot(t, { replies: ['facts'], configs: { researcher: LOW_LIMIT } });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const run = await until(runner, id, is('failed'));
+
+  assert.match(run.error.code, /^caps:/);
+  near(run.usage.costUsd, COST);
+});
+
+test('retry runs only the failed step again and keeps its cost', async (t) => {
+  const limited = await boot(t, { replies: ['facts', 'too dear'], configs: { writer: LOW_LIMIT } });
+  const { id } = limited.runner.submit(TWO_ASKS, TOPIC);
+  const failed = await until(limited.runner, id, is('failed'));
+  await limited.stop();
+
+  const { runner, brain } = await boot(t, { dir: limited.dir, replies: ['the script'] });
+  runner.retry(id);
+  const run = await until(runner, id, is('done'));
+
+  assert.equal(brain.calls.length, 1);
+  assert.match(brain.calls[0], /Script from: facts/);
+  assert.equal(run.output, 'the script');
+  assert.equal(run.error, null);
+  const [research, script] = run.steps;
+  assert.deepEqual(research, failed.steps[0]);
+  assert.equal(script.error, null);
+  assert.deepEqual(script.attempts, [failed.steps[1].runId, script.runId]);
+  assert.notEqual(script.runId, failed.steps[1].runId);
+  near(script.usage.costUsd, 2 * COST);
+  near(run.usage.costUsd, 3 * COST);
+});
+
+test('a second retry straight after the first is refused', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['facts', failure, 'the script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('failed'));
+
+  runner.retry(id);
+  assert.throws(() => runner.retry(id), { code: 'not_failed' });
+  const run = await until(runner, id, is('done'));
+
+  assert.equal(run.steps[1].attempts.length, 2);
+  assert.equal(brain.calls.length, 3);
+  assert.throws(() => runner.retry(id), { code: 'not_failed' });
+});
+
+test('a retry made while hearing of the failure works', async (t) => {
+  const { runner } = await boot(t, { replies: [failure, 'facts', 'the script'] });
+  let retried = false;
+  runner.on('update', (run) => {
+    if (run.status !== 'failed' || retried) return;
+    retried = true;
+    runner.retry(run.id);
+  });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+
+  assert.equal((await until(runner, id, is('done'))).output, 'the script');
+});
+
+test('retry without the agent fails the step and names the agent', async (t) => {
+  const { runner, agents } = await boot(t, { replies: ['facts', failure, 'facts', 'the script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('failed'));
+
+  const writer = agents.get('writer');
+  agents.delete('writer');
+  runner.retry(id);
+  const run = await until(runner, id, is('failed'));
+
+  assert.deepEqual(run.error, { code: 'step_failed', message: 'step "script": unknown agent "writer"' });
+  assert.deepEqual(run.steps[1].error, { code: 'step_failed', message: 'unknown agent "writer"' });
+  assert.equal(run.steps[1].status, 'failed');
+
+  agents.set('writer', writer);
+  const next = runner.submit(TWO_ASKS, TOPIC);
+  assert.equal((await until(runner, next.id, is('done'))).output, 'the script');
+});
+
+test('a sign-off makes the run wait until it is answered', async (t) => {
+  const { runner } = await boot(t);
+  const { id } = runner.submit(PUBLISH, {});
+  const waiting = await until(runner, id, is('waiting'));
+
+  assert.equal(waiting.steps[0].status, 'waiting');
+  assert.equal(waiting.steps[0].waiting.kind, 'signoff');
+  runner.answer(id, 'signed');
+  assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+  const run = await until(runner, id, is('done'));
+
+  assert.deepEqual(run.output, { published: true });
+  assert.equal(run.steps[0].waiting, null);
+  assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+});
+
+test('unknown runs', async (t) => {
+  const { runner } = await boot(t);
+
+  assert.equal(runner.get('nope'), null);
+  assert.throws(() => runner.retry('nope'), { code: 'unknown_run' });
+  assert.throws(() => runner.answer('nope', 'signed'), { code: 'unknown_run' });
+});
+
+test('one run is active at a time, and a waiting run keeps its place', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['facts', 'the script'] });
+  const first = runner.submit(PUBLISH, {});
+  const second = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, first.id, is('waiting'));
+
+  assert.equal(runner.get(second.id).status, 'queued');
+  assert.equal(brain.calls.length, 0);
+  assert.throws(() => runner.answer(second.id, 'signed'), { code: 'not_waiting' });
+  assert.deepEqual(runner.list(10).map((run) => run.id), [second.id, first.id]);
+  assert.deepEqual(runner.list(1).map((run) => run.id), [second.id]);
+
+  runner.answer(first.id, 'signed');
+  await until(runner, second.id, is('done'));
+  assert.equal(runner.get(first.id).status, 'done');
+});
+
+test('a restart while a step runs finishes it without repeating earlier steps', async (t) => {
+  const before = await boot(t, { replies: ['facts', NEVER] });
+  const { id } = before.runner.submit(TWO_ASKS, TOPIC);
+  const running = await until(before.runner, id, () => before.brain.calls.length === 2);
+  await before.stop();
+
+  const { runner, brain } = await boot(t, { dir: before.dir, replies: ['the script'] });
+  runner.resume();
+  const run = await until(runner, id, is('done'));
+
+  assert.equal(brain.calls.length, 1);
+  assert.match(brain.calls[0], /Script from: facts/);
+  assert.equal(run.output, 'the script');
+  assert.deepEqual(run.steps[1].attempts, [running.steps[1].runId]);
+});
+
+test('a restart between saving the run id and submitting starts exactly one run', async (t) => {
+  const before = await boot(t);
+  /** @type {string | undefined} */
+  let runId;
+  before.runner.on('update', (run) => {
+    if (!run.steps[0].runId) return;
+    runId = run.steps[0].runId;
+    before.runner.stop();
+  });
+  const { id } = before.runner.submit(pipeline([TWO_ASKS.steps[0]], { input: TWO_ASKS.input }), TOPIC);
+  assert.ok(runId);
+  assert.equal(before.agents.get('researcher').runs.get(runId), null);
+  await before.stop();
+
+  const { runner, brain, agents } = await boot(t, { dir: before.dir, replies: ['facts'] });
+  runner.resume();
+  const run = await until(runner, id, is('done'));
+
+  assert.equal(brain.calls.length, 1);
+  assert.equal(run.steps[0].runId, runId);
+  assert.deepEqual(run.steps[0].attempts, [runId]);
+  assert.deepEqual(agents.get('researcher').runs.list().map((item) => item.id), [runId]);
+});
+
+test('resume picks up an agent run that ended in the meantime', async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { runner, agents, store, brain } = await boot(t, { replies: ['facts', held] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const { steps } = await until(runner, id, () => brain.calls.length === 2);
+  runner.stop();
+  release('the script');
+  await eventually(() => agents.get('writer').runs.get(steps[1].runId).status === 'done');
+  assert.equal(store.get(id).status, 'running');
+
+  const later = createPipelineRunner({ agents, store });
+  t.after(() => later.stop());
+  later.resume();
+  const run = await until(later, id, is('done'));
+
+  assert.equal(run.output, 'the script');
+  assert.equal(brain.calls.length, 2);
+});
+
+test('a waiting run can be answered after a restart', async (t) => {
+  const before = await boot(t);
+  const { id } = before.runner.submit(PUBLISH, {});
+  await until(before.runner, id, is('waiting'));
+  const queued = before.runner.submit(TWO_ASKS, TOPIC);
+  await before.stop();
+
+  const { runner, brain } = await boot(t, { dir: before.dir, replies: ['facts', 'the script'] });
+  assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+  assert.equal(runner.get(queued.id).status, 'queued');
+  runner.resume();
+  runner.resume();
+  await until(runner, id, is('waiting'));
+  assert.equal(brain.calls.length, 0);
+  runner.answer(id, 'signed');
+
+  await until(runner, queued.id, is('done'));
+  assert.equal(runner.get(id).status, 'done');
+  assert.equal(brain.calls.length, 2);
+});
+
+test('after a restart an active run comes before an older one that was retried', async (t) => {
+  const before = await boot(t, { replies: [failure] });
+  const older = before.runner.submit(TWO_ASKS, TOPIC);
+  await until(before.runner, older.id, is('failed'));
+  const active = before.runner.submit(PUBLISH, {});
+  await until(before.runner, active.id, is('waiting'));
+  before.runner.retry(older.id);
+  await before.stop();
+
+  const { runner } = await boot(t, { dir: before.dir });
+  runner.resume();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(runner.get(active.id).status, 'waiting');
+  assert.equal(runner.get(older.id).status, 'queued');
+});
+
+test('files of earlier steps are in place before the step starts', async (t) => {
+  const { runner, agents } = await boot(t);
+  const { id } = runner.submit(
+    pipeline([
+      flow('make', { text: 'hello {{input.topic}}' }, { id: 'make' }),
+      flow('read', '{{steps.make.output}}', { id: 'read', files: ['make'] }),
+    ], { input: TWO_ASKS.input, output: '{{steps.read.output.text}}' }),
+    TOPIC,
+  );
+  const run = await until(runner, id, is('done'));
+
+  assert.equal(run.output, 'hello otters');
+  assert.deepEqual(run.steps[1].input, { file: 'out/made.txt', size: 12 });
+  const copied = path.join(agents.get('maker').benchRoot, 'jobs', run.steps[1].runId, 'out', 'made.txt');
+  assert.equal(await fs.readFile(copied, 'utf8'), 'hello otters');
+});
+
+test('anything that goes wrong before the agent run fails the step', async (t) => {
+  const { runner, agents } = await boot(t, { configs: { researcher: { runs: { maxQueue: 0 } } } });
+  const make = (id) => flow('make', { text: 'x' }, { id });
+  const cases = [
+    [
+      [make('make'), flow('read', { file: '{{steps.make.output.nope}}', size: 1 }, { id: 'last' })],
+      /^step "last": steps\.make\.output\.nope has no value$/,
+    ],
+    [
+      [make('one'), make('two'), flow('read', {}, { id: 'last', files: ['one', 'two'] })],
+      /^step "last": two steps have a file named "out\/made\.txt"$/,
+    ],
+    [
+      [make('make'), step({ id: 'last', agent: 'researcher', input: 'hi' })],
+      /^step "last": queue is full$/,
+    ],
+  ];
+
+  for (const [steps, message] of cases) {
+    const { id } = runner.submit(pipeline(steps), {});
+    const run = await until(runner, id, is('failed'));
+    assert.equal(run.error.code, 'step_failed');
+    assert.match(run.error.message, message);
+    assert.equal(run.steps.at(-1).status, 'failed');
+    assert.ok(run.steps.at(-1).startedAt);
+  }
+  assert.deepEqual(agents.get('researcher').runs.list(), []);
+});
+
+test('an output that cannot be filled fails the run, not a step', async (t) => {
+  const { runner } = await boot(t);
+  const { id } = runner.submit(
+    pipeline([flow('make', { text: 'x' }, { id: 'make' })], { output: '{{steps.make.output.nope}}' }),
+    {},
+  );
+  const run = await until(runner, id, is('failed'));
+
+  assert.deepEqual(run.error, { code: 'step_failed', message: 'output: steps.make.output.nope has no value' });
+  assert.equal(run.steps[0].status, 'done');
+});
+
+test('events of the current agent run are passed on with their step', async (t) => {
+  const { runner, agents } = await boot(t, { replies: ['other', 'facts', 'the script'] });
+  const seen = [];
+  runner.on('event', (payload) => seen.push(payload));
+  const other = agents.get('writer').runs.submit({ kind: 'chat', input: { text: 'hi' }, source: 'api' });
+  await eventually(() => agents.get('writer').runs.get(other.id).status === 'done');
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const run = await until(runner, id, is('done'));
+
+  const answers = seen.filter((item) => item.event.type === 'answer');
+  assert.deepEqual(
+    answers.map(({ runId, stepId, event }) => [runId, stepId, event.runId, event.text]),
+    [
+      [id, 'research', run.steps[0].runId, 'facts'],
+      [id, 'script', run.steps[1].runId, 'the script'],
+    ],
+  );
+});
+
+test('a listener that throws does not disturb the run', async (t) => {
+  const { runner } = await boot(t, { replies: ['facts', 'the script'] });
+  const bad = () => { throw new Error('bad listener'); };
+  runner.on('update', bad);
+  runner.on('event', bad);
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+
+  assert.equal((await until(runner, id, is('done'))).output, 'the script');
+});
