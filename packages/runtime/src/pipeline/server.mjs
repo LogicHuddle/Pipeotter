@@ -11,7 +11,7 @@ const pageHtml = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
 const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.wav', '.m4a']);
 
 /** Status of the errors the pipeline runner throws, by their code. */
-const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409 };
+const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409, stale_question: 409 };
 
 /** @param {unknown} value */
 function isObject(value) {
@@ -155,13 +155,18 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
    * @param {unknown} value
    */
   function reply(req, res, kind, value) {
+    const questionId = req.body?.questionId;
+    if (typeof questionId !== 'string') {
+      sendError(res, 400, 'invalid_body', 'questionId must be the id of the question that is answered');
+      return;
+    }
     const run = findRun(req, res);
     if (!run) return;
     if (!run.steps.some((step) => step.status === 'waiting' && step.waiting?.kind === kind)) {
       sendError(res, 409, 'not_waiting', `the run is not waiting for ${kind === 'input' ? 'an answer' : 'a sign-off'}`);
       return;
     }
-    runner.answer(run.id, value);
+    runner.answer(run.id, value, questionId);
     res.status(200).json({ ok: true });
   }
 

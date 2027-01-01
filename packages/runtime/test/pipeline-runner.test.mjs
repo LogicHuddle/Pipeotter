@@ -26,7 +26,7 @@ export default defineWorkflow({
     inputSchema: z.object({}),
     ${meta}
   },
-  async run({ input, tool, bench }) { ${body} },
+  async run({ input, tool, bench, decide }) { ${body} },
 });
 `;
 
@@ -47,6 +47,18 @@ const MAKER_FILES = {
     'publish',
     "tools: ['publish'],",
     "return tool('publish', {});",
+  ),
+  'workflows/publish-twice/workflow.mjs': workflow(
+    'publish-twice',
+    "tools: ['publish'],",
+    "await tool('publish', {}); return tool('publish', {});",
+  ),
+  'workflows/publish-and-think/workflow.mjs': workflow(
+    'publish-and-think',
+    "tools: ['publish'],",
+    `const thought = decide({ question: 'Which one?', context: {}, returns: z.object({ pick: z.string() }), check: false });
+     await tool('publish', {});
+     return thought;`,
   ),
   'tools/publish/tool.mjs': `
 import { defineTool, z } from '@pipeotter/runtime';
@@ -218,6 +230,17 @@ const LOW_LIMIT = { caps: { maxCostUsd: 0.0001 } };
 const TOPIC = { topic: 'otters' };
 const PUBLISH = pipeline([flow('publish', {}, { id: 'publish' })]);
 
+/**
+ * Answer the question that the run shows right now.
+ * @param {ReturnType<typeof createPipelineRunner>} runner
+ * @param {string} id
+ * @param {*} value
+ */
+function answerShown(runner, id, value) {
+  const { waiting } = runner.get(id).steps.find((item) => item.waiting);
+  runner.answer(id, value, waiting.id);
+}
+
 /** @param {number} actual @param {number} expected */
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
@@ -353,13 +376,54 @@ test('a sign-off makes the run wait until it is answered', async (t) => {
 
   assert.equal(waiting.steps[0].status, 'waiting');
   assert.equal(waiting.steps[0].waiting.kind, 'signoff');
-  runner.answer(id, 'signed');
-  assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+  const questionId = waiting.steps[0].waiting.id;
+  runner.answer(id, 'signed', questionId);
+  assert.throws(() => runner.answer(id, 'signed', questionId), { code: 'not_waiting' });
   const run = await until(runner, id, is('done'));
 
   assert.deepEqual(run.output, { published: true });
   assert.equal(run.steps[0].waiting, null);
   assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+});
+
+test('an answer counts only for the question it was given to', async (t) => {
+  const { runner } = await boot(t);
+  const { id } = runner.submit(pipeline([flow('publish-twice', {}, { id: 'publish' })]), {});
+  const first = (await until(runner, id, is('waiting'))).steps[0].waiting;
+  assert.match(first.id, /^[0-9a-f-]{36}$/);
+
+  for (const wrong of [undefined, null, '', 'nope']) {
+    assert.throws(() => runner.answer(id, 'signed', wrong), { code: 'stale_question' });
+  }
+  assert.deepEqual(runner.get(id).steps[0].waiting, first);
+  runner.answer(id, 'signed', first.id);
+
+  const isNext = (run) => run.status === 'waiting' && run.steps[0].waiting.id !== first.id;
+  const second = (await until(runner, id, isNext)).steps[0].waiting;
+  assert.deepEqual({ ...second, id: '' }, { ...first, id: '' }, 'the two questions read the same');
+  assert.throws(() => runner.answer(id, 'signed', first.id), { code: 'stale_question' });
+  assert.equal(runner.get(id).status, 'waiting');
+
+  runner.answer(id, 'signed', second.id);
+  await until(runner, id, is('done'));
+});
+
+test('a question keeps its id while other updates arrive', async (t) => {
+  let think;
+  const thought = new Promise((resolve) => { think = resolve; });
+  const { runner } = await boot(t, { replies: [thought] });
+  const { id } = runner.submit(pipeline([flow('publish-and-think', {}, { id: 'publish' })]), {});
+  const before = await until(runner, id, is('waiting'));
+  assert.equal(before.usage.tokens, 0);
+  assert.ok(before.steps[0].waiting.id);
+
+  think({ pick: 'a' });
+  const after = await until(runner, id, (run) => run.usage.tokens > 0);
+  assert.equal(after.status, 'waiting');
+  assert.equal(after.steps[0].waiting.id, before.steps[0].waiting.id);
+
+  runner.answer(id, 'signed', before.steps[0].waiting.id);
+  assert.deepEqual((await until(runner, id, is('done'))).output, { pick: 'a' });
 });
 
 test('unknown runs', async (t) => {
@@ -382,7 +446,7 @@ test('one run is active at a time, and a waiting run keeps its place', async (t)
   assert.deepEqual(runner.list(10).map((run) => run.id), [second.id, first.id]);
   assert.deepEqual(runner.list(1).map((run) => run.id), [second.id]);
 
-  runner.answer(first.id, 'signed');
+  answerShown(runner, first.id, 'signed');
   await until(runner, second.id, is('done'));
   assert.equal(runner.get(first.id).status, 'done');
 });
@@ -461,7 +525,7 @@ test('a waiting run can be answered after a restart', async (t) => {
   runner.resume();
   await until(runner, id, is('waiting'));
   assert.equal(brain.calls.length, 0);
-  runner.answer(id, 'signed');
+  answerShown(runner, id, 'signed');
 
   await until(runner, queued.id, is('done'));
   assert.equal(runner.get(id).status, 'done');
@@ -636,7 +700,7 @@ test('a sign-off that could not be saved is still shown, and asked only once', a
   await until(runner, id, is('waiting'));
 
   assert.equal(logged.length, 1);
-  runner.answer(id, 'signed');
+  answerShown(runner, id, 'signed');
   const run = await until(runner, id, is('done'));
   assert.equal(run.steps[0].attempts.length, 1);
   assert.equal(agents.get('maker').runs.list().length, 1);
@@ -673,7 +737,7 @@ test('retry goes back to an agent run that is still open', async (t) => {
   const waiting = await until(later, id, is('waiting'));
   assert.equal(waiting.steps[0].runId, steps[0].runId);
   assert.equal(waiting.steps[0].error, null);
-  later.answer(id, 'signed');
+  answerShown(later, id, 'signed');
   const run = await until(later, id, is('done'));
 
   assert.deepEqual(run.output, { published: true });

@@ -304,6 +304,10 @@
     failed: 'Failed',
     stopped: 'Stopped',
   };
+  /** How long a new question ignores clicks, which may be meant for the one before it. */
+  const SETTLE_MS = 400;
+  /** How long a button that started something stays locked. */
+  const STARTED_MS = 1000;
   const PREVIEWS = [
     ['img', /\.(png|jpe?g|gif|webp)$/i],
     ['video', /\.(mp4|webm)$/i],
@@ -328,6 +332,8 @@
   /** Unsent text by where it was typed, so that looking elsewhere does not lose it. */
   const drafts = new Map();
   const answers = new Map();
+  /** Ids of the questions that were answered here. */
+  const answered = new Set();
   let offline = false;
 
   function newView(pipeline, runId) {
@@ -348,6 +354,11 @@
     node.addEventListener('click', onClick);
     return node;
   }
+
+  function pause(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+  /** Whether this is the second click of a double click. */
+  function isRepeat(ev) { return ev.detail > 1; }
 
   /** Writes only a change, which keeps selected text selected. */
   function setText(node, text) {
@@ -468,6 +479,7 @@
     if (result.status === 0) return 'Pipeotter is not answering. Check that it is still running, then try again.';
     if (result.status === 503) return 'Pipeotter is still starting. Try again in a moment.';
     if (code === 'not_waiting') return 'This has already been answered.';
+    if (code === 'stale_question') return 'This question has changed. Please check the new one.';
     if (code === 'not_failed') return 'This run has already been started again.';
     if (code === 'unknown_run') return 'This run could not be found.';
     if (code === 'unknown_pipeline') return 'This pipeline is no longer in the project.';
@@ -793,6 +805,7 @@
     drafts.set(formKey, formValues());
     checkForm();
   });
+  $('run').addEventListener('click', (ev) => { if (isRepeat(ev)) ev.preventDefault(); });
   $('form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     once($('run'), async () => {
@@ -800,12 +813,15 @@
       const key = viewKey();
       const result = await post('/api/pipelines/' + encodeURIComponent(view.pipeline) + '/runs', { input: formValues() });
       if (!result.ok) { notify(explain(result)); return; }
-      if (view !== from) { drafts.delete(key); return; }
       // What was typed in the meantime stays in the boxes.
-      drafts.set('run ' + result.data.runId, formValues());
+      if (view === from) drafts.set('run ' + result.data.runId, formValues());
       drafts.delete(key);
-      show(newView(from.pipeline, result.data.runId));
-      location.hash = 'run=' + result.data.runId;
+      if (view === from) {
+        show(newView(from.pipeline, result.data.runId));
+        location.hash = 'run=' + result.data.runId;
+      }
+      // Each run costs money, so a click that was one too many must not start another.
+      await pause(STARTED_MS);
     });
   });
 
@@ -860,26 +876,41 @@
       ask = null;
       return;
     }
-    const key = step.runId + JSON.stringify(step.waiting);
-    // After an answer was sent, a later state that still waits asks again.
-    if (ask && ask.key === key && !(ask.sentAt && run.updatedAt > ask.sentAt)) return;
+    const questionId = step.waiting.id;
+    if (ask && ask.questionId === questionId) return;
     const make = step.waiting.kind === 'signoff' ? signoffCard : questionCard;
-    ask = { key: key, sentAt: '', runId: run.id };
-    const card = make(ask, step, 'Step ' + (index + 1) + ', ' + step.id);
-    without($('ask'), () => { $('ask').replaceChildren(card); $('ask').hidden = false; });
+    const card = { questionId: questionId, runId: run.id, locked: true, buttons: [], error: errorLine() };
+    ask = card;
+    const box = make(card, step, 'Step ' + (index + 1) + ', ' + step.id);
+    lock(card, true);
+    without($('ask'), () => { $('ask').replaceChildren(box); $('ask').hidden = false; });
+    if (!answered.has(questionId)) setTimeout(() => lock(card, false), SETTLE_MS);
   }
 
-  async function sendAnswer(card, tail, body, error) {
-    const at = (runs.get(card.runId) || {}).updatedAt || '';
-    error.textContent = '';
-    const result = await post(runPath(card.runId, tail), body);
-    if (!result.ok) {
-      error.textContent = explain(result);
-      if (result.status === 409 || result.status === 404) loadRun(card.runId);
+  /** Locked buttons can still have the focus, which `disabled` would not allow. */
+  function lock(card, locked) {
+    card.locked = locked;
+    for (const node of card.buttons) node.setAttribute('aria-disabled', String(locked));
+  }
+
+  /** Answer the question of this card, which stays locked once that worked. */
+  async function sendAnswer(card, tail, body) {
+    if (card.locked) return;
+    lock(card, true);
+    notify('');
+    card.error.textContent = '';
+    const result = await post(runPath(card.runId, tail), { ...body, questionId: card.questionId });
+    if (result.ok) {
+      answered.add(card.questionId);
+      await loadRun(card.runId);
       return;
     }
-    card.sentAt = at;
-    schedule();
+    if (result.status === 409 || result.status === 404) {
+      // The card is about to go, so the message is shown outside it.
+      await loadRun(card.runId);
+      if (view.runId === card.runId) notify(explain(result));
+    } else card.error.textContent = explain(result);
+    lock(card, false);
   }
 
   function errorLine() {
@@ -893,18 +924,15 @@
     const box = el('div', 'card ask');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', 'Sign-off needed');
-    const error = errorLine();
     const actions = el('div', 'actions');
-    // One lock for both buttons: only one of them may be sent.
-    const decide = (decision) => once(actions, () => sendAnswer(card, '/signoff', { decision: decision }, error));
-    actions.append(
-      button('primary', 'Sign off', () => decide('signed')),
-      button('ghost', 'Deny', () => decide('denied')),
-      el('span', 'note', 'Nothing happens until you choose.'),
-    );
+    const choice = (className, text, decision) => button(className, text, (ev) => {
+      if (!isRepeat(ev)) sendAnswer(card, '/signoff', { decision: decision });
+    });
+    card.buttons = [choice('primary', 'Sign off', 'signed'), choice('ghost', 'Deny', 'denied')];
+    actions.append(...card.buttons, el('span', 'note', 'Nothing happens until you choose.'));
     const head = el('div');
     head.append(el('p', 'label', where + ' · needs your sign-off'), el('h3', '', step.agent + ' wants to use ' + String(payload.tool || 'a tool')));
-    box.append(head, el('pre', 'code', asText(payload.args === undefined ? {} : payload.args)), actions, error);
+    box.append(head, el('pre', 'code', asText(payload.args === undefined ? {} : payload.args)), actions, card.error);
     box.querySelector('pre').tabIndex = 0;
     box.querySelector('pre').setAttribute('aria-label', 'What it will be used with');
     return box;
@@ -949,26 +977,27 @@
     text.addEventListener('input', () => answers.set(draftKey, text.value));
     field.append(label, text);
 
-    const error = errorLine();
+    const error = card.error;
     error.id = 'answer-error';
     text.setAttribute('aria-describedby', error.id);
     const send = el('button', 'primary', 'Send answer');
     send.type = 'submit';
+    send.addEventListener('click', (ev) => { if (isRepeat(ev)) ev.preventDefault(); });
+    card.buttons = [send];
     const actions = el('div', 'actions');
     actions.append(send);
     box.append(field, actions, error);
     box.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      once(send, async () => {
-        const answer = readAnswer(text.value, proposal);
-        if (answer.problem || !text.value.trim()) {
-          error.textContent = '';
-          error.textContent = answer.problem || 'Type an answer first.';
-          text.focus();
-          return;
-        }
-        await sendAnswer(card, '/answer', { value: answer.value }, error);
-      });
+      if (card.locked) return;
+      const answer = readAnswer(text.value, proposal);
+      if (answer.problem || !text.value.trim()) {
+        error.textContent = '';
+        error.textContent = answer.problem || 'Type an answer first.';
+        text.focus();
+        return;
+      }
+      sendAnswer(card, '/answer', { value: answer.value });
     });
     return box;
   }
@@ -1001,12 +1030,16 @@
   }
 
   function retryButton(text, runId) {
-    const node = button('primary', text, () => once(node, async () => {
-      const result = await post(runPath(runId, '/retry'), {});
-      if (result.ok) view.picked = '';
-      else notify(explain(result));
-      if (view.runId === runId) await loadRun(runId);
-    }));
+    const node = button('primary', text, (ev) => {
+      if (isRepeat(ev)) return;
+      once(node, async () => {
+        const result = await post(runPath(runId, '/retry'), {});
+        if (result.ok) view.picked = '';
+        else notify(explain(result));
+        if (view.runId === runId) await loadRun(runId);
+        if (result.ok) await pause(STARTED_MS);
+      });
+    });
     return node;
   }
 
@@ -1238,27 +1271,37 @@
     let media = 0;
     place(target.files, files.map((file) => {
       const kind = (PREVIEWS.find((item) => item[1].test(file.path)) || [])[0];
-      // A file that is still being written is not ready to look at.
-      const preview = target.settled ? kind : undefined;
-      if (preview && preview !== 'img') media += 1;
       // An unchanged file keeps its node, and with it a video that is playing.
-      const key = JSON.stringify([panel.loaded.split(' ')[0], file.path, file.size, preview]);
-      if (!target.fileItems.has(key)) target.fileItems.set(key, makeFile(target, file, preview, media > 2));
-      return target.fileItems.get(key);
+      const key = JSON.stringify([panel.loaded.split(' ')[0], file.path, file.size]);
+      if (!target.fileItems.has(key)) target.fileItems.set(key, { node: makeFile(target, file), previewed: false });
+      const item = target.fileItems.get(key);
+      if (kind && kind !== 'img') media += 1;
+      // A file that is still being written is not ready to look at.
+      if (kind && target.settled && !item.previewed) {
+        item.previewed = true;
+        item.node.append(makePreview(target, file, kind, media > 2));
+      }
+      return item.node;
     }));
   }
 
-  function makeFile(target, file, kind, lazy) {
-    const url = stepPath(target.runId, target.stepId, '/file?path=' + encodeURIComponent(file.path));
+  function fileUrl(target, file) {
+    return stepPath(target.runId, target.stepId, '/file?path=' + encodeURIComponent(file.path));
+  }
+
+  function makeFile(target, file) {
     const node = el('div', 'file');
     const row = el('div', 'file-row');
     const link = el('a', '', 'Download');
-    link.href = url;
+    link.href = fileUrl(target, file);
     link.setAttribute('download', file.path.split('/').pop());
     link.setAttribute('aria-label', 'Download ' + file.path);
     row.append(el('span', 'file-path', file.path), el('span', 'file-size', bytes(file.size)), link);
     node.append(row);
-    if (!kind) return node;
+    return node;
+  }
+
+  function makePreview(target, file, kind, lazy) {
     const media = el(kind);
     if (kind === 'img') {
       media.alt = file.path;
@@ -1270,9 +1313,8 @@
       media.setAttribute('aria-label', file.path);
     }
     media.addEventListener('error', () => media.replaceWith(el('p', 'note', 'No preview for this file. Download it to open it.')));
-    media.src = url;
-    node.append(media);
-    return node;
+    media.src = fileUrl(target, file);
+    return media;
   }
 
   // ---------- result ----------

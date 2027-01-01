@@ -47,6 +47,11 @@ const MAKER_FILES = {
     "tools: ['publish'],",
     "return tool('publish', {});",
   ),
+  'workflows/publish-twice/workflow.mjs': workflow(
+    'publish-twice',
+    "tools: ['publish'],",
+    "await tool('publish', {}); return tool('publish', {});",
+  ),
   'workflows/slow/workflow.mjs': workflow('slow', "tools: ['slow'],", "return tool('slow', {});"),
   'tools/slow/tool.mjs': `
 import { defineTool, z } from '@pipeotter/runtime';
@@ -97,6 +102,7 @@ steps:
 `,
   'files.yaml': flow('files', 'files'),
   'publish.yaml': flow('publish', 'publish'),
+  'publish-twice.yaml': flow('publish-twice', 'publish-twice'),
   'slow.yaml': flow('slow', 'slow'),
   'title.yaml': flow('title', 'title'),
 };
@@ -174,8 +180,8 @@ test('serves the page and describes the project', async (t) => {
   const { body } = await app.json('/api/project');
   assert.equal(body.name, 'demo');
   assert.deepEqual(body.agents, ['maker', 'writer']);
-  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish', 'slow', 'title', 'write']);
-  assert.deepEqual(body.pipelines[4], {
+  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish-twice', 'publish', 'slow', 'title', 'write']);
+  assert.deepEqual(body.pipelines[5], {
     name: 'write',
     description: 'Writes about a topic',
     input: { topic: 'What it is about' },
@@ -217,7 +223,7 @@ test('refuses unknown pipelines, bad input, bad bodies and unknown runs', async 
   for (const route of [`/api/pipeline-runs/${MISSING}`, `/api/pipeline-runs/${MISSING}/steps/one/events`]) {
     assert.deepEqual(code(await app.json(route)), [404, 'unknown_run']);
   }
-  for (const [action, body] of [['retry', {}], ['signoff', { decision: 'signed' }], ['answer', { value: 'x' }]]) {
+  for (const [action, body] of [['retry', {}], ['signoff', { decision: 'signed', questionId: 'x' }], ['answer', { value: 'x', questionId: 'x' }]]) {
     assert.deepEqual(code(await app.post(`/api/pipeline-runs/${MISSING}/${action}`, body)), [404, 'unknown_run']);
   }
   assert.deepEqual((await app.json('/api/pipeline-runs')).body, []);
@@ -246,22 +252,43 @@ test('signs off a waiting step', async (t) => {
   const waiting = await app.until(id, 'waiting');
   assert.equal(waiting.steps[0].waiting.kind, 'signoff');
   const route = `/api/pipeline-runs/${id}`;
+  const questionId = waiting.steps[0].waiting.id;
+  const signed = { decision: 'signed', questionId };
 
-  assert.deepEqual(code(await app.post(`${route}/answer`, { value: 'signed' })), [409, 'not_waiting']);
-  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'yes' })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/answer`, { value: 'signed', questionId })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'yes', questionId })), [400, 'invalid_body']);
+  for (const wrong of [undefined, null, 5, ['x']]) {
+    assert.deepEqual(code(await app.post(`${route}/signoff`, { ...signed, questionId: wrong })), [400, 'invalid_body']);
+  }
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { ...signed, questionId: MISSING })), [409, 'stale_question']);
   assert.deepEqual(code(await app.post(`${route}/retry`, {})), [409, 'not_failed']);
-  assert.equal((await app.post(`${route}/signoff`, { decision: 'signed' })).status, 200);
+  assert.equal((await app.post(`${route}/signoff`, signed)).status, 200);
   assert.deepEqual((await app.until(id, 'done')).output, { published: true });
-  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed' })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/signoff`, signed)), [409, 'not_waiting']);
+});
+
+test('a second click does not sign off the next question', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('publish-twice', {});
+  const signoff = (questionId) => app.post(`/api/pipeline-runs/${id}/signoff`, { decision: 'signed', questionId });
+  const first = (await app.until(id, 'waiting')).steps[0].waiting.id;
+  assert.equal((await signoff(first)).status, 200);
+
+  const second = (await app.until(id, 'waiting')).steps[0].waiting.id;
+  assert.notEqual(second, first);
+  assert.deepEqual(code(await signoff(first)), [409, 'stale_question']);
+  assert.equal((await app.json(`/api/pipeline-runs/${id}`)).body.status, 'waiting');
+  assert.equal((await signoff(second)).status, 200);
+  await app.until(id, 'done');
 });
 
 test('a denied step fails and can be retried', async (t) => {
   const app = await boot(t);
   const id = await app.submit('publish', {});
-  await app.until(id, 'waiting');
+  const questionId = (await app.until(id, 'waiting')).steps[0].waiting.id;
   const route = `/api/pipeline-runs/${id}`;
 
-  assert.equal((await app.post(`${route}/signoff`, { decision: 'denied' })).status, 200);
+  assert.equal((await app.post(`${route}/signoff`, { decision: 'denied', questionId })).status, 200);
   await app.until(id, 'failed');
   assert.equal((await app.post(`${route}/retry`, {})).status, 202);
   assert.equal((await app.until(id, 'waiting')).steps[0].attempts.length, 2);
@@ -274,10 +301,14 @@ test('answers a question', async (t) => {
   const waiting = await app.until(id, 'waiting');
   assert.equal(waiting.steps[0].waiting.kind, 'input');
   const route = `/api/pipeline-runs/${id}`;
+  const questionId = waiting.steps[0].waiting.id;
+  const value = { title: 'Otters' };
 
-  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed' })), [409, 'not_waiting']);
-  assert.deepEqual(code(await app.post(`${route}/answer`, {})), [400, 'invalid_body']);
-  assert.equal((await app.post(`${route}/answer`, { value: { title: 'Otters' } })).status, 200);
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed', questionId })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/answer`, { questionId })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/answer`, { value })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/answer`, { value, questionId: MISSING })), [409, 'stale_question']);
+  assert.equal((await app.post(`${route}/answer`, { value, questionId })).status, 200);
   assert.deepEqual((await app.until(id, 'done')).output, { title: 'Otters' });
 });
 
@@ -393,7 +424,8 @@ test('goes on with a waiting run after a restart', async (t) => {
   const deadline = Date.now() + 5000;
   let res;
   do {
-    res = await app.post(`/api/pipeline-runs/${id}/signoff`, { decision: 'signed' });
+    const questionId = (await app.json(`/api/pipeline-runs/${id}`)).body.steps[0].waiting?.id ?? 'none';
+    res = await app.post(`/api/pipeline-runs/${id}/signoff`, { decision: 'signed', questionId });
   } while (res.status === 409 && Date.now() < deadline);
   assert.equal(res.status, 200);
   await app.until(id, 'done');

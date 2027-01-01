@@ -16,7 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {*} input The step's input with all references filled in.
  * @property {*} output
  * @property {{ code: string, message: string } | null} error
- * @property {import('../store/runs.mjs').Run['waiting']} waiting
+ * @property {(NonNullable<import('../store/runs.mjs').Run['waiting']> & { id: string }) | null} waiting The open question; `id` is new for each.
  * @property {Usage} usage Of all attempts together.
  * @property {string | null} startedAt
  * @property {string | null} finishedAt

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { copyStepFiles } from './files.mjs';
 import { sumUsage } from './store.mjs';
 import { fill } from './template.mjs';
@@ -33,7 +34,7 @@ import { fill } from './template.mjs';
 const SAVE_AGAIN_MS = 1000;
 
 /**
- * @param {'invalid_input' | 'not_failed' | 'not_waiting' | 'unknown_run'} code
+ * @param {'invalid_input' | 'not_failed' | 'not_waiting' | 'stale_question' | 'unknown_run'} code
  * @param {string} message
  */
 function codedError(code, message) {
@@ -96,6 +97,20 @@ function newStepRun({ id, agent, kind, name }) {
     startedAt: null,
     finishedAt: null,
   };
+}
+
+/**
+ * The question of an agent run with an id, so that an answer can name the one
+ * it was given to. The id stays the same while the question is open. Answering
+ * clears the question first, so the next one gets a new id even if it reads the same.
+ * @param {AgentRun['waiting']} asked
+ * @param {StepRun['waiting']} known
+ * @returns {StepRun['waiting']}
+ */
+function withId(asked, known) {
+  if (!asked) return null;
+  if (known && isDeepStrictEqual({ ...asked, id: known.id }, known)) return known;
+  return { ...asked, id: randomUUID() };
 }
 
 /**
@@ -181,7 +196,7 @@ export function createPipelineRunner({ agents, store, log }) {
       return;
     }
     step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
-    step.waiting = agentRun.waiting;
+    step.waiting = withId(agentRun.waiting, step.waiting);
     run.status = step.status;
     try {
       save(run);
@@ -276,7 +291,9 @@ export function createPipelineRunner({ agents, store, log }) {
           input: step.kind === 'workflow' ? step.input : { text: step.input },
         });
       }
-      // After a restart the agent run may have moved on before anyone listened.
+      // After a restart the agent run may have moved on before anyone listened,
+      // maybe to another question that reads the same.
+      step.waiting = null;
       observe(agent.runs.get(runId));
     });
   }
@@ -436,11 +453,15 @@ export function createPipelineRunner({ agents, store, log }) {
      * Answer the question or sign-off a run is waiting for.
      * @param {string} id
      * @param {*} value
+     * @param {string} questionId The `waiting.id` of the question that was shown.
      */
-    answer(id, value) {
+    answer(id, value, questionId) {
       getRun(id);
       if (!watch || watch.run.id !== id || watch.step.status !== 'waiting') {
         throw codedError('not_waiting', 'the run is not waiting for an answer');
+      }
+      if (!questionId || watch.step.waiting?.id !== questionId) {
+        throw codedError('stale_question', 'the run is waiting for the answer to another question');
       }
       watch.agent.runs.answer(String(watch.step.runId), value);
     },
