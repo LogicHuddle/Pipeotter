@@ -152,7 +152,8 @@ async function loadAgents(project) {
 /**
  * @typedef {Object} Known What a reference may point to at one place in a pipeline.
  * @property {Record<string, string> | null} input Null when `input` itself is wrong.
- * @property {Set<string>} earlier Ids of the steps that have run by then.
+ * @property {Map<string, Step['kind'] | undefined>} earlier The steps that have run by
+ *   then: id to kind, undefined when the step's kind is itself wrong.
  */
 
 /**
@@ -162,7 +163,7 @@ async function loadAgents(project) {
  */
 function checkRefs(value, known, report) {
   for (const ref of findRefs(value)) {
-    const [root, name, field] = ref.split('.');
+    const [root, name, field, ...deeper] = ref.split('.');
     if (root === 'input' && name) {
       const declared = known.input;
       if (declared && (ref !== `input.${name}` || !Object.hasOwn(declared, name))) {
@@ -171,6 +172,9 @@ function checkRefs(value, known, report) {
     } else if (root === 'steps' && name) {
       if (!known.earlier.has(name)) report(`"${ref}" is not an earlier step`);
       else if (field !== 'output') report(`"${ref}" must be steps.${name}.output`);
+      else if (deeper.length > 0 && ['ask', 'skill'].includes(String(known.earlier.get(name)))) {
+        report(`"${ref}" reads inside text: step "${name}" is not a workflow`);
+      }
     } else {
       report(`"${ref}" must start with input. or steps.`);
     }
@@ -323,13 +327,13 @@ function readPipeline(doc, name, project, report) {
   if (list.length === 0 && expected('steps')) report('needs at least one step');
 
   /** @type {Known} */
-  const known = { input, earlier: new Set() };
+  const known = { input, earlier: new Map() };
   /** @type {Step[]} */
   const steps = [];
   for (const [index, raw] of list.entries()) {
     const step = readStep(raw, index, known, project, report);
     if (step) steps.push(step);
-    if (isMapping(raw) && typeof raw.id === 'string') known.earlier.add(raw.id);
+    if (isMapping(raw) && typeof raw.id === 'string') known.earlier.set(raw.id, step?.kind);
   }
 
   const output = doc.output ?? `{{steps.${steps.at(-1)?.id}.output}}`;

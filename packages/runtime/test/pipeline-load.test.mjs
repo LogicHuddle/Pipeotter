@@ -253,3 +253,39 @@ test('a project is a folder with pipelines/', async () => {
   assert.equal(await isProject(await project()), true);
   assert.equal(await isProject(await project({ 'pipelines/reel-script.yaml': null })), false);
 });
+
+for (const [kind, work] of [
+  ['ask', 'ask: x'],
+  ['skill', 'skill: tidy\n    task: x'],
+]) {
+  test(`one problem: reading inside the text of a ${kind} step`, async () => {
+    const loaded = await load(`name: reel-script
+steps:
+  - id: a
+    agent: writer
+    ${work}
+output: "{{steps.a.output.title}}"
+`);
+    assert.deepEqual(loaded.problems, [
+      'pipelines/reel-script.yaml: "steps.a.output.title" reads inside text: step "a" is not a workflow',
+    ]);
+  });
+}
+
+test('a workflow step can be read deeper', async () => {
+  const dir = await project({
+    'agents/writer/workflows/make-video/workflow.mjs':
+      "export default { meta: { name: 'make-video' }, run: async () => ({}) };\n",
+    'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: a
+    agent: writer
+    workflow: make-video
+  - id: b
+    agent: writer
+    ask: "{{steps.a.output.file.name}}"
+output: "{{steps.a.output.file}}"
+`,
+  });
+  assert.deepEqual((await loadProject(dir)).problems, []);
+});
