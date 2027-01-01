@@ -150,7 +150,7 @@ export default { caps: { maxCostUsd: 1 } };
 
 Two more limits stop a step that goes on for too long: `maxIterations`, 25 main calls to Claude, and `maxTokens`, 500,000 tokens (the units Claude counts text in). You can change them in the same place.
 
-A step also has a time limit of about 10 minutes, and the time it waits for your sign-off or answer counts. To allow an hour, add `timeoutMs: 3600000` next to `maxCostUsd`.
+A step also has a time limit of about 10 minutes. The time it waits for your sign-off or answer does not count. To allow an hour, add `timeoutMs: 3600000` next to `maxCostUsd`.
 
 ### Run from the terminal
 

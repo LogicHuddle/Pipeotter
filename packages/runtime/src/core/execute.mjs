@@ -198,7 +198,7 @@ export function createExecutor({
           return 'signed';
         }
         emit({ type: 'signoff', tool, args });
-        return ctl.waitFor({
+        return askPerson({
           kind: 'signoff',
           question: 'Sign off ' + tool + '?',
           payload: { tool, args },
@@ -206,6 +206,20 @@ export function createExecutor({
       },
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
+    /**
+     * Wait for a person. That time does not count towards the time limit, and
+     * the time until then is saved, so a restart meanwhile does not lose it.
+     * @param {{ kind: string, question: string, payload?: * }} question
+     */
+    async function askPerson(question) {
+      caps.pause();
+      ctl.saveCaps(caps.snapshot());
+      try {
+        return await ctl.waitFor(question);
+      } finally {
+        caps.resume();
+      }
+    }
     const entries = createJournal(store, run.id);
     /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
     const journal = {
@@ -396,7 +410,7 @@ export function createExecutor({
         ...shared,
         workflow,
         input,
-        waitFor: (question) => ctl.waitFor(question),
+        waitFor: askPerson,
       });
       // Tell the user how it ended; otherwise the chat shows nothing after sign-off.
       const answer = workflowAnswer(name, result);

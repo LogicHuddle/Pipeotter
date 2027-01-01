@@ -21,6 +21,8 @@
  * @property {() => void} tick
  * @property {() => null | { reason: string }} exceeded
  * @property {() => CapsSnapshot} snapshot
+ * @property {() => void} pause Stop counting time, while a person is asked something.
+ * @property {() => void} resume Count time again.
  */
 
 /**
@@ -29,15 +31,17 @@
  * @returns {Caps}
  */
 export function createCaps(limits, { restore = null, now = Date.now } = {}) {
-  const startedAt = now();
   let iterations = restore?.iterations ?? 0;
   let tokens = restore?.tokens ?? 0;
   let costUsd = restore?.costUsd ?? 0;
-  const elapsedBase = restore?.elapsedMs ?? 0;
+  /** Time counted until the clock was last stopped. */
+  let elapsedBase = restore?.elapsedMs ?? 0;
+  /** @type {number | null} Since when time counts; null while paused. */
+  let countingSince = now();
 
   /** @returns {number} */
   function elapsedMs() {
-    return elapsedBase + (now() - startedAt);
+    return elapsedBase + (countingSince === null ? 0 : now() - countingSince);
   }
 
   return {
@@ -52,6 +56,16 @@ export function createCaps(limits, { restore = null, now = Date.now } = {}) {
 
     tick() {
       iterations += 1;
+    },
+
+    // Not a count of open questions: a second one replaces the first, which is then never answered.
+    pause() {
+      elapsedBase = elapsedMs();
+      countingSince = null;
+    },
+
+    resume() {
+      countingSince ??= now();
     },
 
     exceeded() {

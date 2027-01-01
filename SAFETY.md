@@ -87,10 +87,7 @@
   twice.
 - **Retry starts the step from its beginning.** Tools that already ran in the
   failed try can run again. Irreversible ones ask first, unless their policy
-  is `allow`. This can happen after you signed: waiting for you counts
-  towards a step's time limit (`caps.timeoutMs`, default 10 minutes), so a
-  step that waited longer can do the signed action and then fail. Check the
-  real result before you sign again.
+  is `allow`. Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
   inside one workflow, such as with `Promise.all`, cannot both finish: the
   second question replaces the first, and the run gets stuck. In a workflow,

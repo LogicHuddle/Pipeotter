@@ -97,6 +97,27 @@ test('snapshot and restore round-trip continues totals and elapsed time', () => 
   });
 });
 
+test('paused time is not counted, and time before and after it is', () => {
+  let t = 0;
+  const caps = createCaps(baseLimits, { now: () => t });
+  t += 2000;
+  caps.pause();
+  t += 60_000;
+  assert.equal(caps.snapshot().elapsedMs, 2000);
+  caps.pause(); // A second question while the first is open.
+  t += 60_000;
+  caps.resume();
+  caps.resume();
+  t += 2000;
+  assert.equal(caps.snapshot().elapsedMs, 4000);
+  assert.equal(caps.exceeded(), null);
+  caps.pause();
+  t += 60_000;
+  caps.resume();
+  t += 1000;
+  assert.deepEqual(caps.exceeded(), { reason: 'time' });
+});
+
 test('caps exposes limits', () => {
   const caps = createCaps(baseLimits);
   assert.deepEqual(caps.limits, baseLimits);

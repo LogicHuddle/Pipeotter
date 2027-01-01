@@ -60,6 +60,15 @@ const MAKER_FILES = {
      await tool('publish', {});
      return thought;`,
   ),
+  'workflows/publish-between-work/workflow.mjs': workflow(
+    'publish-between-work',
+    "inputSchema: z.object({ before: z.number(), after: z.number(), times: z.number() }), tools: ['publish'],",
+    `await decide({ question: 'Before?', context: {}, returns: z.object({ pick: z.string() }), check: false });
+     globalThis.passMinutes(input.before);
+     for (let i = 0; i < input.times; i += 1) await tool('publish', {});
+     globalThis.passMinutes(input.after);
+     return decide({ question: 'After?', context: {}, returns: z.object({ pick: z.string() }), check: false });`,
+  ),
   'tools/publish/tool.mjs': `
 import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
@@ -67,7 +76,7 @@ export default defineTool({
   description: 'Publishes. Irreversible.',
   inputSchema: z.object({}),
   reversible: false, idempotent: false,
-  async run() { return { published: true }; },
+  async run() { globalThis.onPublish?.(); return { published: true }; },
 });
 `,
 };
@@ -167,11 +176,12 @@ async function boot(t, { dir, replies = [], configs = {}, saveFails = () => fals
  * @param {() => unknown} [state] Shown when it takes too long.
  */
 async function eventually(look, state = () => '') {
-  const deadline = Date.now() + 5000;
+  // Not `Date`, which some tests move.
+  const deadline = performance.now() + 5000;
   for (;;) {
     const found = look();
     if (found) return found;
-    if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(state())}`);
+    if (performance.now() > deadline) throw new Error(`timed out: ${JSON.stringify(state())}`);
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
 }
@@ -384,6 +394,108 @@ test('a sign-off makes the run wait until it is answered', async (t) => {
   assert.deepEqual(run.output, { published: true });
   assert.equal(run.steps[0].waiting, null);
   assert.throws(() => runner.answer(id, 'signed'), { code: 'not_waiting' });
+});
+
+/**
+ * Let the clock be moved, here and from inside a workflow, and count what was published.
+ * @param {import('node:test').TestContext} t
+ */
+function moveClock(t) {
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => real() + ahead);
+  const seen = { published: 0 };
+  globalThis.passMinutes = (minutes) => {
+    ahead += minutes * 60_000;
+  };
+  globalThis.onPublish = () => {
+    seen.published += 1;
+  };
+  t.after(() => {
+    delete globalThis.passMinutes;
+    delete globalThis.onPublish;
+  });
+  return seen;
+}
+
+/** Minutes of work around the sign-offs; the limit is 10. */
+const betweenWork = (input) => pipeline([flow('publish-between-work', input, { id: 'publish' })]);
+const PICKS = [{ pick: 'a' }, { pick: 'b' }];
+
+test('waiting for sign-offs does not count as working time', async (t) => {
+  const seen = moveClock(t);
+  const { runner } = await boot(t, { replies: PICKS });
+  const { id } = runner.submit(betweenWork({ before: 4, after: 4, times: 2 }), {});
+  const first = await until(runner, id, is('waiting'));
+  globalThis.passMinutes(60);
+  answerShown(runner, id, 'signed');
+  const other = (run) => run.steps[0].waiting && run.steps[0].waiting.id !== first.steps[0].waiting.id;
+  await until(runner, id, other);
+  globalThis.passMinutes(60);
+  answerShown(runner, id, 'signed');
+
+  const run = await until(runner, id, (item) => ['done', 'failed'].includes(item.status));
+  assert.equal(run.error, null);
+  assert.deepEqual(run.output, { pick: 'b' });
+  assert.equal(seen.published, 2);
+});
+
+test('waiting does not count across a restart either', async (t) => {
+  const seen = moveClock(t);
+  const before = await boot(t, { replies: PICKS.slice(0, 1) });
+  const { id } = before.runner.submit(betweenWork({ before: 4, after: 4, times: 1 }), {});
+  await until(before.runner, id, is('waiting'));
+  globalThis.passMinutes(60);
+  await before.stop();
+  globalThis.passMinutes(60);
+
+  // The workflow runs again from its start, this time without the work before the sign-off.
+  const work = globalThis.passMinutes;
+  globalThis.passMinutes = (minutes) => minutes === 4 && seen.published === 0 ? undefined : work(minutes);
+  const { runner } = await boot(t, { dir: before.dir, replies: PICKS.slice(1) });
+  runner.resume();
+  await until(runner, id, (run) => run.steps[0].waiting);
+  globalThis.passMinutes(60);
+  answerShown(runner, id, 'signed');
+
+  const run = await until(runner, id, (item) => ['done', 'failed'].includes(item.status));
+  assert.equal(run.error, null);
+  assert.equal(seen.published, 1);
+});
+
+test('work done before a wait still counts after a restart', async (t) => {
+  const seen = moveClock(t);
+  const before = await boot(t, { replies: PICKS.slice(0, 1) });
+  const { id } = before.runner.submit(betweenWork({ before: 6, after: 6, times: 1 }), {});
+  await until(before.runner, id, is('waiting'));
+  await before.stop();
+
+  const work = globalThis.passMinutes;
+  globalThis.passMinutes = (minutes) => seen.published === 0 ? undefined : work(minutes);
+  const { runner } = await boot(t, { dir: before.dir, replies: PICKS.slice(1) });
+  runner.resume();
+  await until(runner, id, (run) => run.steps[0].waiting);
+  answerShown(runner, id, 'signed');
+  const run = await until(runner, id, is('failed'));
+  assert.equal(run.error.code, 'caps:time');
+});
+
+test('work before and after a wait adds up to the limit', async (t) => {
+  moveClock(t);
+  const { runner } = await boot(t, { replies: PICKS });
+  const { id } = runner.submit(betweenWork({ before: 6, after: 6, times: 1 }), {});
+  await until(runner, id, is('waiting'));
+  answerShown(runner, id, 'signed');
+  const run = await until(runner, id, is('failed'));
+  assert.equal(run.error.code, 'caps:time');
+});
+
+test('a step that works too long without waiting stops', async (t) => {
+  moveClock(t);
+  const { runner } = await boot(t, { replies: PICKS });
+  const { id } = runner.submit(betweenWork({ before: 4, after: 7, times: 0 }), {});
+  const run = await until(runner, id, is('failed'));
+  assert.equal(run.error.code, 'caps:time');
 });
 
 test('an answer counts only for the question it was given to', async (t) => {

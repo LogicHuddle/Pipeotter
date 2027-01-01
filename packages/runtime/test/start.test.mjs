@@ -153,6 +153,79 @@ for (const [name, reversible] of [['send', false], ['look', true]]) {
   });
 }
 
+const ASK_THEN_WORK = `
+import { defineWorkflow, z } from '@pipeotter/runtime';
+const title = z.object({ title: z.string() });
+export default defineWorkflow({
+  meta: {
+    name: 'ask-then-work', description: 'Test workflow.', tools: ['sign'],
+    trigger: { onRequest: true, schedule: null }, inputSchema: z.object({}),
+  },
+  async run({ tool, decide }) {
+    await tool('sign', {});
+    const chosen = await decide({ question: 'Which title?', context: {}, returns: title });
+    await decide({ question: 'Anything else?', context: {}, returns: title, check: false });
+    return chosen;
+  },
+});
+`;
+
+const SIGN_TOOL = `
+import { defineTool, z } from '@pipeotter/runtime';
+export default defineTool({
+  name: 'sign', description: 'Irreversible.', inputSchema: z.object({}),
+  reversible: false, idempotent: false,
+  async run() { globalThis.signedRuns += 1; return {}; },
+});
+`;
+
+test('a single agent does not count waiting for a sign-off or an answer', async (t) => {
+  const dir = await copyFixture(FIXTURE);
+  await fs.symlink(NODE_MODULES, path.join(dir, 'node_modules'), 'junction');
+  for (const [rel, text] of [['tools/sign/tool.mjs', SIGN_TOOL], ['workflows/ask-then-work/workflow.mjs', ASK_THEN_WORK]]) {
+    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+    await fs.writeFile(path.join(dir, rel), text);
+  }
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => real() + ahead);
+  globalThis.signedRuns = 0;
+  t.after(() => delete globalThis.signedRuns);
+
+  const app = await start({
+    dir,
+    config: { cycle: { maxStepRejects: 0 } },
+    drivers: [mockBrain({
+      maker: [{ title: 'suggested' }, { title: 'nothing' }],
+      checker: [{ approved: false, feedback: 'ask the person' }],
+    })],
+    listen: false,
+    env: {},
+  });
+  t.after(() => app.stop());
+
+  const asked = [];
+  const ended = new Promise((resolve) => {
+    app.runs.on('update', (run) => {
+      if (['done', 'failed', 'paused'].includes(run.status)) resolve(run);
+      if (run.status !== 'waiting') return;
+      asked.push(run.waiting.kind);
+      const answer = run.waiting.kind === 'signoff' ? 'signed' : { title: 'mine' };
+      setImmediate(() => {
+        ahead += 60 * 60_000;
+        app.runs.answer(run.id, answer);
+      });
+    });
+  });
+  app.runs.submit({ kind: 'workflow', name: 'ask-then-work', source: 'cli' });
+  const run = await ended;
+
+  assert.equal(run.error, null);
+  assert.deepEqual(run.output, { title: 'mine' });
+  assert.deepEqual(asked, ['signoff', 'input']);
+  assert.equal(globalThis.signedRuns, 1);
+});
+
 test('resolveDrivers is exported and keeps the drivers it is given', async () => {
   const drivers = [mockBrain({})];
 
