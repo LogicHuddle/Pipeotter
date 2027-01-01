@@ -26,6 +26,17 @@ export function resultFileSeq(seq) {
   return crypto.createHash('sha256').update(s).digest('hex').slice(0, 32);
 }
 
+const SAVED_RESULT = /^results\/(?:[^/\\]+:\d+:[a-z][a-z0-9-]*|w\d+:decide|[0-9a-f]{32})\.json$/;
+
+/**
+ * Whether `shrink` saved this file, going by its name: a tool call
+ * (`<step>:<n>:<tool>`), a workflow's decision (`w<n>:decide`) or a hash of either.
+ * @param {string} relPath Relative to the run folder, with `/`.
+ */
+export function isSavedResult(relPath) {
+  return SAVED_RESULT.test(relPath);
+}
+
 /**
  * @param {unknown} value
  * @returns {string}

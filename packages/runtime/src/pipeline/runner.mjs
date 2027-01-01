@@ -100,6 +100,20 @@ function newStepRun({ id, agent, kind, name }) {
 }
 
 /**
+ * What `ask` and `skill` steps send to Claude. Their agent run takes only text,
+ * and would pay for an empty message instead of any other value.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function asPrompt(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  if (text.trim() === '') {
+    throw new Error('there is no text to send to Claude: the values filled in are blank');
+  }
+  return text;
+}
+
+/**
  * The question of an agent run with an id, so that an answer can name the one
  * it was given to. The id stays the same while the question is open. Answering
  * clears the question first, so the next one gets a new id even if it reads the same.
@@ -262,7 +276,8 @@ export function createPipelineRunner({ agents, store, log }) {
     step.startedAt ??= now();
     const agent = getAgent(step.agent);
     if (!step.runId) {
-      step.input = fill(definition.input, scope(run));
+      const filled = fill(definition.input, scope(run));
+      step.input = step.kind === 'workflow' ? filled : asPrompt(filled);
       step.runId = randomUUID();
       step.attempts.push(step.runId);
       step.status = 'running';

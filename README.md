@@ -140,6 +140,10 @@ This too makes a file for you to fill in.
 
 A step can also use files that earlier steps made. Add `files: [research]` to copy the files of the step `research` into this step's folder first.
 
+- A step's folder includes the files that were copied into it. After a step with `files: [research]`, the files of `research` come along with that step's own.
+- The same file may come from two steps. Two different files with one name stop the step.
+- Long tool results that Pipeotter saved for the agent are not copied. They have names like `results/1:0:search.json`, or 32 letters and digits. Your own files in `results/` are copied.
+
 ### Spending limits
 
 Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:

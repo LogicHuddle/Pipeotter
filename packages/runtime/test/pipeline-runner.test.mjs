@@ -31,6 +31,12 @@ export default defineWorkflow({
 `;
 
 const MAKER_FILES = {
+  'skills/tidy/SKILL.md': '---\nname: tidy\ndescription: Tidies\nstrategy: freeform\n---\nTidy.\n',
+  'workflows/give/workflow.mjs': workflow(
+    'give',
+    'inputSchema: z.object({ value: z.any() }),',
+    'return { value: input.value };',
+  ),
   'workflows/make/workflow.mjs': workflow(
     'make',
     'inputSchema: z.object({ text: z.string() }),',
@@ -677,17 +683,36 @@ test('files of earlier steps are in place before the step starts', async (t) => 
   assert.equal(await fs.readFile(copied, 'utf8'), 'hello otters');
 });
 
+test('a later step can use the files of a whole chain', async (t) => {
+  const { runner, agents } = await boot(t);
+  const read = (over) => flow('read', { file: 'out/made.txt', size: 5 }, over);
+  const { id } = runner.submit(
+    pipeline([
+      flow('make', { text: 'hello' }, { id: 'a' }),
+      read({ id: 'b', files: ['a'] }),
+      read({ id: 'c', files: ['a', 'b'] }),
+    ]),
+    {},
+  );
+  const run = await until(runner, id, (r) => is('done')(r) || is('failed')(r));
+
+  assert.equal(run.error, null);
+  assert.deepEqual(run.output, { text: 'hello' });
+  const copied = path.join(agents.get('maker').benchRoot, 'jobs', run.steps[2].runId, 'out', 'made.txt');
+  assert.equal(await fs.readFile(copied, 'utf8'), 'hello');
+});
+
 test('anything that goes wrong before the agent run fails the step', async (t) => {
   const { runner, agents } = await boot(t, { configs: { researcher: { runs: { maxQueue: 0 } } } });
-  const make = (id) => flow('make', { text: 'x' }, { id });
+  const make = (id, text = 'x') => flow('make', { text }, { id });
   const cases = [
     [
       [make('make'), flow('read', { file: '{{steps.make.output.nope}}', size: 1 }, { id: 'last' })],
       /^step "last": steps\.make\.output\.nope has no value$/,
     ],
     [
-      [make('one'), make('two'), flow('read', {}, { id: 'last', files: ['one', 'two'] })],
-      /^step "last": two steps have a file named "out\/made\.txt"$/,
+      [make('one'), make('two', 'y'), flow('read', {}, { id: 'last', files: ['one', 'two'] })],
+      /^step "last": steps "one" and "two" have different files named "out\/made\.txt"$/,
     ],
     [
       [make('make'), step({ id: 'last', agent: 'researcher', input: 'hi' })],
@@ -705,6 +730,45 @@ test('anything that goes wrong before the agent run fails the step', async (t) =
   }
   assert.deepEqual(agents.get('researcher').runs.list(), []);
 });
+
+const TIDIED = { thinking: '', action: 'done', tool: null, args: null, answer: 'tidied' };
+
+for (const [kind, work, reply] of [
+  ['ask', { kind: 'ask', name: null }, 'answered'],
+  ['skill', { kind: 'skill', name: 'tidy' }, TIDIED],
+]) {
+  const thenSend = (value) =>
+    pipeline([
+      flow('give', { value }, { id: 'give' }),
+      step({ id: 'last', agent: 'maker', input: '{{steps.give.output.value}}', ...work }),
+    ]);
+
+  test(`a value that is not text reaches Claude as JSON (${kind})`, async (t) => {
+    for (const [value, text] of [[{ facts: ['one', 'two'] }, '{"facts":["one","two"]}'], [42, '42']]) {
+      const { runner, brain } = await boot(t, { replies: [reply] });
+      const { id } = runner.submit(thenSend(value), {});
+      const run = await until(runner, id, is('done'));
+
+      assert.equal(brain.calls.length, 1);
+      assert.ok(brain.calls[0].split('\n').includes(text), brain.calls[0]);
+      assert.equal(run.steps[1].input, text);
+    }
+  });
+
+  test(`blank text fails the step before Claude is called (${kind})`, async (t) => {
+    const { runner, brain, agents } = await boot(t, { replies: [reply] });
+    const { id } = runner.submit(thenSend(' \n'), {});
+    const run = await until(runner, id, is('failed'));
+
+    assert.deepEqual(run.error, {
+      code: 'step_failed',
+      message: 'step "last": there is no text to send to Claude: the values filled in are blank',
+    });
+    assert.equal(run.steps[1].runId, null);
+    assert.equal(brain.calls.length, 0);
+    assert.equal(agents.get('maker').runs.list().length, 1);
+  });
+}
 
 test('an output that cannot be filled fails the run, not a step', async (t) => {
   const { runner, agents } = await boot(t);
