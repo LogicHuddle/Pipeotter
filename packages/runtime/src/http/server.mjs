@@ -193,7 +193,7 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   app.get('/api/runs', (req, res) => {
     const rawSource = Array.isArray(req.query.source) ? req.query.source[0] : req.query.source;
     if (rawSource !== undefined && (typeof rawSource !== 'string' || !LIST_SOURCES.has(rawSource))) {
-      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, jobs');
+      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, pipeline, jobs');
       return;
     }
     const source = /** @type {import('../store/runs.mjs').RunSource | 'jobs' | undefined} */ (rawSource);

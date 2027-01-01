@@ -601,3 +601,64 @@ test('readRuns reads rows without a queue and filters by source', async (t) => {
   assert.equal(reader.get('nope'), null);
   assert.deepEqual(Object.keys(reader).sort(), ['get', 'list']);
 });
+
+test('submit uses a caller-chosen UUID, otherwise makes one', (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 0,
+    maxQueue: 20,
+    log,
+    execute: () => ({ status: 'done' }),
+  });
+  const id = '3f2b8c1e-9d4a-4e6b-8a21-5c7d9e0f1a2b';
+
+  assert.deepEqual(runs.submit({ id, kind: 'skill', source: 'api' }), { id });
+  assert.equal(runs.get(id).id, id);
+  assert.equal(runs.get(id).folder, `jobs/${id}`);
+
+  const other = runs.submit({ kind: 'skill', source: 'api' });
+  assert.match(other.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.notEqual(other.id, id);
+});
+
+test('submit rejects an id that is not a UUID and stores nothing', (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 0,
+    maxQueue: 20,
+    log,
+    execute: () => ({ status: 'done' }),
+  });
+  const uuid = '3f2b8c1e-9d4a-4e6b-8a21-5c7d9e0f1a2b';
+
+  for (const id of ['../x', '', null, 7, `${uuid}/..`, `../${uuid}`, `${uuid}\n`, [uuid]]) {
+    assert.throws(
+      () => runs.submit({ id, kind: 'skill', source: 'api' }),
+      { name: 'TypeError', message: 'invalid id' },
+      JSON.stringify(id),
+    );
+  }
+  assert.deepEqual(runs.list(), []);
+});
+
+test('pipeline is a run source and counts as a job', (t) => {
+  const store = openStore(tempDb());
+  t.after(() => store.close());
+  const runs = createRuns({
+    store,
+    concurrency: 0,
+    maxQueue: 20,
+    log,
+    execute: () => ({ status: 'done' }),
+  });
+
+  const { id } = runs.submit({ kind: 'skill', source: 'pipeline' });
+
+  assert.equal(runs.get(id).source, 'pipeline');
+  assert.deepEqual(runs.list({ source: 'jobs' }).map((run) => run.id), [id]);
+  assert.deepEqual(runs.list({ source: 'pipeline' }).map((run) => run.id), [id]);
+});

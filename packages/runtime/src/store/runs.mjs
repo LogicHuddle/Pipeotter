@@ -6,11 +6,14 @@ import { QueueFullError } from '../errors.mjs';
  */
 
 /**
- * @typedef {'chat' | 'api' | 'cli' | 'mcp' | 'schedule'} RunSource
+ * @typedef {'chat' | 'api' | 'cli' | 'mcp' | 'schedule' | 'pipeline'} RunSource
  */
 
 /** @type {ReadonlySet<string>} */
-export const RUN_SOURCES = new Set(['chat', 'api', 'cli', 'mcp', 'schedule']);
+export const RUN_SOURCES = new Set(['chat', 'api', 'cli', 'mcp', 'schedule', 'pipeline']);
+
+// The id becomes a folder name (`jobs/<id>`), so nothing but a UUID is safe.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * @typedef {object} Run
@@ -53,7 +56,7 @@ export const RUN_SOURCES = new Set(['chat', 'api', 'cli', 'mcp', 'schedule']);
 
 /**
  * @typedef {object} Runs
- * @property {(req: { kind: string, name?: string | null, input?: object, chatId?: string | null, source: RunSource, schedule?: string | null }) => { id: string }} submit
+ * @property {(req: { kind: string, name?: string | null, input?: object, chatId?: string | null, source: RunSource, schedule?: string | null, id?: string }) => { id: string }} submit
  * @property {(id: string, value: *) => void} answer
  * @property {(id: string) => Run | null} get
  * @property {(opts?: { limit?: number, source?: RunSource | 'jobs' }) => Run[]} list
@@ -363,20 +366,23 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
   }
 
   return {
-    submit({ kind, name = null, input = {}, chatId = null, source, schedule = null }) {
+    submit({ kind, name = null, input = {}, chatId = null, source, schedule = null, id }) {
       if (typeof source !== 'string' || !RUN_SOURCES.has(source)) {
         throw new TypeError('invalid source');
+      }
+      if (id !== undefined && (typeof id !== 'string' || !UUID.test(id))) {
+        throw new TypeError('invalid id');
       }
       if (countQueued() >= maxQueue) {
         throw new QueueFullError();
       }
-      const id = randomUUID();
+      const runId = id ?? randomUUID();
       const now = iso();
       const seq = nextSeqStmt.get().seq;
-      insertRun.run(id, seq, kind, name, JSON.stringify(input), chatId, source, schedule, now, now);
-      notify(id);
+      insertRun.run(runId, seq, kind, name, JSON.stringify(input), chatId, source, schedule, now, now);
+      notify(runId);
       pump();
-      return { id };
+      return { id: runId };
     },
 
     answer(id, value) {

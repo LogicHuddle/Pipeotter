@@ -63,7 +63,7 @@ function missingPackage(err, specifier) {
  * @param {unknown[] | undefined} drivers
  * @param {NodeJS.ProcessEnv} env
  */
-async function resolveDrivers(drivers, env) {
+export async function resolveDrivers(drivers, env) {
   if (drivers !== undefined) return drivers;
   if (env.PIPEOTTER_MOCK_BRAIN) {
     const raw = await fs.readFile(env.PIPEOTTER_MOCK_BRAIN, 'utf8');
@@ -135,7 +135,7 @@ function closeServer(server) {
  * @param {boolean} [options.listen]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {typeof import('croner').Cron} [options.Cron] Cron class for the clock; tests pass a fake to fire ticks by hand.
- * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, stop: () => Promise<void> }>}
+ * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, events: import('./store/events.mjs').EventLog, benchRoot: string, stop: () => Promise<void> }>}
  */
 export async function start({
   dir = process.cwd(),
@@ -269,7 +269,7 @@ export async function start({
       url = `http://${config.host}:${port}`;
     }
 
-    return { url, app, runs, agent, stop };
+    return { url, app, runs, agent, events, benchRoot: String(config.benchDir), stop };
   } catch (err) {
     if (sweepTimer) clearInterval(sweepTimer);
     clock?.stop();
