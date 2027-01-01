@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import readline from 'node:readline/promises';
 import { start, startProject } from '@pipeotter/runtime';
 import { isProject } from '@pipeotter/runtime/internal';
@@ -54,16 +55,19 @@ function compact(event) {
 }
 
 /**
- * @param {{ yes: boolean, tool: string, args: unknown }} opts
+ * @param {{ yes: boolean, tool: string, args: unknown, onInterrupt?: () => void }} opts
+ *   With `onInterrupt`, Ctrl+C at the prompt calls it and decides nothing;
+ *   without, it counts as no.
  * @returns {Promise<'signed' | 'denied'>}
  */
-async function signoffDecision({ yes, tool, args }) {
+async function signoffDecision({ yes, tool, args, onInterrupt }) {
   if (yes) return 'signed';
   if (!process.stdin.isTTY) return 'denied';
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stderr,
   });
+  if (onInterrupt) rl.once('SIGINT', onInterrupt);
   try {
     const answer = (await rl.question(
       `Sign off ${tool} ${JSON.stringify(args)}? (y/N) `,
@@ -172,6 +176,14 @@ function reportSteps(run, seen) {
   }
 }
 
+/** Say that the run is still open, then end the way Ctrl+C ends a program. */
+function interrupted() {
+  // Written and ended at once: the run must stay as it is, so nothing more may happen.
+  fs.writeSync(2, 'the run is not finished. Continue it with: pipeotter start\n');
+  process.removeAllListeners('SIGINT');
+  process.kill(process.pid, 'SIGINT');
+}
+
 /**
  * Run one pipeline of a project and print its output. An earlier unfinished run
  * is refused: `--yes` or a missing terminal must not decide anything for it.
@@ -228,6 +240,10 @@ async function runPipeline({ dir, name, input, yes }) {
             yes,
             tool: String(question.payload?.tool ?? 'tool'),
             args: question.payload?.args ?? {},
+            onInterrupt: () => {
+              fs.writeSync(2, '\n');
+              interrupted();
+            },
           }).catch((err) => {
             console.error(oneLine(err instanceof Error ? err.message : String(err)));
             return /** @type {const} */ ('denied');
@@ -253,9 +269,10 @@ async function runPipeline({ dir, name, input, yes }) {
       else if (run.status === 'waiting') decide(run.id).catch(abort);
     });
     runner.on('event', ({ event }) => console.error(compact(event)));
+    process.on('SIGINT', interrupted);
     runner.submit(pipeline, input);
 
-    const run = await ended;
+    const run = await ended.finally(() => process.off('SIGINT', interrupted));
     if (!run) return 1;
     if (run.error) console.error(`error ${run.error.code} ${oneLine(run.error.message)}`);
     process.stdout.write(`${JSON.stringify(run.output ?? null)}\n`);

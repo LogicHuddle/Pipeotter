@@ -10,6 +10,20 @@ import { tempDir } from '@pipeotter/testing';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const bin = path.join(repoRoot, 'packages', 'cli', 'bin', 'pipeotter.mjs');
 
+/**
+ * Makes the child take its piped stdin and stderr for a terminal, so keys can be
+ * typed. Unlike a terminal, a paused pipe keeps the process alive; `unref` evens that.
+ */
+const TERMINAL = `data:text/javascript,${encodeURIComponent(`
+  process.stdin.isTTY = process.stderr.isTTY = true;
+  process.stdin.setRawMode = () => process.stdin;
+  process.stdin.on('pause', () => process.stdin.unref());
+  process.stdin.on('resume', () => process.stdin.ref());
+`)}`;
+const CTRL_C = '\x03';
+const CTRL_D = '\x04';
+const NOT_FINISHED = 'the run is not finished. Continue it with: pipeotter start';
+
 const FAILURE = { throw: { code: 'brain_unavailable', message: 'brain is\ndown' } };
 
 /** @param {string} name */
@@ -72,6 +86,20 @@ const FILES = {
     "await tool('publish', {}); return tool('publish', {});",
     "'publish'",
   ),
+  'agents/writer/workflows/careless/workflow.mjs': workflow(
+    'careless',
+    "try { await tool('publish', {}); } catch {} return { carried: 'on' };",
+    "'publish'",
+  ),
+  'agents/writer/workflows/both/workflow.mjs': workflow(
+    'both',
+    "return Promise.all([tool('publish', { n: 1 }), tool('publish', { n: 2 })]);",
+    "'publish'",
+  ),
+  'agents/writer/workflows/wait/workflow.mjs': workflow(
+    'wait',
+    "await new Promise((resolve) => setTimeout(resolve, 60_000)); return {};",
+  ),
   'agents/writer/workflows/title/workflow.mjs': workflow(
     'title',
     "return decide({ question: 'Choose a title', context: {}, returns: z.object({ title: z.string() }) });",
@@ -82,7 +110,7 @@ import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: 'publish',
   description: 'Publishes. Irreversible.',
-  inputSchema: z.object({}),
+  inputSchema: z.object({ n: z.number().optional() }),
   reversible: false, idempotent: false,
   async run() {
     await fs.appendFile(new URL('../../../../published.txt', import.meta.url), 'once\\n');
@@ -112,9 +140,9 @@ async function put(dir, rel, text) {
  * Start the CLI without a terminal. It is killed when the test ends.
  * @param {import('node:test').TestContext} t
  * @param {string[]} args
- * @param {{ replies?: unknown[] }} [options]
+ * @param {{ replies?: unknown[], terminal?: boolean }} [options]
  */
-async function launch(t, args, { replies = [] } = {}) {
+async function launch(t, args, { replies = [], terminal = false } = {}) {
   const script = path.join(await tempDir(), 'mock.json');
   await fs.writeFile(script, JSON.stringify({ maker: replies, checker: [{ approved: false, feedback: 'no' }] }));
   const env = { ...process.env, PIPEOTTER_MOCK_BRAIN: script, PIPEOTTER_LOG: 'error' };
@@ -123,23 +151,30 @@ async function launch(t, args, { replies = [] } = {}) {
   delete env.NODE_TEST_CONTEXT;
   // The flag the bin's own first line passes.
   const node = ['--disable-warning=ExperimentalWarning', bin, ...args];
+  if (terminal) node.unshift('--import', TERMINAL);
   const child = spawn(process.execPath, node, { cwd: repoRoot, env });
-  const out = { stdout: '', stderr: '', code: /** @type {number | null} */ (null) };
+  const out = {
+    stdout: '',
+    stderr: '',
+    code: /** @type {number | null} */ (null),
+    signal: /** @type {string | null} */ (null),
+  };
   for (const name of /** @type {const} */ (['stdout', 'stderr'])) {
     child[name].setEncoding('utf8');
     child[name].on('data', (chunk) => {
       out[name] += chunk;
     });
   }
-  child.stdin.end();
+  if (!terminal) child.stdin.end();
   const closed = new Promise((resolve) => {
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       out.code = code;
+      out.signal = signal;
       resolve(out);
     });
   });
   const stop = async () => {
-    if (out.code === null) child.kill('SIGTERM');
+    if (out.code === null && out.signal === null) child.kill('SIGTERM');
     const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
     await closed;
     clearTimeout(timer);
@@ -154,7 +189,15 @@ async function launch(t, args, { replies = [] } = {}) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
-  return { out, closed, saw, stop };
+  const type = (keys) => child.stdin.write(keys);
+  const signal = (name) => child.kill(name);
+  /** Wait for it to end by itself, but not for ever. */
+  const end = async () => {
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+    await closed;
+    clearTimeout(timer);
+  };
+  return { out, closed, end, saw, stop, type, signal };
 }
 
 /** Run the CLI to its end. */
@@ -382,7 +425,6 @@ test('agent commands in a project root say where to run them', async (t) => {
     ['new', 'tool', 'x'],
     ['new', 'skill', 'x'],
     ['new', 'workflow', 'x'],
-    ['runs'],
     ['trial'],
   ];
   for (const args of commands) {
@@ -393,4 +435,149 @@ test('agent commands in a project root say where to run them', async (t) => {
   for (const rel of ['tools', 'skills', 'workflows', 'bench', 'data']) {
     assert.equal(existsSync(path.join(dir, rel)), false, rel);
   }
+});
+
+test('runs in a project root points to the page, where the step history is', async (t) => {
+  const dir = await project();
+  for (const args of [['runs'], ['runs', 'some-id']]) {
+    const result = await cli(t, [...args, '--dir', dir]);
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, '');
+    assertPlain(result.stderr, 'pipeline runs are shown on the page. Open it with: pipeotter start');
+  }
+  assert.equal(existsSync(path.join(dir, 'data')), false);
+});
+
+test('skill install in a project root creates nothing', async (t) => {
+  const dir = await project();
+  const source = await tempDir();
+  await put(source, 'SKILL.md', '---\nname: helper\ndescription: Helps.\n---\nHelp.\n');
+  const result = await cli(t, ['skill', 'install', source, '--no-convert', '--dir', dir]);
+  assert.equal(result.code, 1);
+  assertPlain(result.stderr, 'run this inside agents/<name>');
+  assert.equal(existsSync(path.join(dir, 'skills')), false);
+});
+
+test('new names the project kinds only in a project', async (t) => {
+  const dir = await project();
+  const inProject = await cli(t, ['new', 'thing', 'x', '--dir', dir]);
+  assert.equal(inProject.code, 1);
+  assertPlain(inProject.stderr, 'expected tool, skill, workflow, agent, or pipeline');
+
+  const inAgent = await cli(t, ['new', 'thing', 'x', '--dir', path.join(dir, 'agents/writer')]);
+  assert.equal(inAgent.code, 1);
+  assertPlain(inAgent.stderr, 'expected tool, skill, or workflow');
+});
+
+test('new writes nothing through a dangling symlink', async (t) => {
+  const dir = await project();
+  const outside = await tempDir();
+  const agent = path.join(dir, 'agents/writer');
+  await fs.mkdir(path.join(agent, 'tools'), { recursive: true });
+  const cases = [
+    { args: ['pipeline', 'shorts'], at: dir, link: 'pipelines/shorts.yaml' },
+    { args: ['tool', 'ping'], at: agent, link: 'tools/ping' },
+  ];
+  for (const { args, at, link } of cases) {
+    await fs.symlink(path.join(outside, 'target'), path.join(at, link));
+    const result = await cli(t, ['new', ...args, '--dir', at]);
+    assert.equal(result.code, 1);
+    assertPlain(result.stderr, `${link} already exists`);
+  }
+  assert.deepEqual(await fs.readdir(outside), []);
+});
+
+/** `run` of a one-step pipeline at a terminal, up to its first sign-off prompt. */
+async function prompted(t, workflowName) {
+  const dir = await project({ 'pipelines/ask.yaml': flow('ask', workflowName) });
+  const running = await launch(t, ['run', 'ask', '--dir', dir], { terminal: true });
+  await running.saw('Sign off publish');
+  return { dir, ...running };
+}
+
+/** The run is left as it was: nothing decided, and a later `run` refuses. */
+async function assertStillOpen(t, dir) {
+  const next = await runPipeline(t, dir, 'ask', { yes: true });
+  assertPlain(next.stderr, 'an earlier run is not finished. Open it with: pipeotter start');
+  assert.equal(await published(dir), 0);
+}
+
+test('at the prompt, y signs and each sign-off is asked anew', async (t) => {
+  const run = await prompted(t, 'publish');
+  run.type('y\r');
+  await run.saw('Sign off publish', 2);
+  assert.equal(await published(run.dir), 1);
+  run.type('y\r');
+  await run.end();
+  assert.equal(run.out.code, 0, run.out.stderr);
+  assert.equal(run.out.stdout, '{"published":true}\n');
+  assert.equal(await published(run.dir), 2);
+});
+
+test('at the prompt, an answer covers only its own question', async (t) => {
+  const run = await prompted(t, 'publish');
+  run.type('y\r');
+  await run.saw('Sign off publish', 2);
+  run.type('n\r');
+  await run.end();
+  assert.equal(run.out.code, 1);
+  assert.match(run.out.stderr, /signoff_denied/);
+  assert.equal(await published(run.dir), 1);
+});
+
+test('at the prompt, Ctrl+D is no', async (t) => {
+  const run = await prompted(t, 'publish');
+  run.type(CTRL_D);
+  await run.end();
+  assert.equal(run.out.code, 1);
+  assert.match(run.out.stderr, /signoff_denied/);
+  assert.equal(await published(run.dir), 0);
+});
+
+test('at the prompt, Ctrl+C decides nothing and leaves the run open', async (t) => {
+  // This workflow carries on after a denial, so a "no" would finish it.
+  const run = await prompted(t, 'careless');
+  run.type(CTRL_C);
+  await run.end();
+  assert.equal(run.out.signal, 'SIGINT', run.out.stderr);
+  assert.equal(run.out.stdout, '');
+  assert.equal(run.out.stderr.split(NOT_FINISHED).length, 2);
+  assert.doesNotMatch(run.out.stderr, /denied/);
+  await assertStillOpen(t, run.dir);
+});
+
+test('a question replaced while it was asked is asked again', async (t) => {
+  const run = await prompted(t, 'both');
+  await run.saw('signoff publish {"n":2}');
+  run.type('y\r');
+  await run.saw('Sign off publish {"n":2}');
+  // The "y" was for the first question, so nothing is signed with it.
+  assert.equal(await published(run.dir), 0);
+  run.type(CTRL_C);
+  await run.end();
+  assert.equal(run.out.signal, 'SIGINT', run.out.stderr);
+});
+
+test('Ctrl+C during a step says the run is not finished', async (t) => {
+  const dir = await project({ 'pipelines/ask.yaml': flow('ask', 'wait') });
+  const run = await launch(t, ['run', 'ask', '--dir', dir]);
+  await run.saw('step one (writer) running');
+  run.signal('SIGINT');
+  await run.end();
+  assert.equal(run.out.signal, 'SIGINT', run.out.stderr);
+  assert.equal(run.out.stdout, '');
+  assert.equal(run.out.stderr.split(NOT_FINISHED).length, 2);
+  await assertStillOpen(t, dir);
+});
+
+test('a single agent takes Ctrl+C at the prompt for no, as before', async (t) => {
+  const dir = await project();
+  const args = ['run', 'publish', '--dir', path.join(dir, 'agents/writer')];
+  const run = await launch(t, args, { terminal: true });
+  await run.saw('Sign off publish');
+  run.type(CTRL_C);
+  await run.end();
+  assert.equal(run.out.code, 1, run.out.stderr);
+  assert.match(run.out.stderr, /signoff_denied/);
+  assert.equal(await published(dir), 0);
 });

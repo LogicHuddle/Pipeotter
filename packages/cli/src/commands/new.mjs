@@ -18,10 +18,10 @@ const PROJECT_KINDS = {
   pipeline: { folder: 'pipelines', template: 'pipeline.yaml.tpl' },
 };
 
-/** @param {string} file */
+/** @param {string} file A link counts, even one that points nowhere. */
 async function exists(file) {
   try {
-    await fs.access(file);
+    await fs.lstat(file);
     return true;
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
@@ -46,7 +46,10 @@ async function render(template, values) {
 export async function newCommand({ dir, kind, name }) {
   const inProject = Object.hasOwn(PROJECT_KINDS, kind);
   if (!inProject && !Object.hasOwn(KINDS, kind)) {
-    console.error('expected tool, skill, workflow, agent, or pipeline');
+    const kinds = (await isProject(dir))
+      ? 'tool, skill, workflow, agent, or pipeline'
+      : 'tool, skill, or workflow';
+    console.error(`expected ${kinds}`);
     return 1;
   }
   if (typeof name !== 'string' || !NAME_RE.test(name)) {
@@ -104,7 +107,14 @@ async function newPipeline(dir, name) {
  */
 async function create(dir, dest, body) {
   await fs.mkdir(path.dirname(dest), { recursive: true });
-  await fs.writeFile(dest, body);
+  try {
+    // Never through a link to somewhere else, and never over a file.
+    await fs.writeFile(dest, body, { flag: 'wx' });
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST') throw err;
+    console.error(`${path.relative(dir, dest)} already exists`);
+    return 1;
+  }
   console.log(`Created ${path.relative(dir, dest)}`);
   return 0;
 }

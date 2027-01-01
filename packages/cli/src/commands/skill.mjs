@@ -3,6 +3,7 @@ import {
   installSkill,
   scaffoldToolFromScript,
 } from '@pipeotter/runtime/internal';
+import { refuseProject } from './inside.mjs';
 
 /**
  * @param {string[]} argv
@@ -42,6 +43,7 @@ async function askConvert(count) {
  * @returns {Promise<number>}
  */
 export async function skillInstallCommand({ dir, source, convert }) {
+  if (await refuseProject(dir)) return 1;
   const installed = await installSkill({ agentDir: dir, source });
   /** @type {Array<{ toolName: string, toolDir: string }>} */
   const scaffolded = [];
