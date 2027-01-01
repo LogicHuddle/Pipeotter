@@ -508,7 +508,7 @@ test('anything that goes wrong before the agent run fails the step', async (t) =
 });
 
 test('an output that cannot be filled fails the run, not a step', async (t) => {
-  const { runner } = await boot(t);
+  const { runner, agents } = await boot(t);
   const { id } = runner.submit(
     pipeline([flow('make', { text: 'x' }, { id: 'make' })], { output: '{{steps.make.output.nope}}' }),
     {},
@@ -517,6 +517,12 @@ test('an output that cannot be filled fails the run, not a step', async (t) => {
 
   assert.deepEqual(run.error, { code: 'step_failed', message: 'output: steps.make.output.nope has no value' });
   assert.equal(run.steps[0].status, 'done');
+
+  runner.retry(id);
+  const again = await until(runner, id, is('failed'));
+  assert.deepEqual(again.error, run.error);
+  assert.deepEqual(again.steps, run.steps);
+  assert.equal(agents.get('maker').runs.list().length, 1);
 });
 
 test('events of the current agent run are passed on with their step', async (t) => {

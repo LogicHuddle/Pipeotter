@@ -51,6 +51,16 @@ test('skips symbolic links', async () => {
   assert.deepEqual(await fs.readdir(dest), ['a.txt']);
 });
 
+test('leaves out saved tool results, but not a deeper results folder', async () => {
+  const dest = await tempDir();
+  const one = await source('one', { 'results/1.txt': '1', 'out/results/x.txt': 'x', 'results.txt': 'r' });
+  const two = await source('two', { 'results/1.txt': '2', 'b.txt': 'b' });
+
+  await copyStepFiles([one, two], dest);
+
+  assert.deepEqual(await contents(dest), { 'b.txt': 'b', 'out/results/x.txt': 'x', 'results.txt': 'r' });
+});
+
 test('the same path from two sources throws and names the file', async () => {
   const dest = await tempDir();
   const one = await source('one', { 'out/a.txt': '1' });

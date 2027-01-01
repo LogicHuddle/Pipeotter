@@ -15,6 +15,8 @@ export async function copyStepFiles(sources, destDir) {
   await fs.mkdir(destDir, { recursive: true });
   for (const { dir } of sources) {
     for (const file of await listFiles(dir)) {
+      // Tool results the agent saved for itself, not files the step made.
+      if (file.path.startsWith('results/')) continue;
       const dest = path.join(destDir, file.path);
       try {
         await fs.mkdir(path.dirname(dest), { recursive: true });
