@@ -102,9 +102,10 @@ const failure = { throw: { code: 'brain_unavailable', message: 'brain is down' }
 /**
  * Start the agents, the store and a runner on a project folder.
  * @param {import('node:test').TestContext} t
- * @param {{ dir?: string, replies?: unknown[], configs?: Record<string, object> }} [options] `configs` is by agent name.
+ * @param {{ dir?: string, replies?: unknown[], configs?: Record<string, object>, saveFails?: (run: object) => boolean }} [options]
+ *   `configs` is by agent name; a save throws when `saveFails` says so.
  */
-async function boot(t, { dir, replies = [], configs = {} } = {}) {
+async function boot(t, { dir, replies = [], configs = {}, saveFails = () => false } = {}) {
   const root = dir ?? (await project());
   const brain = brainOf(replies);
   const agents = new Map();
@@ -122,7 +123,19 @@ async function boot(t, { dir, replies = [], configs = {} } = {}) {
   }
   const apps = [...agents.values()];
   const store = openPipelineStore(path.join(root, 'data', 'pipeotter.db'));
-  const runner = createPipelineRunner({ agents, store });
+  const logged = [];
+  const note = (msg, fields) => logged.push([msg, fields]);
+  const runner = createPipelineRunner({
+    agents,
+    store: {
+      ...store,
+      save(run) {
+        if (saveFails(run)) throw new Error('disk full');
+        store.save(run);
+      },
+    },
+    log: { warn: note, error: note },
+  });
   let stopped = false;
   const stop = async () => {
     if (stopped) return;
@@ -132,7 +145,7 @@ async function boot(t, { dir, replies = [], configs = {} } = {}) {
     store.close();
   };
   t.after(stop);
-  return { dir: root, agents, store, runner, brain, stop };
+  return { dir: root, agents, store, runner, brain, logged, stop };
 }
 
 /**
@@ -162,6 +175,16 @@ function until(runner, id, ready) {
     return ready(run) && run;
   };
   return eventually(look, () => runner.get(id));
+}
+
+/** @param {(run: object) => boolean} match Says yes to the first match only. */
+function once(match) {
+  let used = false;
+  return (run) => {
+    if (used || !match(run)) return false;
+    used = true;
+    return true;
+  };
 }
 
 /** @param {string} status */
@@ -545,11 +568,150 @@ test('events of the current agent run are passed on with their step', async (t) 
 });
 
 test('a listener that throws does not disturb the run', async (t) => {
-  const { runner } = await boot(t, { replies: ['facts', 'the script'] });
+  const { runner, logged } = await boot(t, { replies: ['facts', 'the script'] });
   const bad = () => { throw new Error('bad listener'); };
   runner.on('update', bad);
   runner.on('event', bad);
   const { id } = runner.submit(TWO_ASKS, TOPIC);
 
   assert.equal((await until(runner, id, is('done'))).output, 'the script');
+  assert.ok(logged.length > 0);
+  assert.equal(logged[0][1].message, 'bad listener');
+});
+
+test('a finished step whose result could not be saved is not paid for again', async (t) => {
+  const { runner, brain } = await boot(t, {
+    replies: ['facts', 'the script'],
+    saveFails: once((run) => run.steps[0].status === 'done'),
+  });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const failed = await until(runner, id, is('failed'));
+
+  assert.deepEqual(failed.error, { code: 'step_failed', message: 'could not save the run: disk full' });
+  runner.retry(id);
+  const run = await until(runner, id, is('done'));
+  assert.equal(run.output, 'the script');
+  assert.equal(brain.calls.length, 2);
+  assert.deepEqual(run.steps.map((item) => item.attempts.length), [1, 1]);
+});
+
+test('a run whose end could not be saved can be retried for free', async (t) => {
+  const { runner, brain } = await boot(t, {
+    replies: ['facts', 'the script'],
+    saveFails: once(is('done')),
+  });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const failed = await until(runner, id, is('failed'));
+
+  assert.equal(failed.output, null);
+  runner.retry(id);
+  assert.equal((await until(runner, id, is('done'))).output, 'the script');
+  assert.equal(brain.calls.length, 2);
+});
+
+test('a failure that could not be saved at first keeps its own error', async (t) => {
+  const { runner } = await boot(t, { replies: [failure], saveFails: once(is('failed')) });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const run = await until(runner, id, is('failed'));
+
+  assert.deepEqual(run.error, { code: 'brain_unavailable', message: 'step "research": brain is down' });
+});
+
+test('a run that cannot be saved at all is logged and the next one runs', async (t) => {
+  let broken;
+  const { runner, logged } = await boot(t, {
+    replies: ['facts', 'facts', 'the script'],
+    saveFails: (run) => run.id === broken && run.steps[0].status === 'done',
+  });
+  ({ id: broken } = runner.submit(TWO_ASKS, TOPIC));
+  const next = runner.submit(TWO_ASKS, TOPIC);
+
+  assert.equal((await until(runner, next.id, is('done'))).output, 'the script');
+  assert.deepEqual(logged, [['pipeline run not saved', { runId: broken, message: 'disk full' }]]);
+});
+
+test('a sign-off that could not be saved is still shown, and asked only once', async (t) => {
+  const { runner, agents, logged } = await boot(t, { saveFails: once(is('waiting')) });
+  const { id } = runner.submit(PUBLISH, {});
+  await until(runner, id, is('waiting'));
+
+  assert.equal(logged.length, 1);
+  runner.answer(id, 'signed');
+  const run = await until(runner, id, is('done'));
+  assert.equal(run.steps[0].attempts.length, 1);
+  assert.equal(agents.get('maker').runs.list().length, 1);
+});
+
+test('an update that could not be saved does not fail the step', async (t) => {
+  const { runner, brain } = await boot(t, {
+    replies: ['facts', 'the script'],
+    saveFails: once((run) => run.steps[0].usage.tokens > 0),
+  });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+
+  assert.equal((await until(runner, id, is('done'))).output, 'the script');
+  assert.equal(brain.calls.length, 2);
+});
+
+test('retry goes back to an agent run that is still open', async (t) => {
+  const { runner, agents, store } = await boot(t);
+  const { id } = runner.submit(PUBLISH, {});
+  const { steps } = await until(runner, id, is('waiting'));
+  runner.stop();
+
+  // Without its agent the step fails, while the sign-off stays open.
+  const without = createPipelineRunner({ agents: new Map(), store });
+  without.resume();
+  await until(without, id, is('failed'));
+  without.retry(id);
+  await until(without, id, is('failed'));
+  without.stop();
+
+  const later = createPipelineRunner({ agents, store });
+  t.after(() => later.stop());
+  later.retry(id);
+  const waiting = await until(later, id, is('waiting'));
+  assert.equal(waiting.steps[0].runId, steps[0].runId);
+  assert.equal(waiting.steps[0].error, null);
+  later.answer(id, 'signed');
+  const run = await until(later, id, is('done'));
+
+  assert.deepEqual(run.output, { published: true });
+  assert.deepEqual(run.steps[0].attempts, [steps[0].runId]);
+  assert.equal(agents.get('maker').runs.list().length, 1);
+});
+
+test('a late update from an old attempt is ignored', async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { agents, store, brain } = await boot(t, { replies: [failure, held, 'the script'] });
+  const { runs } = agents.get('researcher');
+  const updates = [];
+  agents.set('researcher', {
+    ...agents.get('researcher'),
+    runs: {
+      ...runs,
+      on(type, fn) {
+        if (type === 'update') updates.push(fn);
+        runs.on(type, fn);
+      },
+    },
+  });
+  const runner = createPipelineRunner({ agents, store });
+  t.after(() => runner.stop());
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const old = (await until(runner, id, is('failed'))).steps[0].runId;
+  runner.retry(id);
+  await until(runner, id, () => brain.calls.length === 2);
+
+  const before = runner.get(id);
+  for (const status of ['waiting', 'failed', 'done']) {
+    updates[0]({ ...runs.get(old), status, output: { answer: 'stale' } });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(runner.get(id), before);
+
+  release('facts');
+  const run = await until(runner, id, is('done'));
+  assert.equal(run.steps[0].output, 'facts');
 });

@@ -81,3 +81,11 @@ test('running it twice gives the same result', async () => {
 
   assert.deepEqual(await contents(dest), { 'a.txt': 'a' });
 });
+
+test('a source folder that was cleaned up is named by its step', async () => {
+  const gone = { id: 'make', dir: path.join(await tempDir(), 'jobs', 'gone') };
+
+  await assert.rejects(copyStepFiles([gone], await tempDir()), {
+    message: 'the files of step "make" are no longer there',
+  });
+});

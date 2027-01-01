@@ -26,10 +26,11 @@ import { fill } from './template.mjs';
  * @property {RunningAgent} agent
  * @property {import('./store.mjs').Usage} earlier Usage of the step's earlier attempts.
  * @property {(ended: AgentRun) => void} resolve
- * @property {(err: unknown) => void} reject
  */
 
 /** @typedef {{ code: string, message: string }} RunError */
+
+const SAVE_AGAIN_MS = 1000;
 
 /**
  * @param {'invalid_input' | 'not_failed' | 'not_waiting' | 'unknown_run'} code
@@ -39,12 +40,17 @@ function codedError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+/** @param {unknown} err */
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * @param {unknown} err
  * @returns {RunError}
  */
 function stepFailed(err) {
-  return { code: 'step_failed', message: err instanceof Error ? err.message : String(err) };
+  return { code: 'step_failed', message: errorMessage(err) };
 }
 
 /**
@@ -96,9 +102,9 @@ function newStepRun({ id, agent, kind, name }) {
  * Run pipelines one at a time and their steps in order, one agent run per
  * step. Every change is saved before it is acted on, so `resume()` can go on
  * after a restart without paying for an agent run twice.
- * @param {{ agents: Map<string, RunningAgent>, store: import('./store.mjs').PipelineStore }} options
+ * @param {{ agents: Map<string, RunningAgent>, store: import('./store.mjs').PipelineStore, log?: import('../store/runs.mjs').Logger }} options
  */
-export function createPipelineRunner({ agents, store }) {
+export function createPipelineRunner({ agents, store, log }) {
   /** @type {{ update: Array<(run: PipelineRun) => void>, event: Array<(payload: { runId: string, stepId: string, event: object }) => void> }} */
   const listeners = { update: [], event: [] };
   /** @type {string[]} Ids of the runs to work on next. */
@@ -107,6 +113,8 @@ export function createPipelineRunner({ agents, store }) {
   let active = null;
   /** @type {Watch | null} */
   let watch = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let saveAgain;
   let stopped = false;
 
   for (const { runs } of agents.values()) {
@@ -125,8 +133,9 @@ export function createPipelineRunner({ agents, store }) {
     for (const fn of [...listeners[type]]) {
       try {
         fn(payload);
-      } catch {
+      } catch (err) {
         // This may be called from inside an agent's queue, which an error would break.
+        log?.warn?.('pipeline listener failed', { message: errorMessage(err) });
       }
     }
   }
@@ -163,21 +172,25 @@ export function createPipelineRunner({ agents, store }) {
    */
   function observe(agentRun) {
     if (!watch || !agentRun || agentRun.id !== watch.step.runId) return;
-    const { run, step, earlier, resolve, reject } = watch;
+    const { run, step, earlier, resolve } = watch;
+    clearTimeout(saveAgain);
+    step.usage = sumUsage([earlier, agentRun.usage]);
+    if (['done', 'failed', 'paused'].includes(agentRun.status)) {
+      watch = null;
+      resolve(agentRun);
+      return;
+    }
+    step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
+    step.waiting = agentRun.waiting;
+    run.status = step.status;
     try {
-      step.usage = sumUsage([earlier, agentRun.usage]);
-      if (['done', 'failed', 'paused'].includes(agentRun.status)) {
-        watch = null;
-        resolve(agentRun);
-        return;
-      }
-      step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
-      step.waiting = agentRun.waiting;
-      run.status = step.status;
       save(run);
     } catch (err) {
-      watch = null;
-      reject(err);
+      // The agent run goes on, so keep following it. One that waits sends no
+      // further update, and its question has to be seen: do not rely on one.
+      log?.warn?.('pipeline run not saved', { runId: run.id, message: errorMessage(err) });
+      saveAgain = setTimeout(() => observe(agentRun), SAVE_AGAIN_MS);
+      saveAgain.unref();
     }
   }
 
@@ -252,8 +265,8 @@ export function createPipelineRunner({ agents, store }) {
     const earlier = step.attempts
       .filter((id) => id !== runId)
       .flatMap((id) => agent.runs.get(id)?.usage ?? []);
-    return new Promise((resolve, reject) => {
-      watch = { run, step, agent, earlier: sumUsage(earlier), resolve, reject };
+    return new Promise((resolve) => {
+      watch = { run, step, agent, earlier: sumUsage(earlier), resolve };
       if (isNew) {
         agent.runs.submit({
           id: runId,
@@ -270,10 +283,9 @@ export function createPipelineRunner({ agents, store }) {
 
   /**
    * Work on one run until it ends or the runner stops.
-   * @param {string} id
+   * @param {PipelineRun} run
    */
-  async function drive(id) {
-    const run = getRun(id);
+  async function drive(run) {
     for (const [index, step] of run.steps.entries()) {
       if (step.status === 'done') continue;
       /** @type {AgentRun | null} */
@@ -309,19 +321,56 @@ export function createPipelineRunner({ agents, store }) {
     save(run);
   }
 
+  /**
+   * Never rejects. Besides a broken store nothing gets past `drive`, so the run
+   * is marked failed with one more save: steps that are done stay done, and
+   * `retry` goes on from there.
+   * @param {string} id
+   */
+  async function work(id) {
+    /** @type {PipelineRun | undefined} */
+    let run;
+    try {
+      run = getRun(id);
+      await drive(run);
+    } catch (err) {
+      if (stopped) return;
+      try {
+        run ??= getRun(id);
+        if (run.status !== 'failed') {
+          run.status = 'failed';
+          run.output = null;
+          run.error = stepFailed(`could not save the run: ${errorMessage(err)}`);
+        }
+        save(run);
+      } catch (again) {
+        log?.error?.('pipeline run not saved', { runId: id, message: errorMessage(again) });
+      }
+    }
+  }
+
   function pump() {
     if (stopped || active) return;
     const id = queue.shift();
     if (!id) return;
     active = id;
-    drive(id)
-      .catch(() => {
-        // Only the store itself can fail here, so there is nowhere to note it.
-      })
-      .then(() => {
-        active = null;
-        pump();
-      });
+    work(id).then(() => {
+      active = null;
+      pump();
+    });
+  }
+
+  /**
+   * Whether the step's agent run has failed for good. If not, it may still be
+   * open or even be done, and a second one could repeat what it does.
+   * @param {StepRun} step
+   */
+  function needsNewRun(step) {
+    if (!step.runId) return true;
+    const agent = agents.get(step.agent);
+    if (!agent) return false; // Cannot tell; the step fails again without its agent.
+    const agentRun = agent.runs.get(step.runId);
+    return !agentRun || ['failed', 'paused'].includes(agentRun.status);
   }
 
   return {
@@ -363,7 +412,8 @@ export function createPipelineRunner({ agents, store }) {
     },
 
     /**
-     * Run the failed step again, and then the steps after it.
+     * Run the failed step again, and then the steps after it. An agent run that
+     * is still open or ended well is taken up again instead of starting another.
      * @param {string} id
      */
     retry(id) {
@@ -372,15 +422,8 @@ export function createPipelineRunner({ agents, store }) {
       const step = run.steps.find((item) => item.status === 'failed');
       if (step) {
         // `attempts` already has the old run id, and `usage` its cost.
-        Object.assign(step, {
-          status: 'pending',
-          runId: null,
-          input: null,
-          output: null,
-          error: null,
-          startedAt: null,
-          finishedAt: null,
-        });
+        if (needsNewRun(step)) Object.assign(step, { runId: null, input: null, startedAt: null });
+        Object.assign(step, { status: 'pending', output: null, error: null, finishedAt: null });
       }
       run.status = 'queued';
       run.error = null;
@@ -422,6 +465,7 @@ export function createPipelineRunner({ agents, store }) {
     stop() {
       stopped = true;
       watch = null;
+      clearTimeout(saveAgain);
     },
   };
 }
