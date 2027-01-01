@@ -753,3 +753,27 @@ test('a run that was stopped writes nothing more and makes no further call', asy
   assert.deepEqual(ctx.events.list(run.id), []);
   assert.deepEqual(ctx.driver.calls, []);
 });
+
+test('a run stopped before a sign-off asks for none', async (t) => {
+  const ctx = await setup(t, noteScript());
+  const run = noteRun('run-no-signoff');
+  insertRun(ctx.store, run);
+  const stopping = new AbortController();
+  const waits = [];
+  const base = makeCtl({ waitFor: (spec) => waits.push(spec) });
+  const ctl = {
+    ...base,
+    signal: stopping.signal,
+    // The last thing a run reports before a tool goes through the gates.
+    emit(event) {
+      base.emit(event);
+      if (event.type === 'tool_call' && event.tool === 'write-note') stopping.abort();
+    },
+  };
+
+  await ctx.executor(run, ctl);
+
+  assert.equal(stopping.signal.aborted, true);
+  assert.deepEqual(waits, []);
+  assert.equal(ctx.events.list(run.id).some((event) => event.type === 'signoff'), false);
+});

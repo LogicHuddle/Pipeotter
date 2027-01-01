@@ -150,6 +150,8 @@ export function createGates({
         );
       }
 
+      // Outside the `try`: a stopped run starts no tool, and that is not a result of the tool.
+      signal?.throwIfAborted();
       try {
         const value = await tool.run({
           args: parsed,

@@ -192,6 +192,7 @@ export function createExecutor({
       bench,
       // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
+        ctl.signal?.throwIfAborted();
         if (schedule && isPreapproved(schedule, tool)) {
           emit({ type: 'signoff', tool, args, preapproved: true, schedule: schedule.name });
           return 'signed';
