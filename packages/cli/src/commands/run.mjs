@@ -178,6 +178,8 @@ function reportSteps(run, seen) {
 
 /** Say that the run is still open, then end the way Ctrl+C ends a program. */
 function interrupted() {
+  // First: dying by a signal would leave the prompt's raw mode on, and with it no echo or Ctrl+C.
+  if (process.stdin.isTTY) process.stdin.setRawMode(false);
   // Written and ended at once: the run must stay as it is, so nothing more may happen.
   fs.writeSync(2, 'the run is not finished. Continue it with: pipeotter start\n');
   process.removeAllListeners('SIGINT');

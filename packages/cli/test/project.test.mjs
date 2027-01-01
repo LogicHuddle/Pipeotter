@@ -13,10 +13,15 @@ const bin = path.join(repoRoot, 'packages', 'cli', 'bin', 'pipeotter.mjs');
 /**
  * Makes the child take its piped stdin and stderr for a terminal, so keys can be
  * typed. Unlike a terminal, a paused pipe keeps the process alive; `unref` evens that.
+ * Every switch of raw mode is noted on stderr.
  */
 const TERMINAL = `data:text/javascript,${encodeURIComponent(`
+  import fs from 'node:fs';
   process.stdin.isTTY = process.stderr.isTTY = true;
-  process.stdin.setRawMode = () => process.stdin;
+  process.stdin.setRawMode = (raw) => {
+    fs.writeSync(2, '<raw ' + raw + '>');
+    return process.stdin;
+  };
   process.stdin.on('pause', () => process.stdin.unref());
   process.stdin.on('resume', () => process.stdin.ref());
 `)}`;
@@ -495,6 +500,11 @@ async function prompted(t, workflowName) {
   return { dir, ...running };
 }
 
+/** The terminal must not be left without echo, line input and Ctrl+C. */
+function assertTerminalRestored(stderr) {
+  assert.equal(stderr.match(/<raw (true|false)>/g)?.at(-1), '<raw false>', stderr);
+}
+
 /** The run is left as it was: nothing decided, and a later `run` refuses. */
 async function assertStillOpen(t, dir) {
   const next = await runPipeline(t, dir, 'ask', { yes: true });
@@ -512,6 +522,7 @@ test('at the prompt, y signs and each sign-off is asked anew', async (t) => {
   assert.equal(run.out.code, 0, run.out.stderr);
   assert.equal(run.out.stdout, '{"published":true}\n');
   assert.equal(await published(run.dir), 2);
+  assertTerminalRestored(run.out.stderr);
 });
 
 test('at the prompt, an answer covers only its own question', async (t) => {
@@ -523,6 +534,7 @@ test('at the prompt, an answer covers only its own question', async (t) => {
   assert.equal(run.out.code, 1);
   assert.match(run.out.stderr, /signoff_denied/);
   assert.equal(await published(run.dir), 1);
+  assertTerminalRestored(run.out.stderr);
 });
 
 test('at the prompt, Ctrl+D is no', async (t) => {
@@ -532,6 +544,7 @@ test('at the prompt, Ctrl+D is no', async (t) => {
   assert.equal(run.out.code, 1);
   assert.match(run.out.stderr, /signoff_denied/);
   assert.equal(await published(run.dir), 0);
+  assertTerminalRestored(run.out.stderr);
 });
 
 test('at the prompt, Ctrl+C decides nothing and leaves the run open', async (t) => {
@@ -543,6 +556,17 @@ test('at the prompt, Ctrl+C decides nothing and leaves the run open', async (t) 
   assert.equal(run.out.stdout, '');
   assert.equal(run.out.stderr.split(NOT_FINISHED).length, 2);
   assert.doesNotMatch(run.out.stderr, /denied/);
+  assertTerminalRestored(run.out.stderr);
+  await assertStillOpen(t, run.dir);
+});
+
+test('SIGINT from outside at the prompt leaves the run open and the terminal restored', async (t) => {
+  const run = await prompted(t, 'careless');
+  run.signal('SIGINT');
+  await run.end();
+  assert.equal(run.out.signal, 'SIGINT', run.out.stderr);
+  assert.equal(run.out.stderr.split(NOT_FINISHED).length, 2);
+  assertTerminalRestored(run.out.stderr);
   await assertStillOpen(t, run.dir);
 });
 
@@ -556,6 +580,7 @@ test('a question replaced while it was asked is asked again', async (t) => {
   run.type(CTRL_C);
   await run.end();
   assert.equal(run.out.signal, 'SIGINT', run.out.stderr);
+  assertTerminalRestored(run.out.stderr);
 });
 
 test('Ctrl+C during a step says the run is not finished', async (t) => {
