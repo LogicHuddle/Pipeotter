@@ -11,15 +11,16 @@
   "exports": {
     ".": "./src/index.mjs"
   },
-  "dependencies": {
-    "zod": "^4.6.7"
-  },
   "files": [
     "src",
     "hooks",
     "LICENSE",
     "NOTICE"
   ],
+  "dependencies": {
+    "@logichuddle/doot-runtime": "0.1.0",
+    "zod": "^4.6.7"
+  },
   "publishConfig": {
     "access": "public"
   }

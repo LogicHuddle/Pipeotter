@@ -6,3 +6,4 @@ bench/
 *.log
 .env
 *.db
+.local-packs/

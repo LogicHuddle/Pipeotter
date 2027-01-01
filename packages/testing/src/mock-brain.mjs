@@ -1,4 +1,4 @@
-import { BrainError } from '../../runtime/src/errors.mjs';
+import { BrainError } from '@logichuddle/doot-runtime/internal';
 
 const USAGE = { inputTokens: 100, outputTokens: 10, costUsd: 0.001 };
 

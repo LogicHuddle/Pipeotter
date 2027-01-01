@@ -11,8 +11,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { BrainError } from '../../runtime/src/errors.mjs';
-import { createLogger } from '../../runtime/src/log.mjs';
+import { BrainError, createLogger } from '@logichuddle/doot-runtime/internal';
 
 const log = createLogger();
 

@@ -24,6 +24,8 @@ jobs:
         run: node packages/cli/bin/doot.mjs validate --dir examples/hello-agent
       - name: Scaffold and validate a new agent
         run: bash scripts/ci-scaffold-check.sh
+      - name: Install a new agent from packed tarballs (as npm users would)
+        run: node scripts/local-agent.mjs create packed-check --dir "$RUNNER_TEMP"
       - name: Docker smoke test
         run: bash docker/smoke.sh
 

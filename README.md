@@ -23,6 +23,20 @@ A new agent has an `AGENT.md` and four folders:
 - `workflows/` — multi-step procedures
 - `trials/` — tests that check the agent behaves
 
+## Use Doot from a local clone (no npm publish)
+
+To build agents against your local copy of Doot before (or without) publishing, run these from the Doot repo:
+
+```sh
+npm install
+npm run local:create -- my-agent --dir ~/agents   # creates ~/agents/my-agent
+cd ~/agents/my-agent
+npx doot doctor
+npx doot dev
+```
+
+`local:create` packs every Doot package into `.local-packs/` (exactly what npm would ship), scaffolds the agent, points its Doot dependencies at those files, installs and validates it. After you change Doot, refresh an agent with `npm run local:update -- --dir ~/agents/my-agent`.
+
 ## Bench cleanup and scheduled runs
 
 `bench.keepDays` and `schedules` live in `agent.config.mjs`:
