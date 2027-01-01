@@ -169,6 +169,8 @@ export async function start({
   let sweepTimer = null;
   /** @type {ReturnType<typeof createClock>} */
   let clock;
+  /** @type {import('./store/runs.mjs').Runs | undefined} */
+  let runs;
 
   try {
     const bench = createBench({ root: String(config.benchDir) });
@@ -191,7 +193,7 @@ export async function start({
       log,
     });
     const runsConfig = /** @type {{ concurrency: number, maxQueue: number }} */ (config.runs);
-    const runs = createRuns({
+    runs = createRuns({
       store,
       concurrency: runsConfig.concurrency,
       maxQueue: runsConfig.maxQueue,
@@ -257,6 +259,7 @@ export async function start({
       if (stopped) return;
       stopped = true;
       if (server) await closeServer(server);
+      runs.stop();
       clock.stop();
       if (sweepTimer) clearInterval(sweepTimer);
       store.close();
@@ -273,6 +276,7 @@ export async function start({
     return { url, app, runs, agent, events, benchRoot: String(config.benchDir), stop };
   } catch (err) {
     if (sweepTimer) clearInterval(sweepTimer);
+    runs?.stop();
     clock?.stop();
     if (server) {
       await closeServer(server).catch(() => {});

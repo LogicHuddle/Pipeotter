@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { mockBrain, tempDir } from '@pipeotter/testing';
 import { startProject } from '../src/index.mjs';
@@ -46,6 +47,17 @@ const MAKER_FILES = {
     "tools: ['publish'],",
     "return tool('publish', {});",
   ),
+  'workflows/slow/workflow.mjs': workflow('slow', "tools: ['slow'],", "return tool('slow', {});"),
+  'tools/slow/tool.mjs': `
+import { defineTool, z } from '@pipeotter/runtime';
+export default defineTool({
+  name: 'slow',
+  description: 'Waits until the test lets it go on.',
+  inputSchema: z.object({}),
+  reversible: true, idempotent: true,
+  async run() { await globalThis.slowTool(); return { waited: true }; },
+});
+`,
   'workflows/title/workflow.mjs': workflow(
     'title',
     '',
@@ -85,6 +97,7 @@ steps:
 `,
   'files.yaml': flow('files', 'files'),
   'publish.yaml': flow('publish', 'publish'),
+  'slow.yaml': flow('slow', 'slow'),
   'title.yaml': flow('title', 'title'),
 };
 
@@ -161,8 +174,8 @@ test('serves the page and describes the project', async (t) => {
   const { body } = await app.json('/api/project');
   assert.equal(body.name, 'demo');
   assert.deepEqual(body.agents, ['maker', 'writer']);
-  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish', 'title', 'write']);
-  assert.deepEqual(body.pipelines[3], {
+  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish', 'slow', 'title', 'write']);
+  assert.deepEqual(body.pipelines[4], {
     name: 'write',
     description: 'Writes about a topic',
     input: { topic: 'What it is about' },
@@ -397,19 +410,192 @@ test('a project with problems does not start', async () => {
   assert.equal(existsSync(path.join(dir, 'data')), false);
 });
 
-test('a taken port stops everything that had started', async (t) => {
+/** A port that was free a moment ago, or one that is taken until the test ends. */
+async function freePort(t, { taken = false } = {}) {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  if (taken) t.after(() => server.close());
+  else await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** @param {() => unknown} look */
+async function eventually(look) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const found = await look();
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+/** Make the `slow` tool wait; each call adds the function that lets it go on. */
+function holdSlowTool(t) {
+  const calls = [];
+  globalThis.slowTool = () => new Promise((resolve) => calls.push(resolve));
+  t.after(() => delete globalThis.slowTool);
+  return calls;
+}
+
+const DATABASES = ['data/pipeotter.db', 'data/agents/maker/pipeotter.db', 'data/agents/writer/pipeotter.db'];
+// Closing the last connection of a database removes its write-ahead log.
+const isOpen = (dir, rel) => existsSync(path.join(dir, `${rel}-wal`));
+
+test('a taken port starts nothing', async (t) => {
   const dir = await makeProject();
-  const other = net.createServer();
-  await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
-  t.after(() => other.close());
-  const { port } = other.address();
+  const port = await freePort(t, { taken: true });
 
   await assert.rejects(startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} }), {
     code: 'EADDRINUSE',
   });
-  // Closing the last connection of a database removes its write-ahead log.
-  for (const rel of ['data/pipeotter.db', 'data/agents/maker/pipeotter.db', 'data/agents/writer/pipeotter.db']) {
-    assert.ok(existsSync(path.join(dir, rel)), rel);
-    assert.equal(existsSync(path.join(dir, `${rel}-wal`)), false, `${rel} is still open`);
+  assert.equal(existsSync(path.join(dir, 'data')), false);
+});
+
+test('a failed start does not run the work a stopped project left', async (t) => {
+  const calls = holdSlowTool(t);
+  const first = await boot(t);
+  const id = await first.submit('slow', {});
+  await eventually(() => calls.length === 1);
+  await first.stop();
+  const port = await freePort(t, { taken: true });
+  const options = { dir: first.dir, drivers: [mockBrain()], env: {} };
+
+  await assert.rejects(startProject({ ...options, config: { port } }), { code: 'EADDRINUSE' });
+  assert.equal(calls.length, 1);
+  // The run that was in flight ends now; nothing may throw.
+  calls[0]();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  const app = await boot(t, { dir: first.dir });
+  await eventually(() => calls.length === 2);
+  calls[1]();
+  assert.deepEqual((await app.until(id, 'done')).output, { waited: true });
+});
+
+/** Hold the second read of an agent's AGENT.md, which is the one its start makes. */
+function holdAgent(t, name) {
+  const readFile = fs.readFile;
+  let reads = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  t.mock.method(fs, 'readFile', async (file, ...rest) => {
+    if (String(file).endsWith(path.join(name, 'AGENT.md')) && ++reads === 2) await gate;
+    return readFile(file, ...rest);
+  });
+  return release;
+}
+
+test('answers 503 until the project has started', async (t) => {
+  const dir = await makeProject();
+  const release = holdAgent(t, 'writer');
+  const port = await freePort(t);
+  const url = `http://127.0.0.1:${port}`;
+  const starting = startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} });
+  t.after(async () => (await starting).stop());
+
+  const early = await eventually(() => fetch(`${url}/api/project`).catch(() => null));
+  assert.equal(early.status, 503);
+  assert.equal((await early.json()).error, 'starting');
+  release();
+  await starting;
+  assert.equal((await fetch(`${url}/api/project`)).status, 200);
+});
+
+test('an agent that fails to start stops the others and frees the port', async (t) => {
+  const dir = await makeProject();
+  const port = await freePort(t);
+  // `writer` starts after `maker`, and cannot make its folder.
+  await fs.mkdir(path.join(dir, 'data/agents'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'data/agents/writer'), '');
+
+  await assert.rejects(startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} }), {
+    code: 'EEXIST',
+  });
+  assert.ok(existsSync(path.join(dir, 'data/agents/maker/pipeotter.db')));
+  assert.equal(isOpen(dir, 'data/agents/maker/pipeotter.db'), false);
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
+});
+
+test('stop attempts every close and then reports the first failure', async (t) => {
+  const dir = await makeProject();
+  const app = await startProject({ dir, drivers: [mockBrain()], listen: false, env: {} });
+  assert.ok(DATABASES.every((rel) => isOpen(dir, rel)));
+  const close = DatabaseSync.prototype.close;
+  let closes = 0;
+  t.mock.method(DatabaseSync.prototype, 'close', function failFirst() {
+    close.call(this);
+    closes += 1;
+    if (closes === 1) throw new Error('cannot close');
+  });
+
+  await assert.rejects(app.stop(), /cannot close/);
+  assert.equal(closes, DATABASES.length);
+  assert.deepEqual(DATABASES.filter((rel) => isOpen(dir, rel)), []);
+  // The failure is reported again, not hidden, by the cleanup's second call.
+  await assert.rejects(app.stop(), /cannot close/);
+});
+
+test('a run folder that is not there yet is empty while the agent run is open', async (t) => {
+  const calls = holdSlowTool(t);
+  const app = await boot(t);
+  const id = await app.submit('slow', {});
+  await eventually(() => calls.length === 1);
+  const { steps } = (await app.json(`/api/pipeline-runs/${id}`)).body;
+  await fs.rm(path.join(app.dir, 'data/agents/maker/bench/jobs', steps[0].runId), { recursive: true });
+
+  const files = await app.json(`/api/pipeline-runs/${id}/steps/one/files`);
+  assert.deepEqual([files.status, files.body], [200, { files: [] }]);
+  calls[0]();
+  await app.until(id, 'done');
+});
+
+test('a run folder swapped for a link elsewhere is not served', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('files', {});
+  const run = await app.until(id, 'done');
+  const folder = path.join(app.dir, 'data/agents/maker/bench/jobs', run.steps[0].runId);
+  await fs.rm(folder, { recursive: true });
+  await fs.symlink(path.join(app.dir, 'agents/maker'), folder, 'junction');
+  const step = `/api/pipeline-runs/${id}/steps/one`;
+
+  for (const route of [`${step}/files`, `${step}/file?path=AGENT.md`]) {
+    assert.deepEqual(code(await app.json(route)), [410, 'files_expired']);
   }
+});
+
+test('a listing that fails for another reason is a logged 500', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('files', {});
+  const run = await app.until(id, 'done');
+  const locked = path.join(app.dir, 'data/agents/maker/bench/jobs', run.steps[0].runId, 'out');
+  const route = `/api/pipeline-runs/${id}/steps/one/files`;
+  const logged = [];
+  await fs.chmod(locked, 0o000);
+  t.mock.method(process.stderr, 'write', (line) => logged.push(String(line)));
+  // Put back here: the temp folder is removed before later `after` hooks run.
+  const res = await app.json(route).finally(() => fs.chmod(locked, 0o755));
+  t.mock.restoreAll();
+  assert.deepEqual(code(res), [500, 'internal']);
+  assert.equal(res.body.message, 'internal error');
+  const entry = JSON.parse(logged.find((line) => line.includes('request failed')));
+  assert.equal(entry.level, 'error');
+  assert.equal(entry.path, route);
+  assert.match(entry.message, /EACCES/);
+});
+
+test('the env given decides the host', async (t) => {
+  const before = process.env.PIPEOTTER_HOST;
+  process.env.PIPEOTTER_HOST = '0.0.0.0';
+  t.after(() => {
+    if (before === undefined) delete process.env.PIPEOTTER_HOST;
+    else process.env.PIPEOTTER_HOST = before;
+  });
+
+  const app = await boot(t);
+  assert.match(app.url, /^http:\/\/127\.0\.0\.1:/);
+  assert.equal(app.project.config.host, '127.0.0.1');
 });

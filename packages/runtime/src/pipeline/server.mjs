@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
-import { listFiles } from '../bench/archive.mjs';
+import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
 
 const pageHtml = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
@@ -46,9 +46,10 @@ function sendExpired(res) {
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
+ * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, agents, runner, pulse }) {
+export function createProjectServer({ project, agents, runner, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -102,10 +103,11 @@ export function createProjectServer({ project, agents, runner, pulse }) {
       // A run folder swapped for a link must not lead out of the bench.
       if (!dir.startsWith(root + path.sep)) return null;
       return { dir, files: await listFiles(dir) };
-    } catch {
-      // The folder appears when the agent run starts.
+    } catch (err) {
+      if (!isGone(err)) throw err;
+      // An agent run that is still open may not have made its folder yet.
       const status = agent.runs.get(runId)?.status;
-      return !status || status === 'queued' ? none : null;
+      return ['done', 'failed', 'paused'].includes(String(status)) ? null : none;
     }
   }
 
@@ -225,7 +227,7 @@ export function createProjectServer({ project, agents, runner, pulse }) {
     pulse.handler(req, res);
   });
 
-  app.use((err, _req, res, next) => {
+  app.use((err, req, res, next) => {
     if (res.headersSent) {
       next(err);
       return;
@@ -241,6 +243,7 @@ export function createProjectServer({ project, agents, runner, pulse }) {
       sendError(res, status, 'invalid_body', status === 413 ? 'body too large' : 'invalid request body');
       return;
     }
+    log?.error?.('request failed', { method: req.method, path: req.path, message: String(err?.message ?? err) });
     sendError(res, 500, 'internal', 'internal error');
   });
 

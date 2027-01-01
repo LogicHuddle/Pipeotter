@@ -112,9 +112,10 @@ async function loadName(dir, problems) {
 /**
  * @param {string} dir
  * @param {string[]} problems
+ * @param {NodeJS.ProcessEnv} env
  * @returns {Promise<Project['config']>}
  */
-async function loadProjectConfig(dir, problems) {
+async function loadProjectConfig(dir, problems, env) {
   const file = path.join(dir, 'pipeotter.config.mjs');
   let config = { host: '127.0.0.1', port: 3000 };
   const report = (/** @type {unknown} */ err) => {
@@ -136,7 +137,7 @@ async function loadProjectConfig(dir, problems) {
       report(err);
     }
   }
-  if (process.env.PIPEOTTER_HOST) config.host = process.env.PIPEOTTER_HOST;
+  if (env.PIPEOTTER_HOST) config.host = env.PIPEOTTER_HOST;
   return config;
 }
 
@@ -418,9 +419,10 @@ async function loadPipelines(project) {
 /**
  * Load a project folder. Content problems are collected on `problems` and do not throw.
  * @param {string} dir
+ * @param {{ env?: NodeJS.ProcessEnv }} [options]
  * @returns {Promise<Project>}
  */
-export async function loadProject(dir) {
+export async function loadProject(dir, { env = process.env } = {}) {
   const resolved = path.resolve(dir);
   /** @type {string[]} */
   const problems = [];
@@ -428,7 +430,7 @@ export async function loadProject(dir) {
   const project = {
     dir: resolved,
     name: await loadName(resolved, problems),
-    config: await loadProjectConfig(resolved, problems),
+    config: await loadProjectConfig(resolved, problems, env),
     agents: new Map(),
     pipelines: new Map(),
     problems,

@@ -177,7 +177,11 @@ export function createExecutor({
    * @param {import('../store/runs.mjs').RunCtl} ctl
    */
   return async function execute(run, ctl) {
-    const emit = (event) => ctl.emit(events.append(run.id, { ...event, runId: run.id }));
+    // The signal aborts when the runs stop. The store is closed after that.
+    const emit = (event) => {
+      if (ctl.signal?.aborted) return;
+      ctl.emit(events.append(run.id, { ...event, runId: run.id }));
+    };
     const benchDir = run.chatId
       ? await bench.forChat(run.chatId)
       : await bench.forJob(run.id);
@@ -201,7 +205,18 @@ export function createExecutor({
       },
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
-    const journal = createJournal(store, run.id);
+    const entries = createJournal(store, run.id);
+    /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
+    const journal = {
+      replay(kind, key) {
+        ctl.signal?.throwIfAborted();
+        return entries.replay(kind, key);
+      },
+      record(kind, key, value) {
+        ctl.signal?.throwIfAborted();
+        entries.record(kind, key, value);
+      },
+    };
     /** Fast-role calls count toward the caps but never tick iterations. */
     const charge = (usage) => {
       caps.charge(usage);
@@ -386,7 +401,8 @@ export function createExecutor({
       const answer = workflowAnswer(name, result);
       if (answer) {
         emit({ type: 'answer', text: answer });
-        if (typeof run.chatId === 'string' && (result.status === 'done' || result.status === 'failed')) {
+        const ended = result.status === 'done' || result.status === 'failed';
+        if (typeof run.chatId === 'string' && ended && !ctl.signal?.aborted) {
           recordExchange(run.chatId, text ?? `Run workflow ${name}`, answer);
         }
       }

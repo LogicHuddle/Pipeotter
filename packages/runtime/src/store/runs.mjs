@@ -62,6 +62,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * @property {(opts?: { limit?: number, source?: RunSource | 'jobs' }) => Run[]} list
  * @property {(type: string, fn: (payload: *) => void) => void} on
  * @property {() => void} resumeAll
+ * @property {() => void} stop Call before closing the store.
  */
 
 /**
@@ -185,6 +186,10 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
   const listeners = new Map();
   let pumping = false;
   let pumpQueued = false;
+  /** Once true, nothing here touches the store again. */
+  let stopped = false;
+  /** @type {Map<string, AbortController>} Of the runs being executed. */
+  const controllers = new Map();
 
   const countStatus = db.prepare('SELECT COUNT(*) AS n FROM runs WHERE status = ?');
   const countRunningStmt = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'");
@@ -267,6 +272,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
    * @param {unknown} err
    */
   function failInternal(id, err) {
+    if (stopped) return;
     const message = errorMessage(err);
     log?.error?.('run failed', { runId: id, message });
     finish(id, {
@@ -281,6 +287,8 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
    * @param {RunResult | null | undefined} result
    */
   function finish(id, result) {
+    // The row stays open, so `resumeAll` takes the run up again.
+    if (stopped) return;
     const now = iso();
     markFinished.run(
       result?.status ?? 'failed',
@@ -290,6 +298,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
       id,
     );
     waiters.delete(id);
+    controllers.delete(id);
     notify(id);
     pump();
   }
@@ -300,8 +309,11 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
    */
   function createCtl(runId) {
     const controller = new AbortController();
+    controllers.set(runId, controller);
     return {
       waitFor({ kind, question, payload = null }) {
+        // Never answered: the run goes no further.
+        if (stopped) return new Promise(() => {});
         return new Promise((resolve) => {
           waiters.set(runId, resolve);
           markWaiting.run(JSON.stringify({ kind, question, payload }), iso(), runId);
@@ -310,14 +322,17 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
         });
       },
       setSession(sessionId) {
+        if (stopped) return;
         saveSession.run(sessionId, iso(), runId);
         notify(runId);
       },
       saveCaps(snapshot) {
+        if (stopped) return;
         saveCapsStmt.run(JSON.stringify(snapshot), iso(), runId);
         notify(runId);
       },
       emit(event) {
+        if (stopped) return;
         emitTo('emit', event);
       },
       signal: controller.signal,
@@ -351,7 +366,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
     }
     pumping = true;
     try {
-      while (countRunning() < concurrency) {
+      while (!stopped && countRunning() < concurrency) {
         const queued = nextQueued.get();
         if (!queued) break;
         start(queued);
@@ -414,6 +429,11 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
       const list = listeners.get(type) ?? [];
       list.push(fn);
       listeners.set(type, list);
+    },
+
+    stop() {
+      stopped = true;
+      for (const controller of controllers.values()) controller.abort();
     },
 
     resumeAll() {

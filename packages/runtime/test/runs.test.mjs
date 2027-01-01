@@ -662,3 +662,61 @@ test('pipeline is a run source and counts as a job', (t) => {
   assert.deepEqual(runs.list({ source: 'jobs' }).map((run) => run.id), [id]);
   assert.deepEqual(runs.list({ source: 'pipeline' }).map((run) => run.id), [id]);
 });
+
+test('a stopped queue leaves the store alone, and the next one picks the run up', async (t) => {
+  const file = tempDb();
+  const store = openStore(file);
+  /** @type {import('../src/store/runs.mjs').RunCtl | undefined} */
+  let ctl;
+  /** @type {Array<{ resolve: Function, reject: Function }>} */
+  const ends = [];
+  const seen = [];
+  const errors = [];
+  const runs = createRuns({
+    store,
+    concurrency: 2,
+    maxQueue: 20,
+    log: { ...log, error: (msg) => errors.push(msg) },
+    execute(_run, given) {
+      ctl = given;
+      return new Promise((resolve, reject) => ends.push({ resolve, reject }));
+    },
+  });
+  const first = runs.submit({ kind: 'skill', name: 'a', source: 'api' }).id;
+  const second = runs.submit({ kind: 'skill', name: 'b', source: 'api' }).id;
+  runs.on('update', () => seen.push('update'));
+  runs.on('emit', () => seen.push('emit'));
+
+  runs.stop();
+  store.close();
+
+  assert.equal(ctl.signal.aborted, true);
+  ctl.saveCaps({ costUsd: 1 });
+  ctl.setSession('s');
+  ctl.emit({ type: 'answer' });
+  const asked = ctl.waitFor({ kind: 'input', question: 'q' });
+  ends[0].resolve({ status: 'done' });
+  ends[1].reject(new Error('too late'));
+  // A rejection nobody handles would fail this test.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await Promise.race([asked, 'unanswered']), 'unanswered');
+  assert.deepEqual(seen, []);
+  assert.deepEqual(errors, []);
+
+  const again = openStore(file);
+  t.after(() => again.close());
+  const started = [];
+  const next = createRuns({
+    store: again,
+    concurrency: 2,
+    maxQueue: 20,
+    log,
+    execute(run) {
+      started.push(run.id);
+      return { status: 'done' };
+    },
+  });
+  next.resumeAll();
+  await until(() => next.get(second).status === 'done', 'the second run');
+  assert.deepEqual(started, [first, second]);
+});

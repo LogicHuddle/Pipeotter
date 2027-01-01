@@ -1,6 +1,8 @@
 import path from 'node:path';
+import express from 'express';
 import { AgentInvalid } from '../errors.mjs';
 import { createPulse } from '../http/pulse.mjs';
+import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
 import { closeServer, listen, resolveDrivers, start } from '../start.mjs';
 import { loadProject } from './load.mjs';
@@ -10,7 +12,8 @@ import { openPipelineStore } from './store.mjs';
 
 /**
  * Boot a project in one process: every agent, the pipeline runner and one HTTP
- * server. All history is kept under `<project>/data/`.
+ * server. All history is kept under `<project>/data/`. The port is taken before
+ * anything starts, and requests get 503 until everything has.
  *
  * @param {object} [options]
  * @param {string} [options.dir]
@@ -27,7 +30,7 @@ export async function startProject({
   listen: shouldListen = true,
   env = process.env,
 } = {}) {
-  const project = await loadProject(dir);
+  const project = await loadProject(dir, { env });
   if (project.problems.length > 0) throw new AgentInvalid(project.problems);
   const host = env.PIPEOTTER_HOST || override.host || project.config.host;
   const port = override.port ?? project.config.port;
@@ -43,18 +46,42 @@ export async function startProject({
   /** @type {import('node:http').Server | null} */
   let server = null;
 
+  /** Attempt every close, then report the first that failed. */
   async function shutDown() {
-    if (server) await closeServer(server);
-    runner?.stop();
-    for (const agent of agents.values()) await agent.stop();
-    store?.close();
+    const closers = [
+      () => server && closeServer(server),
+      () => runner?.stop(),
+      ...[...agents.values()].map((agent) => agent.stop),
+      () => store?.close(),
+    ];
+    /** @type {{ err: unknown } | undefined} */
+    let failed;
+    for (const close of closers) {
+      try {
+        await close();
+      } catch (err) {
+        failed ??= { err };
+      }
+    }
+    if (failed) throw failed.err;
   }
 
   /** @type {Promise<void> | undefined} */
   let stopping;
   const stop = () => (stopping ??= shutDown());
 
+  const app = express();
+  app.disable('x-powered-by');
+  let ready = false;
+  app.use((_req, res, next) => {
+    if (ready) next();
+    else sendError(res, 503, 'starting', 'the project is still starting');
+  });
+
   try {
+    // First, so that a port that is taken starts no agent and no work.
+    if (shouldListen) server = await listen(app, port, host);
+
     for (const name of project.agents.keys()) {
       const home = path.join(data, 'agents', name);
       agents.set(
@@ -71,15 +98,16 @@ export async function startProject({
     }
     store = openPipelineStore(path.join(data, 'pipeotter.db'));
     // The runner follows the agents it is given here, so the map has to be full.
-    runner = createPipelineRunner({ agents, store, log: createLogger() });
+    const log = createLogger();
+    runner = createPipelineRunner({ agents, store, log });
 
     // The page loads a run itself, so there is nothing to replay on connect.
     const pulse = createPulse({ events: /** @type {*} */ ({ list: () => [] }) });
     runner.on('update', (run) => pulse.send({ type: 'pipeline', runId: run.id, run }));
     runner.on('event', (event) => pulse.send({ type: 'step', ...event }));
 
-    const app = createProjectServer({ project, agents, runner, pulse });
-    if (shouldListen) server = await listen(app, port, host);
+    app.use(createProjectServer({ project, agents, runner, pulse, log }));
+    ready = true;
     runner.resume();
 
     const address = server?.address();

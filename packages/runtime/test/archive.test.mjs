@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -26,6 +27,21 @@ test('listFiles skips symlinks and .active', async (t) => {
     { path: 'b.txt', size: 2 },
     { path: 'sub/a.txt', size: 1 },
   ]);
+});
+
+test('listFiles skips a folder that vanishes during the listing', async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
+  fs.mkdirSync(path.join(dir, 'gone'));
+  const readdir = fsp.readdir;
+  t.mock.method(fsp, 'readdir', (target, options) => {
+    if (String(target).endsWith('gone')) fs.rmSync(target, { recursive: true, force: true });
+    return readdir(target, options);
+  });
+
+  assert.deepEqual(await listFiles(dir), [{ path: 'a.txt', size: 1 }]);
+  await assert.rejects(listFiles(path.join(dir, 'gone')), { code: 'ENOENT' });
 });
 
 test('tarGz round-trips', async (t) => {

@@ -735,3 +735,21 @@ test('executor run usage includes triage cost', async (t) => {
   assert.equal(saved[0].iterations, 0);
   assert.equal(ctl.emitted.find((e) => e.type === 'cost')?.costUsd, saved[0].costUsd);
 });
+
+test('a run that was stopped writes nothing more and makes no further call', async (t) => {
+  const ctx = await setup(t, noteScript(), {
+    schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', preapprove: 'all' }],
+  });
+  const run = noteRun('run-stopped');
+  insertRun(ctx.store, run);
+  const stopping = new AbortController();
+  const ctl = { ...makeCtl(), signal: stopping.signal };
+  stopping.abort();
+
+  const result = await ctx.executor(run, ctl);
+
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(ctl.emitted, []);
+  assert.deepEqual(ctx.events.list(run.id), []);
+  assert.deepEqual(ctx.driver.calls, []);
+});
