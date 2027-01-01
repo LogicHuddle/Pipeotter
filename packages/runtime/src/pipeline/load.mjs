@@ -1,0 +1,398 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
+import { loadAgent } from '../loader/index.mjs';
+import { validateAgent } from '../loader/validate.mjs';
+import { findRefs } from './template.mjs';
+
+const NAME = /^[a-z][a-z0-9-]{0,63}$/;
+const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
+const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
+const STEP_KEYS = ['id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'files'];
+const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
+
+/** @typedef {import('../loader/index.mjs').Agent} Agent */
+
+/**
+ * @typedef {Object} Step
+ * @property {string} id
+ * @property {string} agent
+ * @property {'ask' | 'skill' | 'workflow'} kind
+ * @property {string | null} name The skill or workflow.
+ * @property {unknown} input Unfilled `ask` text, `task` text or workflow input.
+ * @property {string[]} files
+ */
+
+/**
+ * @typedef {Object} Pipeline
+ * @property {string} name
+ * @property {string} description
+ * @property {Record<string, string>} input
+ * @property {Step[]} steps
+ * @property {string} output
+ */
+
+/**
+ * @typedef {Object} Project
+ * @property {string} dir
+ * @property {string} name
+ * @property {{ host: string, port: number }} config
+ * @property {Map<string, Agent>} agents
+ * @property {Map<string, Pipeline>} pipelines Only those without problems.
+ * @property {string[]} problems
+ * @property {string[]} warnings
+ */
+
+/** @param {unknown} err */
+function errorText(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isMapping(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** @param {unknown} value */
+function isText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * @param {string} dir
+ * @returns {Promise<import('node:fs').Dirent[]>}
+ */
+async function entries(dir) {
+  try {
+    const found = await fs.readdir(dir, { withFileTypes: true });
+    return found.sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return [];
+    throw err;
+  }
+}
+
+/**
+ * @param {string} dir
+ * @returns {Promise<boolean>}
+ */
+export async function isProject(dir) {
+  try {
+    return (await fs.stat(path.join(dir, 'pipelines'))).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {string} dir
+ * @param {string[]} problems
+ * @returns {Promise<string>}
+ */
+async function loadName(dir, problems) {
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
+    if (isText(pkg?.name)) return pkg.name;
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
+      problems.push(`package.json: ${errorText(err)}`);
+    }
+  }
+  return path.basename(dir);
+}
+
+/**
+ * @param {string} dir
+ * @param {string[]} problems
+ * @returns {Promise<Project['config']>}
+ */
+async function loadProjectConfig(dir, problems) {
+  const file = path.join(dir, 'pipeotter.config.mjs');
+  let config = { host: '127.0.0.1', port: 3000 };
+  try {
+    const { mtimeMs } = await fs.stat(file);
+    const mod = await import(`${pathToFileURL(file).href}?v=${mtimeMs}`);
+    config = { ...config, ...mod.default };
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
+      problems.push(`pipeotter.config.mjs: ${errorText(err)}`);
+    }
+  }
+  if (process.env.PIPEOTTER_HOST) config.host = process.env.PIPEOTTER_HOST;
+  return config;
+}
+
+/**
+ * @param {Project} project
+ */
+async function loadAgents(project) {
+  for (const entry of await entries(path.join(project.dir, 'agents'))) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const prefix = `agents/${entry.name}: `;
+    if (!NAME.test(entry.name)) project.problems.push(`${prefix}name must match ${NAME}`);
+    try {
+      const agent = await loadAgent(path.join(project.dir, 'agents', entry.name));
+      project.agents.set(entry.name, agent);
+      // Without a readable AGENT.md, validation would only repeat that in other words.
+      const unread = agent.problems.some((problem) => problem.startsWith('AGENT.md'));
+      const result = unread ? { problems: agent.problems, warnings: [] } : validateAgent(agent);
+      project.problems.push(...result.problems.map((problem) => prefix + problem));
+      project.warnings.push(...result.warnings.map((warning) => prefix + warning));
+    } catch (err) {
+      project.problems.push(prefix + errorText(err));
+    }
+  }
+}
+
+/**
+ * @typedef {Object} Known What a reference may point to at one place in a pipeline.
+ * @property {Record<string, string> | null} input Null when `input` itself is wrong.
+ * @property {Set<string>} earlier Ids of the steps that have run by then.
+ */
+
+/**
+ * @param {unknown} value
+ * @param {Known} known
+ * @param {(problem: string) => void} report
+ */
+function checkRefs(value, known, report) {
+  for (const ref of findRefs(value)) {
+    const [root, name, field] = ref.split('.');
+    if (root === 'input' && name) {
+      const declared = known.input;
+      if (declared && (ref !== `input.${name}` || !Object.hasOwn(declared, name))) {
+        report(`"${ref}" is not in input`);
+      }
+    } else if (root === 'steps' && name) {
+      if (!known.earlier.has(name)) report(`"${ref}" is not an earlier step`);
+      else if (field !== 'output') report(`"${ref}" must be steps.${name}.output`);
+    } else {
+      report(`"${ref}" must start with input. or steps.`);
+    }
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} value
+ * @param {string[]} allowed
+ * @param {(problem: string) => void} report
+ * @returns {boolean} Whether there was an unknown key, which may be a misspelled one.
+ */
+function checkKeys(value, allowed, report) {
+  const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
+  for (const key of unknown) report(`unknown key "${key}"`);
+  return unknown.length > 0;
+}
+
+/**
+ * @param {Record<string, unknown>} raw
+ * @param {boolean} misspelled
+ * @param {Project} project
+ * @param {(problem: string) => void} report
+ * @returns {Pick<Step, 'kind' | 'name' | 'input'> | null}
+ */
+function readWork(raw, misspelled, project, report) {
+  const kinds = KINDS.filter((kind) => Object.hasOwn(raw, kind));
+  if (kinds.length !== 1) {
+    if (!(misspelled && kinds.length === 0)) report('use exactly one of ask, skill or workflow');
+    return null;
+  }
+  const [kind] = kinds;
+  if (kind !== 'skill' && Object.hasOwn(raw, 'task')) report('task only goes with skill');
+  if (kind !== 'workflow' && Object.hasOwn(raw, 'input')) report('input only goes with workflow');
+
+  if (kind === 'ask') {
+    if (!isText(raw.ask)) report('ask must be text');
+    return { kind, name: null, input: raw.ask };
+  }
+
+  const name = String(raw[kind]);
+  const agent = project.agents.get(String(raw.agent));
+  // A skill or workflow that failed to load is already among the agent's problems.
+  const failed = agent?.problems.some((problem) => problem.startsWith(`${kind}s/${name}:`));
+  if (agent && !failed && !agent[`${kind}s`].has(name)) {
+    report(`agent "${raw.agent}" has no ${kind} "${name}"`);
+  }
+
+  if (kind === 'skill') {
+    if (!Object.hasOwn(raw, 'task')) {
+      if (!misspelled) report('skill needs a task');
+    } else if (!isText(raw.task)) {
+      report('task must be text');
+    }
+    return { kind, name, input: raw.task };
+  }
+  const input = raw.input ?? {};
+  if (!isMapping(input)) report('input must be a mapping');
+  return { kind, name, input };
+}
+
+/**
+ * @param {unknown} raw
+ * @param {number} index
+ * @param {Known} known
+ * @param {Project} project
+ * @param {(problem: string) => void} report
+ * @returns {Step | null}
+ */
+function readStep(raw, index, known, project, report) {
+  if (!isMapping(raw)) {
+    report(`step ${index + 1} must be a mapping`);
+    return null;
+  }
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  const at = (/** @type {string} */ problem) => report(`step ${id || index + 1}: ${problem}`);
+  const misspelled = checkKeys(raw, STEP_KEYS, at);
+
+  if (!id) {
+    if (!misspelled) report(`step ${index + 1} needs an id`);
+  } else if (!NAME.test(id)) {
+    report(`step id "${id}" must match ${NAME}`);
+  } else if (known.earlier.has(id)) {
+    report(`step id "${id}" is used twice`);
+  }
+
+  if (!isText(raw.agent)) {
+    if (!misspelled) at('needs an agent');
+  } else if (!project.agents.has(String(raw.agent))) {
+    at(`unknown agent "${raw.agent}"`);
+  }
+
+  const work = readWork(raw, misspelled, project, at);
+  for (const value of [raw.ask, raw.task, raw.input]) checkRefs(value, known, at);
+
+  const files = raw.files ?? [];
+  if (!Array.isArray(files)) {
+    at('files must be a list of step ids');
+  } else {
+    for (const file of files) {
+      if (!known.earlier.has(file)) at(`files: "${file}" is not an earlier step`);
+    }
+  }
+
+  return work && { id, agent: String(raw.agent), ...work, files: /** @type {string[]} */ (files) };
+}
+
+/**
+ * @param {unknown} raw
+ * @param {(problem: string) => void} report
+ * @returns {Record<string, string> | null}
+ */
+function readInput(raw, report) {
+  if (!isMapping(raw)) {
+    report('input must be a mapping of names to descriptions');
+    return null;
+  }
+  for (const [name, description] of Object.entries(raw)) {
+    if (!INPUT_NAME.test(name)) report(`input name "${name}" may only use letters, digits, - and _`);
+    if (typeof description !== 'string') report(`input "${name}" needs a description`);
+  }
+  return /** @type {Record<string, string>} */ (raw);
+}
+
+/**
+ * @param {unknown} doc Parsed pipeline file.
+ * @param {string} name File name without its extension.
+ * @param {Project} project
+ * @param {(problem: string) => void} report
+ * @returns {Pipeline | null}
+ */
+function readPipeline(doc, name, project, report) {
+  if (!isMapping(doc)) {
+    report('a pipeline must be a mapping');
+    return null;
+  }
+  const misspelled = checkKeys(doc, PIPELINE_KEYS, report);
+  /** @param {string} key Whether a missing key is worth its own problem. */
+  const expected = (key) => !misspelled || Object.hasOwn(doc, key);
+
+  if (!NAME.test(name)) report(`name must match ${NAME}`);
+  else if (expected('name') && doc.name !== name) report(`name must be "${name}"`);
+
+  const description = doc.description ?? '';
+  if (typeof description !== 'string') report('description must be text');
+
+  const input = expected('input') ? readInput(doc.input ?? {}, report) : null;
+
+  const list = Array.isArray(doc.steps) ? doc.steps : [];
+  if (list.length === 0 && expected('steps')) report('needs at least one step');
+
+  /** @type {Known} */
+  const known = { input, earlier: new Set() };
+  /** @type {Step[]} */
+  const steps = [];
+  for (const [index, raw] of list.entries()) {
+    const step = readStep(raw, index, known, project, report);
+    if (step) steps.push(step);
+    if (isMapping(raw) && typeof raw.id === 'string') known.earlier.add(raw.id);
+  }
+
+  const output = doc.output ?? `{{steps.${steps.at(-1)?.id}.output}}`;
+  if (typeof output !== 'string') report('output must be text');
+  else if (doc.output != null && list.length > 0) checkRefs(output, known, report);
+
+  return /** @type {Pipeline} */ ({ name, description, input, steps, output });
+}
+
+/**
+ * @param {Project} project
+ */
+async function loadPipelines(project) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const entry of await entries(path.join(project.dir, 'pipelines'))) {
+    const match = /^(.+)\.ya?ml$/.exec(entry.name);
+    if (!match || entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const [, name] = match;
+    /** @type {Set<string>} */
+    const found = new Set();
+    const report = (/** @type {string} */ problem) => {
+      found.add(`pipelines/${entry.name}: ${problem}`);
+    };
+
+    if (seen.has(name)) report(`pipeline "${name}" already has a file`);
+    seen.add(name);
+
+    /** @type {Pipeline | null} */
+    let pipeline = null;
+    try {
+      const text = await fs.readFile(path.join(project.dir, 'pipelines', entry.name), 'utf8');
+      pipeline = readPipeline(parse(text, { logLevel: 'error' }), name, project, report);
+    } catch (err) {
+      const [first] = String(/** @type {Error} */ (err).message).split('\n');
+      report(first.replace(/:$/, ''));
+    }
+
+    project.problems.push(...found);
+    if (pipeline && found.size === 0) project.pipelines.set(name, pipeline);
+  }
+}
+
+/**
+ * Load a project folder. Content problems are collected on `problems` and do not throw.
+ * @param {string} dir
+ * @returns {Promise<Project>}
+ */
+export async function loadProject(dir) {
+  const resolved = path.resolve(dir);
+  /** @type {string[]} */
+  const problems = [];
+  /** @type {Project} */
+  const project = {
+    dir: resolved,
+    name: await loadName(resolved, problems),
+    config: await loadProjectConfig(resolved, problems),
+    agents: new Map(),
+    pipelines: new Map(),
+    problems,
+    warnings: [],
+  };
+  await loadAgents(project);
+  await loadPipelines(project);
+  return project;
+}
