@@ -1,5 +1,8 @@
 import readline from 'node:readline/promises';
-import { start } from '@pipeotter/runtime';
+import { start, startProject } from '@pipeotter/runtime';
+import { isProject } from '@pipeotter/runtime/internal';
+
+/** @typedef {NonNullable<ReturnType<Awaited<ReturnType<typeof startProject>>['runner']['get']>>} PipelineRun */
 
 /**
  * @param {Record<string, unknown>} event
@@ -76,6 +79,7 @@ async function signoffDecision({ yes, tool, args }) {
  * @returns {Promise<number>}
  */
 export async function runCommand({ dir, workflow, input, yes }) {
+  if (await isProject(dir)) return runPipeline({ dir, name: workflow, input, yes });
   const started = await start({ dir, listen: false });
   try {
     const { runs } = started;
@@ -143,6 +147,117 @@ export async function runCommand({ dir, workflow, input, yes }) {
     targetId = submitted.id;
 
     const run = await done;
+    process.stdout.write(`${JSON.stringify(run.output ?? null)}\n`);
+    return run.status === 'done' ? 0 : 1;
+  } finally {
+    await started.stop();
+  }
+}
+
+/** @param {string} text */
+function oneLine(text) {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Say on stderr which steps have changed since `seen`.
+ * @param {PipelineRun} run
+ * @param {Map<string, string>} seen Step id to the status last reported.
+ */
+function reportSteps(run, seen) {
+  for (const step of run.steps) {
+    if (step.status === 'pending' || seen.get(step.id) === step.status) continue;
+    seen.set(step.id, step.status);
+    console.error(`step ${step.id} (${step.agent}) ${step.status}`);
+  }
+}
+
+/**
+ * Run one pipeline of a project and print its output. An earlier unfinished run
+ * is refused: `--yes` or a missing terminal must not decide anything for it.
+ * @param {{ dir: string, name: string, input: Record<string, unknown>, yes: boolean }} opts
+ * @returns {Promise<number>}
+ */
+async function runPipeline({ dir, name, input, yes }) {
+  const started = await startProject({ dir, listen: false, requireIdle: true });
+  try {
+    const { runner, project } = started;
+    const pipeline = project.pipelines.get(name);
+    if (!pipeline) {
+      const known = [...project.pipelines.keys()].join(', ') || 'none';
+      console.error(`unknown pipeline "${name}". Available: ${known}`);
+      return 1;
+    }
+
+    /** @type {(run: PipelineRun | null) => void} */
+    let finish;
+    /** @type {(err: unknown) => void} */
+    let abort;
+    /** Resolves with the ended run, or null when it cannot be finished here. */
+    const ended = new Promise((resolve, reject) => {
+      finish = resolve;
+      abort = reject;
+    });
+
+    let asking = false;
+    /**
+     * Decide what the run is waiting for. Every decision is for the question
+     * that was shown, and goes with its id.
+     * @param {string} id
+     */
+    async function decide(id) {
+      if (asking) return;
+      asking = true;
+      try {
+        /** @type {string | undefined} */
+        let last;
+        for (;;) {
+          const step = runner.get(id)?.steps.find((item) => item.status === 'waiting');
+          const question = step?.waiting;
+          // The same question again: wait for the run to move on.
+          if (!step || !question || question.id === last) return;
+          last = question.id;
+          if (question.kind !== 'signoff') {
+            console.error(
+              `step "${step.id}" asks a question that run cannot answer. Open it with: pipeotter start`,
+            );
+            finish(null);
+            return;
+          }
+          const decision = await signoffDecision({
+            yes,
+            tool: String(question.payload?.tool ?? 'tool'),
+            args: question.payload?.args ?? {},
+          }).catch((err) => {
+            console.error(oneLine(err instanceof Error ? err.message : String(err)));
+            return /** @type {const} */ ('denied');
+          });
+          try {
+            runner.answer(id, decision, question.id);
+          } catch (err) {
+            const { code } = /** @type {{ code?: string }} */ (err);
+            if (code !== 'stale_question' && code !== 'not_waiting') throw err;
+          }
+        }
+      } finally {
+        asking = false;
+      }
+    }
+
+    /** @type {Map<string, string>} */
+    const seen = new Map();
+    // The only run there is: `requireIdle` saw to that.
+    runner.on('update', (run) => {
+      reportSteps(run, seen);
+      if (run.status === 'done' || run.status === 'failed') finish(run);
+      else if (run.status === 'waiting') decide(run.id).catch(abort);
+    });
+    runner.on('event', ({ event }) => console.error(compact(event)));
+    runner.submit(pipeline, input);
+
+    const run = await ended;
+    if (!run) return 1;
+    if (run.error) console.error(`error ${run.error.code} ${oneLine(run.error.message)}`);
     process.stdout.write(`${JSON.stringify(run.output ?? null)}\n`);
     return run.status === 'done' ? 0 : 1;
   } finally {

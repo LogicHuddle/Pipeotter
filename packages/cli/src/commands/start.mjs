@@ -1,15 +1,12 @@
-import { start } from '@pipeotter/runtime';
+import { start, startProject } from '@pipeotter/runtime';
+import { isProject } from '@pipeotter/runtime/internal';
 
 /**
  * @param {string} dir
  * @returns {Promise<number | undefined>}
  */
 export async function startCommand(dir) {
-  const started = await start({ dir });
-  const name = typeof started.agent?.meta?.name === 'string'
-    ? started.agent.meta.name
-    : 'agent';
-  console.log(`Pipeotter agent "${name}" listening on ${started.url}`);
+  const started = await ((await isProject(dir)) ? openProject(dir) : openAgent(dir));
 
   let stopping = false;
   const shutdown = () => {
@@ -25,4 +22,21 @@ export async function startCommand(dir) {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+}
+
+/** @param {string} dir */
+async function openAgent(dir) {
+  const started = await start({ dir });
+  const name = typeof started.agent?.meta?.name === 'string'
+    ? started.agent.meta.name
+    : 'agent';
+  console.log(`Pipeotter agent "${name}" listening on ${started.url}`);
+  return started;
+}
+
+/** @param {string} dir */
+async function openProject(dir) {
+  const started = await startProject({ dir });
+  console.log(`Pipeotter project "${started.project.name}" listening on ${started.url}`);
+  return started;
 }

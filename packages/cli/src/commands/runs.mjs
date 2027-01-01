@@ -6,6 +6,7 @@ import {
   loadAgent,
   readRuns,
 } from '@pipeotter/runtime/internal';
+import { refuseProject } from './inside.mjs';
 
 /**
  * @param {number} n
@@ -45,6 +46,7 @@ function lastColumn(run) {
  * @returns {Promise<number>}
  */
 export async function runsCommand({ dir, id, jobs = false, limit = 50 }) {
+  if (await refuseProject(dir)) return 1;
   const { config } = await loadAgent(dir);
   const benchDir = path.resolve(dir, String(config.benchDir));
   const dbPath = path.resolve(dir, String(config.storePath));

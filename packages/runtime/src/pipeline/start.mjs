@@ -6,14 +6,16 @@ import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
 import { closeServer, listen, resolveDrivers, start } from '../start.mjs';
 import { loadProject } from './load.mjs';
+import { lockProject } from './lock.mjs';
 import { createPipelineRunner } from './runner.mjs';
 import { createProjectServer } from './server.mjs';
 import { openPipelineStore } from './store.mjs';
 
 /**
  * Boot a project in one process: every agent, the pipeline runner and one HTTP
- * server. All history is kept under `<project>/data/`. The port is taken before
- * anything starts, and requests get 503 until everything has.
+ * server. All history is kept under `<project>/data/`. Only one process at a time
+ * may have a project open. The port is taken before anything starts, and requests
+ * get 503 until everything has.
  *
  * @param {object} [options]
  * @param {string} [options.dir]
@@ -21,6 +23,8 @@ import { openPipelineStore } from './store.mjs';
  * @param {unknown[]} [options.drivers]
  * @param {boolean} [options.listen]
  * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {boolean} [options.requireIdle] Refuse a project with unfinished pipeline
+ *   runs, which would otherwise be taken up again.
  * @returns {Promise<{ url: string | null, app: import('express').Express, project: import('./load.mjs').Project, runner: ReturnType<typeof createPipelineRunner>, stop: () => Promise<void> }>}
  */
 export async function startProject({
@@ -29,6 +33,7 @@ export async function startProject({
   drivers,
   listen: shouldListen = true,
   env = process.env,
+  requireIdle = false,
 } = {}) {
   const project = await loadProject(dir, { env });
   if (project.problems.length > 0) throw new AgentInvalid(project.problems);
@@ -37,6 +42,8 @@ export async function startProject({
   const driverList = await resolveDrivers(drivers, env);
   const data = path.join(project.dir, 'data');
 
+  /** @type {ReturnType<typeof lockProject> | null} */
+  let unlock = null;
   /** @type {Map<string, Awaited<ReturnType<typeof start>>>} */
   const agents = new Map();
   /** @type {ReturnType<typeof openPipelineStore> | null} */
@@ -53,6 +60,7 @@ export async function startProject({
       () => runner?.stop(),
       ...[...agents.values()].map((agent) => agent.stop),
       () => store?.close(),
+      () => unlock?.(),
     ];
     /** @type {{ err: unknown } | undefined} */
     let failed;
@@ -79,8 +87,17 @@ export async function startProject({
   });
 
   try {
-    // First, so that a port that is taken starts no agent and no work.
+    // A second process would take up the first one's runs and do their work again.
+    unlock = lockProject(path.join(data, 'lock.db'));
+    // Before any agent, so that a port that is taken starts no agent and no work.
     if (shouldListen) server = await listen(app, port, host);
+    store = openPipelineStore(path.join(data, 'pipeotter.db'));
+    if (requireIdle && store.unfinished().length > 0) {
+      throw Object.assign(
+        new Error('an earlier run is not finished. Open it with: pipeotter start'),
+        { code: 'unfinished_run' },
+      );
+    }
 
     for (const name of project.agents.keys()) {
       const home = path.join(data, 'agents', name);
@@ -96,7 +113,6 @@ export async function startProject({
         }),
       );
     }
-    store = openPipelineStore(path.join(data, 'pipeotter.db'));
     // The runner follows the agents it is given here, so the map has to be full.
     const log = createLogger();
     runner = createPipelineRunner({ agents, store, log });

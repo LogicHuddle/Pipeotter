@@ -1,5 +1,20 @@
 import { spawnSync } from 'node:child_process';
-import { loadAgent, validateAgent } from '@pipeotter/runtime/internal';
+import { isProject, loadAgent, loadProject, validateAgent } from '@pipeotter/runtime/internal';
+
+/** @param {string} dir */
+async function checkAgent(dir) {
+  const agent = await loadAgent(dir);
+  const name = typeof agent.meta?.name === 'string' && agent.meta.name
+    ? agent.meta.name
+    : 'agent';
+  return { name, ok: validateAgent(agent).ok };
+}
+
+/** @param {string} dir */
+async function checkProject(dir) {
+  const project = await loadProject(dir);
+  return { name: project.name, ok: project.problems.length === 0 };
+}
 
 /**
  * @param {string} dir
@@ -43,13 +58,10 @@ export async function doctorCommand(dir) {
     bad = true;
   }
 
+  const inProject = await isProject(dir);
   try {
-    const agent = await loadAgent(dir);
-    const result = validateAgent(agent);
-    const name = typeof agent.meta?.name === 'string' && agent.meta.name
-      ? agent.meta.name
-      : 'agent';
-    if (result.ok) {
+    const { name, ok } = await (inProject ? checkProject(dir) : checkAgent(dir));
+    if (ok) {
       lines.push(`✓ ${name} is valid`);
     } else {
       lines.push(`✗ ${name} has problems`);
@@ -57,7 +69,7 @@ export async function doctorCommand(dir) {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    lines.push(`✗ agent ${message}`);
+    lines.push(`✗ ${inProject ? 'project' : 'agent'} ${message}`);
     bad = true;
   }
 

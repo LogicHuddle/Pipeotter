@@ -30,7 +30,7 @@ function resolveDir(command) {
  * @param {import('commander').Command} command
  */
 function addDir(command) {
-  return command.option('--dir <path>', 'agent directory');
+  return command.option('--dir <path>', 'agent or project directory');
 }
 
 /**
@@ -51,18 +51,18 @@ export function buildProgram() {
   const program = new Command();
   program
     .name('pipeotter')
-    .description('Run and manage a Pipeotter agent')
-    .option('--dir <path>', 'agent directory', process.cwd())
+    .description('Run and manage a Pipeotter agent or pipeline project')
+    .option('--dir <path>', 'agent or project directory', process.cwd())
     .exitOverride(usageExit)
     .showHelpAfterError();
 
-  addDir(program.command('start').description('Run the agent'))
+  addDir(program.command('start').description('Run the agent or project'))
     .action(async function action() {
       const code = await startCommand(resolveDir(this));
       if (typeof code === 'number') process.exitCode = code;
     });
 
-  addDir(program.command('dev').description('Run the agent and reload on file changes'))
+  addDir(program.command('dev').description('Run the agent or project and reload on file changes'))
     .action(async function action() {
       process.exitCode = await devCommand(resolveDir(this));
     });
@@ -83,7 +83,7 @@ export function buildProgram() {
     });
   });
 
-  addDir(program.command('validate').description('Validate the agent folder'))
+  addDir(program.command('validate').description('Validate the agent or project folder'))
     .action(async function action() {
       process.exitCode = await validateCommand(resolveDir(this));
     });
@@ -95,8 +95,8 @@ export function buildProgram() {
 
   addDir(
     program.command('new')
-      .description('Scaffold a tool, skill, or workflow')
-      .argument('<kind>', 'tool, skill, or workflow')
+      .description('Scaffold a tool, skill, workflow, agent, or pipeline')
+      .argument('<kind>', 'tool, skill, or workflow; in a project, agent or pipeline')
       .argument('<name>', 'name matching /^[a-z][a-z0-9-]{0,63}$/'),
   ).action(async function action(kind, name) {
     process.exitCode = await newCommand({
@@ -128,9 +128,9 @@ export function buildProgram() {
 
   addDir(
     program.command('run')
-      .description('Run one workflow')
-      .argument('<workflow>', 'workflow name')
-      .option('--input <file.json>', 'JSON object passed as workflow input')
+      .description('Run one workflow, or one pipeline of a project')
+      .argument('<name>', 'workflow or pipeline name')
+      .option('--input <file.json>', 'JSON object passed as input')
       .option('--yes', 'sign off irreversible tools'),
   ).action(async function action(workflow, options) {
     /** @type {Record<string, unknown>} */

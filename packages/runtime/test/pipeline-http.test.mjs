@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mockBrain, tempDir } from '@pipeotter/testing';
 import { startProject } from '../src/index.mjs';
 
@@ -482,7 +483,7 @@ test('a taken port starts nothing', async (t) => {
   await assert.rejects(startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} }), {
     code: 'EADDRINUSE',
   });
-  assert.equal(existsSync(path.join(dir, 'data')), false);
+  assert.deepEqual(await fs.readdir(path.join(dir, 'data')), ['lock.db']);
 });
 
 test('a failed start does not run the work a stopped project left', async (t) => {
@@ -565,7 +566,8 @@ test('stop attempts every close and then reports the first failure', async (t) =
   });
 
   await assert.rejects(app.stop(), /cannot close/);
-  assert.equal(closes, DATABASES.length);
+  // Each database, and the project's lock.
+  assert.equal(closes, DATABASES.length + 1);
   assert.deepEqual(DATABASES.filter((rel) => isOpen(dir, rel)), []);
   // The failure is reported again, not hidden, by the cleanup's second call.
   await assert.rejects(app.stop(), /cannot close/);
@@ -630,4 +632,99 @@ test('the env given decides the host', async (t) => {
   const app = await boot(t);
   assert.match(app.url, /^http:\/\/127\.0\.0\.1:/);
   assert.equal(app.project.config.host, '127.0.0.1');
+});
+
+/**
+ * Open the project in a second process. On SIGTERM it takes `stopMs` to stop.
+ * @param {import('node:test').TestContext} t
+ */
+async function openElsewhere(t, dir, { stopMs = 0 } = {}) {
+  const runtime = pathToFileURL(fileURLToPath(new URL('../src/index.mjs', import.meta.url)));
+  const script = `
+    import { startProject } from '${runtime}';
+    const app = await startProject({ dir: process.argv[1], drivers: [], listen: false, env: {} });
+    process.on('SIGTERM', () => setTimeout(() => app.stop().then(() => process.exit(0)), ${stopMs}));
+    setInterval(() => {}, 1000);
+    console.log('open');
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, dir], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, PIPEOTTER_LOG: 'error', NODE_NO_WARNINGS: '1' },
+  });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  t.after(() => {
+    child.kill('SIGKILL');
+    return exited;
+  });
+  await new Promise((resolve, reject) => {
+    child.stdout.once('data', resolve);
+    child.once('exit', (status) => reject(new Error(`second process exited ${status}`)));
+  });
+  return { child, exited };
+}
+
+const OPEN = {
+  code: 'project_open',
+  message: 'this project is already open in another Pipeotter. Use that one, or stop it first.',
+};
+
+test('only one process may open a project, and a killed one leaves no lock', async (t) => {
+  const dir = await makeProject();
+  const port = await freePort(t);
+  const options = { dir, drivers: [mockBrain()], config: { port }, env: {} };
+  const other = await openElsewhere(t, dir);
+
+  const began = Date.now();
+  await assert.rejects(startProject(options), OPEN);
+  assert.ok(Date.now() - began >= 2500, 'it waits for the other one to stop');
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'the port was not bound');
+
+  other.child.kill('SIGKILL');
+  await other.exited;
+  const app = await startProject(options);
+  await app.stop();
+});
+
+test('waits for a process that is stopping, as when dev restarts', async (t) => {
+  const dir = await makeProject();
+  const other = await openElsewhere(t, dir, { stopMs: 500 });
+
+  other.child.kill('SIGTERM');
+  const app = await startProject({ dir, drivers: [mockBrain()], listen: false, env: {} });
+  await app.stop();
+});
+
+test('a failed start gives the project up again', async (t) => {
+  const dir = await makeProject();
+  const port = await freePort(t, { taken: true });
+  await assert.rejects(startProject({ dir, drivers: [mockBrain()], config: { port }, env: {} }), {
+    code: 'EADDRINUSE',
+  });
+
+  await openElsewhere(t, dir);
+});
+
+test('requireIdle refuses an unfinished run before any agent starts', async (t) => {
+  const calls = holdSlowTool(t);
+  const first = await boot(t);
+  const id = await first.submit('slow', {});
+  await eventually(() => calls.length === 1);
+  await first.stop();
+  const options = { dir: first.dir, drivers: [mockBrain()], listen: false, env: {} };
+
+  await assert.rejects(startProject({ ...options, requireIdle: true }), {
+    code: 'unfinished_run',
+    message: 'an earlier run is not finished. Open it with: pipeotter start',
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(DATABASES.filter((rel) => isOpen(first.dir, rel)), []);
+
+  // The run is as it was left, and the project is free to open.
+  const app = await boot(t, { dir: first.dir });
+  await eventually(() => calls.length === 2);
+  calls[1]();
+  await app.until(id, 'done');
+  await app.stop();
+  const idle = await startProject({ ...options, requireIdle: true });
+  await idle.stop();
 });

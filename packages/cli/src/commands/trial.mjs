@@ -1,11 +1,13 @@
 import { start } from '@pipeotter/runtime';
 import { runTrials } from '@pipeotter/testing';
+import { refuseProject } from './inside.mjs';
 
 /**
  * @param {{ dir: string }} opts
  * @returns {Promise<number>}
  */
 export async function trialCommand({ dir }) {
+  if (await refuseProject(dir)) return 1;
   const report = await runTrials({ dir, start, env: process.env });
   for (const row of report.results) {
     if (row.ok) {
