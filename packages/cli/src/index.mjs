@@ -50,8 +50,8 @@ function usageExit(err) {
 export function buildProgram() {
   const program = new Command();
   program
-    .name('doot')
-    .description('Run and manage a Doot agent')
+    .name('pipeotter')
+    .description('Run and manage a Pipeotter agent')
     .option('--dir <path>', 'agent directory', process.cwd())
     .exitOverride(usageExit)
     .showHelpAfterError();

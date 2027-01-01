@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: 'write-note',
   description: 'Writes a note file into the job folder. Irreversible.',

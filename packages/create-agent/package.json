@@ -1,15 +1,15 @@
 {
-  "name": "@logichuddle/create-doot-agent",
+  "name": "create-pipeotter",
   "version": "0.1.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LogicHuddle/doot.git",
+    "url": "git+https://github.com/LogicHuddle/Pipeotter.git",
     "directory": "packages/create-agent"
   },
   "bin": {
-    "create-doot-agent": "bin/create.mjs"
+    "create-pipeotter": "bin/create.mjs"
   },
   "files": [
     "bin",

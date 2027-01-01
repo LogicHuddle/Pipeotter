@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { loadAgent, validateAgent } from '@logichuddle/doot-runtime/internal';
+import { loadAgent, validateAgent } from '@pipeotter/runtime/internal';
 
 /**
  * @param {string} dir

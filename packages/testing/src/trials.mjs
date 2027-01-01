@@ -56,7 +56,7 @@ function waitingKind(run) {
 }
 
 /**
- * @param {import('@logichuddle/doot-runtime').Runs} runs
+ * @param {import('@pipeotter/runtime').Runs} runs
  * @param {string} runId
  * @param {number} timeoutMs
  * @returns {Promise<*>}
@@ -152,7 +152,7 @@ function evaluateExpect(trial, output, run) {
 /**
  * @param {object} options
  * @param {string} options.dir
- * @param {typeof import('@logichuddle/doot-runtime').start} options.start
+ * @param {typeof import('@pipeotter/runtime').start} options.start
  * @param {NodeJS.ProcessEnv} [options.env]
  * @returns {Promise<{ passed: number, failed: number, results: Array<{ name: string, ok: boolean, message: string, runId: string, costUsd: number }> }>}
  */

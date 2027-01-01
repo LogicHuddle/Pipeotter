@@ -44,7 +44,7 @@ function runHook(stdin, env) {
  * @param {import('node:test').TestContext} t
  */
 async function tempRoot(t) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'doot-guard-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'pipeotter-guard-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -80,7 +80,7 @@ test('allows write inside bench (no output)', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Write',
     tool_input: { file_path: 'a.txt', content: 'hi' },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'files' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'files' }));
   assertAllow(result);
 });
 
@@ -91,7 +91,7 @@ test('denies write outside with outside_bench JSON', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Write',
     tool_input: { file_path: '../outside.txt', content: 'no' },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'files' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'files' }));
   assertDeny(result);
 });
 
@@ -107,7 +107,7 @@ test('denies symlink escape', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Write',
     tool_input: { file_path: path.join(bench, 'link', 'secret.txt'), content: 'x' },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'files' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'files' }));
   assertDeny(result);
 });
 
@@ -118,11 +118,11 @@ test('read mode denies Write', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Write',
     tool_input: { file_path: path.join(bench, 'a.txt'), content: 'hi' },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'read' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'read' }));
   assertDeny(result);
 });
 
-test('read mode allows Read inside DOOT_READ_DIRS', async (t) => {
+test('read mode allows Read inside PIPEOTTER_READ_DIRS', async (t) => {
   const root = await tempRoot(t);
   const bench = path.join(root, 'bench');
   const skill = path.join(root, 'skill');
@@ -134,15 +134,15 @@ test('read mode allows Read inside DOOT_READ_DIRS', async (t) => {
     tool_name: 'Read',
     tool_input: { file_path: path.join(skill, 'SKILL.md') },
   }, hookEnv({
-    DOOT_BENCH: bench,
-    DOOT_HANDS: 'read',
-    DOOT_READ_DIRS: skill,
+    PIPEOTTER_BENCH: bench,
+    PIPEOTTER_HANDS: 'read',
+    PIPEOTTER_READ_DIRS: skill,
   }));
   assertAllow(result);
 });
 
 test('malformed stdin → deny', async () => {
-  const result = await runHook('not-json{', hookEnv({ DOOT_BENCH: '/tmp' }));
+  const result = await runHook('not-json{', hookEnv({ PIPEOTTER_BENCH: '/tmp' }));
   assertDeny(result);
 });
 
@@ -158,9 +158,9 @@ test('read mode denies Read outside bench and read dirs', async (t) => {
     tool_name: 'Read',
     tool_input: { file_path: path.join(root, 'notes.txt') },
   }, hookEnv({
-    DOOT_BENCH: bench,
-    DOOT_HANDS: 'read',
-    DOOT_READ_DIRS: skill,
+    PIPEOTTER_BENCH: bench,
+    PIPEOTTER_HANDS: 'read',
+    PIPEOTTER_READ_DIRS: skill,
   }));
   assertDeny(result);
 });
@@ -177,9 +177,9 @@ test('files mode denies Write inside a read dir outside the bench', async (t) =>
     tool_name: 'Edit',
     tool_input: { file_path: path.join(skill, 'SKILL.md') },
   }, hookEnv({
-    DOOT_BENCH: bench,
-    DOOT_HANDS: 'files',
-    DOOT_READ_DIRS: skill,
+    PIPEOTTER_BENCH: bench,
+    PIPEOTTER_HANDS: 'files',
+    PIPEOTTER_READ_DIRS: skill,
   }));
   assertDeny(result);
 });
@@ -191,7 +191,7 @@ test('allows Glob inside bench', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Glob',
     tool_input: { pattern: '**/*.txt', path: bench },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'files' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'files' }));
   assertAllow(result);
 });
 
@@ -202,6 +202,6 @@ test('denies glob pattern that climbs out of the bench', async (t) => {
     hook_event_name: 'PreToolUse',
     tool_name: 'Glob',
     tool_input: { pattern: '../*', path: bench },
-  }, hookEnv({ DOOT_BENCH: bench, DOOT_HANDS: 'files' }));
+  }, hookEnv({ PIPEOTTER_BENCH: bench, PIPEOTTER_HANDS: 'files' }));
   assertDeny(result);
 });

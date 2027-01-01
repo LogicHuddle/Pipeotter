@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { start } from '@logichuddle/doot-runtime';
+import { start } from '@pipeotter/runtime';
 
 const exampleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(exampleDir, '../..');
@@ -14,7 +14,7 @@ const scriptPath = path.join(exampleDir, 'test', 'mock-script.json');
  * @param {import('node:test').TestContext} t
  */
 async function withAgent(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-hello-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-hello-'));
   await fs.cp(exampleDir, dir, {
     recursive: true,
     filter: (src) => path.basename(src) !== 'node_modules',
@@ -42,7 +42,7 @@ async function withAgent(t) {
       const started = await start({
         dir,
         config: { port: 0, ...opts.config },
-        env: { DOOT_MOCK_BRAIN: scriptPath },
+        env: { PIPEOTTER_MOCK_BRAIN: scriptPath },
         ...(opts.Cron ? { Cron: opts.Cron } : {}),
       });
       running.push(started);

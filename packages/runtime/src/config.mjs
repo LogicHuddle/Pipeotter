@@ -63,12 +63,12 @@ export function resolveConfig(user = {}, env = process.env) {
     deepMerge(structuredClone(DEFAULTS), user)
   );
 
-  if (env.DOOT_HOST) {
-    merged.host = env.DOOT_HOST;
+  if (env.PIPEOTTER_HOST) {
+    merged.host = env.PIPEOTTER_HOST;
   }
 
   if (!Object.hasOwn(user, 'storePath')) {
-    merged.storePath = `${merged.benchDir}/doot.db`;
+    merged.storePath = `${merged.benchDir}/pipeotter.db`;
   }
 
   return merged;

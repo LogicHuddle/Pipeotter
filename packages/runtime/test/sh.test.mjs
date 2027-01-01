@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { createSh } from '../src/core/sh.mjs';
 
 test('sh runs in cwd', async () => {
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-sh-'));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-sh-'));
   try {
     await fs.writeFile(path.join(cwd, 'marker.txt'), 'ok');
     const sh = createSh(cwd);
@@ -22,7 +22,7 @@ test('sh runs in cwd', async () => {
 });
 
 test('sh passes args literally', async () => {
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-sh-'));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-sh-'));
   try {
     const sh = createSh(cwd);
     const arg = 'a; rm x';
@@ -39,7 +39,7 @@ test('sh passes args literally', async () => {
 });
 
 test('sh timeout rejects', async () => {
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-sh-'));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-sh-'));
   try {
     const sh = createSh(cwd);
     await assert.rejects(

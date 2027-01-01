@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { z } from 'zod';
-import { mockBrain } from '@logichuddle/doot-testing';
+import { mockBrain } from '@pipeotter/testing';
 import { createBench } from '../src/bench/local.mjs';
 import { createBrains } from '../src/brains/registry.mjs';
 import { createCaps } from '../src/core/caps.mjs';
@@ -84,8 +84,8 @@ function workflow(run, { name = 'sample', tools = ['echo'], schema = z.object({}
  * @param {object} options
  */
 async function setup(t, options) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-workflow-'));
-  const store = openStore(path.join(root, 'doot.db'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-workflow-'));
+  const store = openStore(path.join(root, 'pipeotter.db'));
   const runId = 'run-1';
   const now = '2026-12-08T10:00:00.000Z';
   store.db.prepare(`

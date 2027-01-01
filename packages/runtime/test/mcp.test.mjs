@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { mockBrain } from '@logichuddle/doot-testing';
+import { mockBrain } from '@pipeotter/testing';
 import express from 'express';
 import { z } from 'zod';
 import { createBench } from '../src/bench/local.mjs';
@@ -29,8 +29,8 @@ const agentDir = path.join(here, 'fixtures', 'agent-basic');
  * @param {(agent: Awaited<ReturnType<typeof loadAgent>>) => void} [prepare]
  */
 async function setup(t, script, prepare) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-mcp-'));
-  const store = openStore(path.join(root, 'doot.db'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-mcp-'));
+  const store = openStore(path.join(root, 'pipeotter.db'));
   const agent = await loadAgent(agentDir);
   prepare?.(agent);
   const driver = mockBrain({
@@ -66,7 +66,7 @@ async function setup(t, script, prepare) {
     server.once('error', reject);
   });
   const address = /** @type {import('node:net').AddressInfo} */ (server.address());
-  const client = new Client({ name: 'doot-mcp-test', version: '0.1.0' });
+  const client = new Client({ name: 'pipeotter-mcp-test', version: '0.1.0' });
   const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`));
   await client.connect(transport);
 

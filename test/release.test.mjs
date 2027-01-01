@@ -4,7 +4,7 @@ import { readFile, cp, mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setVersion } from '../scripts/set-version.mjs';
+import { isOwnPackage, setVersion } from '../scripts/set-version.mjs';
 import { checkTag } from '../scripts/check-tag.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,7 +26,7 @@ async function checkAgreement(dir, expected) {
   for (const m of manifests) {
     for (const field of ['dependencies', 'devDependencies']) {
       for (const [name, v] of Object.entries(m[field] ?? {})) {
-        if (!name.startsWith('@logichuddle/') || v.includes('{{')) continue;
+        if (!isOwnPackage(name) || v.includes('{{')) continue;
         assert.equal(v, version, `${m.name} ${field} ${name}`);
       }
     }
@@ -34,7 +34,7 @@ async function checkAgreement(dir, expected) {
   const create = await readFile(path.join(dir, 'packages/create-agent/bin/create.mjs'), 'utf8');
   assert.equal(create.match(/const VERSION = '([^']+)'/)[1], version);
   const docker = await readFile(path.join(dir, 'packages/create-agent/template/Dockerfile'), 'utf8');
-  assert.equal(docker.match(/^FROM ghcr\.io\/logichuddle\/doot-base:(\S+)$/m)[1], version);
+  assert.equal(docker.match(/^FROM ghcr\.io\/logichuddle\/pipeotter-base:(\S+)$/m)[1], version);
 }
 
 test('every package is Apache-2.0 and public on npm', async () => {
@@ -42,7 +42,7 @@ test('every package is Apache-2.0 and public on npm', async () => {
     const p = await readJson(root, `packages/${d}/package.json`);
     assert.equal(p.license, 'Apache-2.0', d);
     assert.deepEqual(p.publishConfig, { access: 'public' }, d);
-    assert.equal(p.repository.url, 'git+https://github.com/LogicHuddle/doot.git', d);
+    assert.equal(p.repository.url, 'git+https://github.com/LogicHuddle/Pipeotter.git', d);
     assert.equal(p.repository.directory, `packages/${d}`, d);
     for (const f of FILES[d]) assert.ok(p.files.includes(f), `${d} files includes ${f}`);
   }
@@ -67,7 +67,7 @@ test('versions agree everywhere', async () => {
 });
 
 test('setVersion rewrites every location', async () => {
-  const tmp = await mkdtemp(path.join(tmpdir(), 'doot-ver-'));
+  const tmp = await mkdtemp(path.join(tmpdir(), 'pipeotter-ver-'));
   for (const d of DIRS) {
     await mkdir(path.join(tmp, 'packages', d), { recursive: true });
     await cp(path.join(root, 'packages', d, 'package.json'), path.join(tmp, 'packages', d, 'package.json'));
@@ -94,37 +94,41 @@ test('setVersion rejects bad versions', async () => {
   }
 });
 
-test('ci runs on PRs and pushes to main', async () => {
-  const ci = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ci, /^name: CI$/m);
-  assert.match(ci, /^ {2}test:$/m);
-  assert.match(ci, /pull_request:\n\s+branches: \[main\]/);
-  assert.match(ci, /push:\n\s+branches: \[main\]/);
+test('tests run on PRs, on main, and before a release', async () => {
+  const y = await readFile(path.join(root, '.github/workflows/test.yml'), 'utf8');
+  assert.match(y, /^name: Tests$/m);
+  assert.match(y, /pull_request:\n\s+branches: \[main\]/);
+  assert.match(y, /push:\n\s+branches: \[main\]/);
+  assert.match(y, /^ {2}workflow_call:$/m);
   for (const s of [
     'node-version: 22',
     'npm ci',
     'npm test',
-    'doot.mjs validate --dir examples/hello-agent',
+    'pipeotter.mjs validate --dir examples/hello-agent',
     'bash scripts/ci-scaffold-check.sh',
+    'node scripts/local-agent.mjs create packed-check',
     'bash docker/smoke.sh',
   ]) {
-    assert.ok(ci.includes(s), `ci.yml missing: ${s}`);
+    assert.ok(y.includes(s), `test.yml missing: ${s}`);
   }
 });
 
-test('ci never references a Claude token', async () => {
-  const ci = await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.ok(!ci.includes('CLAUDE_CODE_OAUTH_TOKEN'));
-  assert.ok(!ci.includes('ANTHROPIC_API_KEY'));
+test('workflows never use a Claude or npm token', async () => {
+  for (const f of ['test.yml', 'release.yml']) {
+    const y = await readFile(path.join(root, '.github/workflows', f), 'utf8');
+    for (const t of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'NPM_TOKEN']) {
+      assert.ok(!y.includes(t), `${f} uses ${t}`);
+    }
+  }
 });
 
 test('README explains creating an agent', async () => {
   const readme = await readFile(path.join(root, 'README.md'), 'utf8');
-  for (const s of ['Create your first agent', 'npm create @logichuddle/doot-agent', 'npx doot doctor', 'npx doot dev', 'Node 22', 'SAFETY.md', 'npm install', 'bench.keepDays', 'preapprove', 'CLAUDE_CODE_OAUTH_TOKEN']) {
+  for (const s of ['Create your first agent', 'npm create pipeotter', 'npx pipeotter doctor', 'npx pipeotter dev', 'Node 22', 'SAFETY.md', 'npm install', 'bench.keepDays', 'preapprove', 'CLAUDE_CODE_OAUTH_TOKEN']) {
     assert.ok(readme.includes(s), `README missing: ${s}`);
   }
   assert.ok(readme.indexOf('cd my-agent') < readme.indexOf('npm install'), 'npm install follows cd my-agent');
-  assert.ok(readme.indexOf('npm install') < readme.indexOf('npx doot doctor'), 'npm install precedes doctor');
+  assert.ok(readme.indexOf('npm install') < readme.indexOf('npx pipeotter doctor'), 'npm install precedes doctor');
 });
 
 test('checkTag accepts the matching tag', async () => {
@@ -135,7 +139,7 @@ test('checkTag accepts the matching tag', async () => {
 test('checkTag rejects a mismatch naming the package', async () => {
   const r = await checkTag(root, 'v99.0.0');
   assert.equal(r.ok, false);
-  assert.match(r.message, /^tag v99\.0\.0 does not match @logichuddle\/doot-runtime version /);
+  assert.match(r.message, /^tag v99\.0\.0 does not match @pipeotter\/runtime version /);
 });
 
 test('checkTag rejects tags without v', async () => {
@@ -143,34 +147,33 @@ test('checkTag rejects tags without v', async () => {
   assert.deepEqual(r, { ok: false, message: 'tag "1.2.3" must look like v<x.y.z>' });
 });
 
-test('release workflow order', async () => {
+test('release publishes only after the checks and tests pass', async () => {
   const y = await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8');
-  assert.match(y, /tags:\s*\n\s*- 'v\*'|tags:\s*\[\s*'v\*'\s*\]/);
-  assert.match(y, /^  test:/m);
-  assert.match(y, /^  publish-npm:\n\s+needs: test/m);
-  assert.match(y, /^  publish-image:\n\s+needs: publish-npm/m);
-  const order = ['runtime', 'testing', 'brain-claude-code', 'cli', 'create-doot-agent'].map((n) =>
-    y.indexOf(`npm publish --provenance --access public --workspace @logichuddle/${n.startsWith('create') ? n : 'doot-' + n}`));
-  assert.ok(order.every((i) => i > 0), 'all five publish commands present');
-  assert.deepEqual([...order].sort((a, b) => a - b), order);
-  assert.ok(y.includes('NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}'));
+  assert.match(y, /^on:\n(?: +#.*\n)* {2}release:\n {4}types: \[released\]$/m);
+  assert.match(y, /^ {2}test:\n.*\n {4}needs: check\n {4}uses: \.\/\.github\/workflows\/test\.yml$/m);
+  assert.match(y, /^ {2}publish-npm:\n.*\n {4}needs: \[check, test\]$/m);
+  assert.match(y, /^ {2}publish-image:\n.*\n {4}needs: \[check, publish-npm\]$/m);
+  assert.ok(y.includes('node scripts/check-tag.mjs "$GITHUB_REF_NAME"'));
+  assert.ok(y.includes('merge-base --is-ancestor HEAD origin/main'));
   assert.ok(y.includes('id-token: write'));
   assert.ok(y.includes('packages: write'));
-  assert.ok(y.includes('ghcr.io/logichuddle/doot-base:${{ needs.publish-npm.outputs.version }}'));
-    assert.ok(y.includes('secrets.GITHUB_TOKEN'));
-  assert.ok(y.includes('node scripts/check-tag.mjs "$GITHUB_REF_NAME"'));
-  assert.ok(y.includes('tag_args="--tag next"'), 'prerelease publishes with --tag next');
-  assert.ok(y.includes('*-*'), 'prerelease detected by a dash in the version');
-  assert.equal((y.match(/npm publish .* \$tag_args$/gm) ?? []).length, 5, 'every publish command takes the tag args');
-  assert.ok(
-    y.includes("needs.publish-npm.outputs.prerelease == 'false' && 'ghcr.io/logichuddle/doot-base:latest'"),
-    'latest image tag only for stable versions',
-  );
-  assert.ok(!y.includes('CLAUDE_CODE_OAUTH_TOKEN') && !y.includes('ANTHROPIC_API_KEY'));
+  assert.ok(y.includes('ghcr.io/logichuddle/pipeotter-base:${{ needs.check.outputs.version }}'));
+});
+
+test('release publishes every package, dependencies first', async () => {
+  const y = await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const order = y.match(/^ +for name in (.+); do$/m)[1].split(' ');
+  const pkgs = await Promise.all(DIRS.map((d) => readJson(root, `packages/${d}/package.json`)));
+  assert.deepEqual([...order].sort(), pkgs.map((p) => p.name).sort());
+  for (const p of pkgs) {
+    for (const dep of Object.keys(p.dependencies ?? {}).filter(isOwnPackage)) {
+      assert.ok(order.indexOf(dep) < order.indexOf(p.name), `${dep} is published before ${p.name}`);
+    }
+  }
 });
 
 test('base image carries source and license labels', async () => {
   const d = await readFile(path.join(root, 'docker/Dockerfile.base'), 'utf8');
-  assert.ok(d.includes('org.opencontainers.image.source="https://github.com/LogicHuddle/doot"'));
+  assert.ok(d.includes('org.opencontainers.image.source="https://github.com/LogicHuddle/Pipeotter"'));
   assert.ok(d.includes('org.opencontainers.image.licenses="Apache-2.0"'));
 });

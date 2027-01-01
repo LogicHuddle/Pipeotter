@@ -5,17 +5,17 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "dev": "doot dev",
-    "start": "doot start",
-    "validate": "doot validate",
-    "trial": "doot trial"
+    "dev": "pipeotter dev",
+    "start": "pipeotter start",
+    "validate": "pipeotter validate",
+    "trial": "pipeotter trial"
   },
   "dependencies": {
-    "@logichuddle/doot-runtime": "{{version}}",
-    "@logichuddle/doot-brain-claude-code": "{{version}}",
-    "@logichuddle/doot-cli": "{{version}}"
+    "@pipeotter/runtime": "{{version}}",
+    "@pipeotter/brain-claude-code": "{{version}}",
+    "pipeotter": "{{version}}"
   },
   "devDependencies": {
-    "@logichuddle/doot-testing": "{{version}}"
+    "@pipeotter/testing": "{{version}}"
   }
 }

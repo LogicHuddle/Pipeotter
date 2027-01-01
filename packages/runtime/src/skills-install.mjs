@@ -148,7 +148,7 @@ async function copyTreeNoSymlinks(src, dest) {
  * @returns {Promise<string>}
  */
 async function cloneToTemp(url) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-clone-'));
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-clone-'));
   try {
     await execFileAsync('git', ['clone', '--depth', '1', url, tmp], {
       encoding: 'utf8',
@@ -262,7 +262,7 @@ export async function scaffoldToolFromScript({ agentDir, skillName, script }) {
   const toolSource = `// REVIEW REQUIRED: generated from skill script ${script}. Check what it does,
 // tighten the input schema, and confirm \`reversible\` before using.
 import { fileURLToPath } from 'node:url';
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: '${toolName}',
   description: 'Runs ${script} from skill ${skillName}. Review before use.',

@@ -18,7 +18,7 @@ import { createEventLog } from './store/events.mjs';
 import { createRuns } from './store/runs.mjs';
 
 const SWEEP_MS = 6 * 60 * 60 * 1000;
-const BRAIN_PACKAGE = '@logichuddle/doot-brain-claude-code';
+const BRAIN_PACKAGE = '@pipeotter/brain-claude-code';
 
 /** @typedef {Record<string, unknown>} PlainObject */
 
@@ -65,10 +65,10 @@ function missingPackage(err, specifier) {
  */
 async function resolveDrivers(drivers, env) {
   if (drivers !== undefined) return drivers;
-  if (env.DOOT_MOCK_BRAIN) {
-    const raw = await fs.readFile(env.DOOT_MOCK_BRAIN, 'utf8');
+  if (env.PIPEOTTER_MOCK_BRAIN) {
+    const raw = await fs.readFile(env.PIPEOTTER_MOCK_BRAIN, 'utf8');
     const script = JSON.parse(raw);
-    const testing = await import('@logichuddle/doot-testing');
+    const testing = await import('@pipeotter/testing');
     return [testing.mockBrain(script)];
   }
   try {

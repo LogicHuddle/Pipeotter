@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const cliDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(cliDir, '../..');
-const bin = path.join(cliDir, 'bin', 'doot.mjs');
+const bin = path.join(cliDir, 'bin', 'pipeotter.mjs');
 const exampleDir = path.join(repoRoot, 'examples', 'hello-agent');
 const scriptPath = path.join(exampleDir, 'test', 'mock-script.json');
 
@@ -64,7 +64,7 @@ function runCli(args, opts = {}) {
  * @param {import('node:test').TestContext} t
  */
 async function copyHello(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-cli-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-cli-'));
   await fs.cp(exampleDir, dir, {
     recursive: true,
     filter: (src) => path.basename(src) !== 'node_modules',
@@ -157,7 +157,7 @@ test('validate prints warnings after the result line and keeps exit 0', async (t
   const dir = await copyHello(t);
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
-    `import { defineConfig } from '@logichuddle/doot-runtime';
+    `import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({
   port: 0,
   schedules: [{ name: 'daily', workflow: 'note-day', cron: '0 9 * * *', input: { topic: 'tea' } }],
@@ -193,7 +193,7 @@ test('run note-day --yes writes note and prints title', async (t) => {
   const dir = await copyHello(t);
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
-    `import { defineConfig } from '@logichuddle/doot-runtime';
+    `import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({ port: 0 });
 `,
   );
@@ -203,7 +203,7 @@ export default defineConfig({ port: 0 });
   const result = await runCli(
     ['run', 'note-day', '--yes', '--input', input, '--dir', dir],
     {
-      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      env: { ...process.env, PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
       timeoutMs: 30_000,
     },
   );
@@ -217,7 +217,7 @@ test('run without --yes in non-TTY denies and exits 1', async (t) => {
   const dir = await copyHello(t);
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
-    `import { defineConfig } from '@logichuddle/doot-runtime';
+    `import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({ port: 0 });
 `,
   );
@@ -227,7 +227,7 @@ export default defineConfig({ port: 0 });
   const result = await runCli(
     ['run', 'note-day', '--input', input, '--dir', dir],
     {
-      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      env: { ...process.env, PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
       timeoutMs: 30_000,
     },
   );
@@ -252,7 +252,7 @@ test('doctor reports missing token', async () => {
 
 test('skill install --no-convert lists scripts', async (t) => {
   const dir = await copyHello(t);
-  const source = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-skill-src-'));
+  const source = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-skill-src-'));
   t.after(async () => {
     await fs.rm(source, { recursive: true, force: true });
   });
@@ -285,7 +285,7 @@ Use the script when asked to ping.
 });
 
 /**
- * Run `note-day --yes` once so the agent has a job run in bench/doot.db.
+ * Run `note-day --yes` once so the agent has a job run in bench/pipeotter.db.
  * @param {import('node:test').TestContext} t
  */
 async function helloWithRun(t) {
@@ -293,7 +293,7 @@ async function helloWithRun(t) {
   await fs.rm(path.join(dir, 'bench'), { recursive: true, force: true });
   await fs.writeFile(
     path.join(dir, 'agent.config.mjs'),
-    `import { defineConfig } from '@logichuddle/doot-runtime';
+    `import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({ port: 0 });
 `,
   );
@@ -302,7 +302,7 @@ export default defineConfig({ port: 0 });
   const ran = await runCli(
     ['run', 'note-day', '--yes', '--input', input, '--dir', dir],
     {
-      env: { ...process.env, DOOT_MOCK_BRAIN: scriptPath, DOOT_LOG: 'error' },
+      env: { ...process.env, PIPEOTTER_MOCK_BRAIN: scriptPath, PIPEOTTER_LOG: 'error' },
       timeoutMs: 30_000,
     },
   );
@@ -315,8 +315,8 @@ export default defineConfig({ port: 0 });
  * @returns {Promise<string>}
  */
 async function lastRunId(dir) {
-  const { openStore, readRuns } = await import('@logichuddle/doot-runtime/internal');
-  const store = openStore(path.join(dir, 'bench', 'doot.db'));
+  const { openStore, readRuns } = await import('@pipeotter/runtime/internal');
+  const store = openStore(path.join(dir, 'bench', 'pipeotter.db'));
   try {
     return readRuns(store).list({ limit: 1 })[0].id;
   } finally {
@@ -336,8 +336,8 @@ test('runs lists runs with a total line', async (t) => {
 
 test('runs --jobs hides chat runs', async (t) => {
   const dir = await helloWithRun(t);
-  const { openStore } = await import('@logichuddle/doot-runtime/internal');
-  const store = openStore(path.join(dir, 'bench', 'doot.db'));
+  const { openStore } = await import('@pipeotter/runtime/internal');
+  const store = openStore(path.join(dir, 'bench', 'pipeotter.db'));
   const now = new Date().toISOString();
   store.db.prepare(
     `INSERT INTO runs (id, seq, kind, name, input, chat_id, source, status, created_at, updated_at)
@@ -382,7 +382,7 @@ test('runs: unknown id and missing database exit 1', async (t) => {
   assert.equal(missing.code, 1);
   assert.equal(
     missing.stdout.trim(),
-    `✗ no runs yet (${path.join(fresh, 'bench', 'doot.db')} not found)`,
+    `✗ no runs yet (${path.join(fresh, 'bench', 'pipeotter.db')} not found)`,
   );
-  await assert.rejects(fs.stat(path.join(fresh, 'bench', 'doot.db')));
+  await assert.rejects(fs.stat(path.join(fresh, 'bench', 'pipeotter.db')));
 });

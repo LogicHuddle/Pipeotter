@@ -5,7 +5,7 @@ import {
   createEventLog,
   loadAgent,
   readRuns,
-} from '@logichuddle/doot-runtime/internal';
+} from '@pipeotter/runtime/internal';
 
 /**
  * @param {number} n
@@ -39,7 +39,7 @@ function lastColumn(run) {
 }
 
 /**
- * `doot runs [id]`. Opens the database read-only (never creates it), so it is
+ * `pipeotter runs [id]`. Opens the database read-only (never creates it), so it is
  * safe while the agent is running (SQLite WAL).
  * @param {{ dir: string, id?: string, jobs?: boolean, limit?: number }} opts
  * @returns {Promise<number>}

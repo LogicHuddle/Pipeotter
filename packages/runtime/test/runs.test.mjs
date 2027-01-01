@@ -33,7 +33,7 @@ const API_KEYS = [
 ];
 
 function tempDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-runs-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-runs-'));
   return path.join(dir, 'store.sqlite');
 }
 

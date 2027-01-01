@@ -8,6 +8,14 @@ const VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const PACKAGE_DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'testing'];
 
 /**
+ * Is this dependency one of the packages released from this repository?
+ * @param {string} name
+ */
+export function isOwnPackage(name) {
+  return name === 'pipeotter' || name.startsWith('@pipeotter/');
+}
+
+/**
  * Set one version across every package, internal dependency pin, the
  * scaffolder's VERSION constant and the template Dockerfile base image tag.
  * This function only rewrites files. Run as a command (`node scripts/set-version.mjs <version>`)
@@ -33,7 +41,7 @@ export async function setVersion(rootDir, version) {
   const pinDeps = (pkg) => {
     for (const field of ['dependencies', 'devDependencies']) {
       for (const name of Object.keys(pkg[field] ?? {})) {
-        if (name.startsWith('@logichuddle/') && !pkg[field][name].includes('{{')) pkg[field][name] = version;
+        if (isOwnPackage(name) && !pkg[field][name].includes('{{')) pkg[field][name] = version;
       }
     }
   };
@@ -50,7 +58,7 @@ export async function setVersion(rootDir, version) {
   await rewrite('packages/create-agent/bin/create.mjs', (t) =>
     t.replace(/^const VERSION = '[^']*';/m, `const VERSION = '${version}';`));
   await rewrite('packages/create-agent/template/Dockerfile', (t) =>
-    t.replace(/^FROM ghcr\.io\/logichuddle\/doot-base:\S+$/m, `FROM ghcr.io/logichuddle/doot-base:${version}`));
+    t.replace(/^FROM ghcr\.io\/logichuddle\/pipeotter-base:\S+$/m, `FROM ghcr.io/logichuddle/pipeotter-base:${version}`));
   return changed;
 }
 

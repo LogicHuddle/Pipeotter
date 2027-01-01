@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { createBench } from '../src/bench/local.mjs';
 
 test('forJob creates jobs/<id>', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     const dir = await bench.forJob('run-1');
@@ -19,7 +19,7 @@ test('forJob creates jobs/<id>', async () => {
 });
 
 test('forChat touches .active', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     const dir = await bench.forChat('chat-1');
@@ -38,7 +38,7 @@ test('forChat touches .active', async () => {
 });
 
 test('forJob touches .active', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     const dir = await bench.forJob('run-1');
@@ -50,7 +50,7 @@ test('forJob touches .active', async () => {
 });
 
 test('sweep removes job and chat folders older than keepDays only', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     await bench.forChat('fresh-chat');
@@ -79,8 +79,8 @@ test('sweep removes job and chat folders older than keepDays only', async () => 
 });
 
 test('remove refuses outside root', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
-  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-out-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-out-'));
   try {
     const bench = createBench({ root });
     const inside = await bench.forJob('j1');
@@ -93,7 +93,7 @@ test('remove refuses outside root', async () => {
 });
 
 test('contains path containment', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     await fs.mkdir(path.join(root, 'a'), { recursive: true });
@@ -111,7 +111,7 @@ test('contains path containment', async () => {
   }
 });
 test('sweep refuses unless keepDays is a finite number above zero', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     const dir = await bench.forJob('j1');
@@ -127,7 +127,7 @@ test('sweep refuses unless keepDays is a finite number above zero', async () => 
 });
 
 test('sweep falls back to folder mtime when .active is missing', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     const stale = path.join(root, 'jobs', 'old-kept');
@@ -144,7 +144,7 @@ test('sweep falls back to folder mtime when .active is missing', async () => {
 });
 
 test('forChat rejects ids that could leave the chats folder', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-bench-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-bench-'));
   try {
     const bench = createBench({ root });
     for (const id of ['../jobs', 'a/b', '', '.', '..', 'x'.repeat(65), 'a b']) {

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { MIGRATION_1, openStore } from '../src/store/db.mjs';
 
 function tempDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-migrate-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-migrate-'));
   return path.join(dir, 'store.sqlite');
 }
 

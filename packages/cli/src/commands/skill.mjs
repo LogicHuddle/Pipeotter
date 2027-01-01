@@ -2,7 +2,7 @@ import readline from 'node:readline/promises';
 import {
   installSkill,
   scaffoldToolFromScript,
-} from '@logichuddle/doot-runtime/internal';
+} from '@pipeotter/runtime/internal';
 
 /**
  * @param {string[]} argv

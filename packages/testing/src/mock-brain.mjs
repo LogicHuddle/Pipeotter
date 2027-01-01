@@ -1,4 +1,4 @@
-import { BrainError } from '@logichuddle/doot-runtime/internal';
+import { BrainError } from '@pipeotter/runtime/internal';
 
 const USAGE = { inputTokens: 100, outputTokens: 10, costUsd: 0.001 };
 

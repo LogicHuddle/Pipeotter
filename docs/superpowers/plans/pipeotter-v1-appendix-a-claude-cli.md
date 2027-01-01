@@ -40,7 +40,7 @@ Replace `--tools ""` with:
 --settings '<json>'      # registers the bench-guard PreToolUse hook (A.4)
 ```
 
-and set env `DOOT_BENCH=<absolute bench path>` for the child.
+and set env `PIPEOTTER_BENCH=<absolute bench path>` for the child.
 `--setting-sources ""` stays: `--settings` still applies.
 
 ### Read-only skill folder (`readDirs`)
@@ -48,10 +48,10 @@ and set env `DOOT_BENCH=<absolute bench path>` for the child.
 ```
 --tools Read,Glob
 --add-dir <dir> [<dir> …]
---settings '<json>'      # same hook, with env DOOT_READ_DIRS=<dirs joined by path.delimiter>
+--settings '<json>'      # same hook, with env PIPEOTTER_READ_DIRS=<dirs joined by path.delimiter>
 ```
 
-The hook allows Read/Glob inside the bench or any `DOOT_READ_DIRS` entry and
+The hook allows Read/Glob inside the bench or any `PIPEOTTER_READ_DIRS` entry and
 denies Write/Edit entirely in this mode.
 
 ## A.2 Stream format (`--output-format stream-json --verbose --include-partial-messages`)
@@ -153,8 +153,8 @@ Rules:
   (for Glob use `tool_input.path`, defaulting to `cwd`).
 - Resolve relative to `cwd`; walk up to the nearest existing ancestor,
   `realpath` it, re-append the remainder; allowed iff the result is inside
-  `realpath(DOOT_BENCH)` (or a `DOOT_READ_DIRS` entry for Read/Glob).
-- `Write`/`Edit` outside the bench ⇒ deny. In read-only mode (`DOOT_HANDS=read`)
+  `realpath(PIPEOTTER_BENCH)` (or a `PIPEOTTER_READ_DIRS` entry for Read/Glob).
+- `Write`/`Edit` outside the bench ⇒ deny. In read-only mode (`PIPEOTTER_HANDS=read`)
   `Write`/`Edit` ⇒ deny always.
 - Any internal error ⇒ deny (fail closed).
 

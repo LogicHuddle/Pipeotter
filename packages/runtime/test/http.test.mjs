@@ -43,7 +43,7 @@ function withTimeout(promise, label, ms = 2000) {
 }
 
 function tempDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-http-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-http-'));
   return path.join(dir, 'store.sqlite');
 }
 
@@ -755,7 +755,7 @@ test('GET /chat returns the UI', async (t) => {
   assert.match(html, /textContent/);
   assert.match(html, /\/signoff/);
   assert.match(html, /\/answer/);
-  assert.match(html, /What Doot did/);
+  assert.match(html, /What Pipeotter did/);
   assert.match(html, /aria-expanded/);
   assert.match(html, /Needs sign-off/);
   const file = fs.readFileSync(CHAT_HTML, 'utf8');
@@ -839,7 +839,7 @@ test('GET /api/runs?source=jobs', async (t) => {
  */
 function benchHarness(t) {
   const ctx = /** @type {any} */ (harness(t));
-  ctx.benchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-bench-'));
+  ctx.benchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-bench-'));
   t.after(() => fs.rmSync(ctx.benchRoot, { recursive: true, force: true }));
   return ctx;
 }

@@ -1,5 +1,5 @@
 import readline from 'node:readline/promises';
-import { start } from '@logichuddle/doot-runtime';
+import { start } from '@pipeotter/runtime';
 
 /**
  * @param {Record<string, unknown>} event

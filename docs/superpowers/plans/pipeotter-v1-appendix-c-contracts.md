@@ -119,7 +119,7 @@ run). Kinds (open-ended; clients must ignore unknown `type`s gracefully):
 | `answer` | `text` |
 | `error` | `code`, `message` |
 
-## C.5 Mock brain script format (`@logichuddle/doot-testing`)
+## C.5 Mock brain script format (`@pipeotter/testing`)
 
 ```js
 mockBrain({
@@ -141,7 +141,7 @@ and returns `usage: { inputTokens: 100, outputTokens: 10, costUsd: 0.001 }`,
 throws `Error('mockBrain: no more <role> replies')`. `brain.calls` records
 `{ role, model, system, prompt, session, hands, schemaName }`.
 
-The CLI/e2e hook: when env `DOOT_MOCK_BRAIN` names a JSON file with the same
+The CLI/e2e hook: when env `PIPEOTTER_MOCK_BRAIN` names a JSON file with the same
 `{ maker, checker, fast }` arrays (objects/strings only), `start()` registers
 `mockBrain(script)` as driver `claude-code` instead of the real one.
 Documented as test-only.
@@ -159,7 +159,7 @@ brains:
   fast: claude-code/haiku
 ---
 # Who you are
-You are Hello, a small demo assistant for testing Doot.
+You are Hello, a small demo assistant for testing Pipeotter.
 
 # House rules
 - Be brief.
@@ -168,13 +168,13 @@ You are Hello, a small demo assistant for testing Doot.
 
 `agent.config.mjs`:
 ```js
-import { defineConfig } from '@logichuddle/doot-runtime';
+import { defineConfig } from '@pipeotter/runtime';
 export default defineConfig({ port: 3000 });
 ```
 
 `tools/echo/tool.mjs`:
 ```js
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: 'echo',
   description: 'Returns the text it is given. Read-only.',
@@ -188,7 +188,7 @@ export default defineTool({
 ```js
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 export default defineTool({
   name: 'write-note',
   description: 'Writes a note file into the job folder. Irreversible.',
@@ -215,7 +215,7 @@ their name, then give it as the answer.
 
 `workflows/note-day/workflow.mjs`:
 ```js
-import { defineWorkflow, z } from '@logichuddle/doot-runtime';
+import { defineWorkflow, z } from '@pipeotter/runtime';
 export default defineWorkflow({
   meta: {
     name: 'note-day',
@@ -239,7 +239,7 @@ export default defineWorkflow({
 
 `trials/greet.trial.mjs`:
 ```js
-import { defineTrial } from '@logichuddle/doot-testing';
+import { defineTrial } from '@pipeotter/testing';
 export default defineTrial({
   name: 'greets by name',
   request: 'Please greet Asha',
@@ -288,7 +288,7 @@ The forbidden patterns are stored **base64-encoded** in the test so the words
 never appear in the repo:
 
 ```js
-const FORBIDDEN = JSON.parse(Buffer.from(process.env.DOOT_FORBIDDEN_B64 ?? DEFAULT_B64, 'base64').toString());
+const FORBIDDEN = JSON.parse(Buffer.from(process.env.PIPEOTTER_FORBIDDEN_B64 ?? DEFAULT_B64, 'base64').toString());
 ```
 
 `DEFAULT_B64 = "WyJhcHJhIiwiZmxlZXQiLCJmbGVldEFwaSIsImV4ZWN1dGVQcm9tcHQiLCJleGVjdXRlQ29tbWFuZCIsIm1lbWJlcl9uYW1lIiwiXFxiZG9lclxcYiIsIlxcYnJldmlld2VyXFxiIiwiZ3VhcmRyYWlscyIsImFnZW50LWtpdCJd"` (a JSON array of regex sources; compile each with flag `i`). Do not decode it into any file. The test walks `git ls-files`, skips binary files and `docs/superpowers/`,
@@ -303,22 +303,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @anthropic-ai/claude-code@2.1.339
 RUN npx -y playwright@1 install --with-deps chromium
-WORKDIR /opt/doot
+WORKDIR /opt/pipeotter
 COPY package.json package-lock.json ./
 COPY packages ./packages
-RUN npm ci --omit=dev && npm link --workspace @logichuddle/doot-cli
+RUN npm ci --omit=dev && npm link --workspace pipeotter
 WORKDIR /agent
 ENV NODE_ENV=production
 EXPOSE 3000 8080
-CMD ["doot", "start"]
+CMD ["pipeotter", "start"]
 ```
 
 Agent `Dockerfile` (template):
 ```dockerfile
-FROM ghcr.io/logichuddle/doot-base:0.1.0
+FROM ghcr.io/logichuddle/pipeotter-base:0.1.0
 COPY . /agent
 RUN npm ci --omit=dev
-CMD ["doot", "start"]
+CMD ["pipeotter", "start"]
 ```
 
 `docker-compose.yml` (template):
@@ -330,9 +330,9 @@ services:
     environment:
       - CLAUDE_CODE_OAUTH_TOKEN
       - ANTHROPIC_API_KEY
-      - DOOT_HOST=0.0.0.0
+      - PIPEOTTER_HOST=0.0.0.0
     volumes: ["./bench:/agent/bench"]
     restart: unless-stopped
 ```
 
-`config.host` reads `process.env.DOOT_HOST` when set.
+`config.host` reads `process.env.PIPEOTTER_HOST` when set.

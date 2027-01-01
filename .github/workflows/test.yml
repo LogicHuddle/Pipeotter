@@ -1,0 +1,60 @@
+name: Tests
+
+# Run before anything is merged into main, and again after it lands.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # release.yml runs these tests before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The three jobs don't depend on each other, so they run at the same time.
+  test:
+    name: npm test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  install:
+    name: Create and install an agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Validate the example agent
+        run: node packages/cli/bin/pipeotter.mjs validate --dir examples/hello-agent
+      - name: Scaffold and validate a new agent
+        run: bash scripts/ci-scaffold-check.sh
+      - name: Install a new agent from packed tarballs (as npm users would)
+        run: node scripts/local-agent.mjs create packed-check --dir "$RUNNER_TEMP"
+
+  docker:
+    name: Docker smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the images and run one request
+        run: bash docker/smoke.sh

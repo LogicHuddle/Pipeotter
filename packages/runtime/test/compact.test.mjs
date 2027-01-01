@@ -26,7 +26,7 @@ function driver(ask, overrides = {}) {
  * @param {(benchDir: string) => Promise<void>} fn
  */
 async function withBenchDir(fn) {
-  const benchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'doot-compact-'));
+  const benchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pipeotter-compact-'));
   try {
     await fn(benchDir);
   } finally {

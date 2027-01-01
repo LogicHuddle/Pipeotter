@@ -92,7 +92,7 @@ async function outcome(runs, id) {
  * @param {import('../store/runs.mjs').Runs} runs
  */
 function createMcpServer(agent, runs) {
-  const name = typeof agent.meta?.name === 'string' && agent.meta.name ? agent.meta.name : 'doot';
+  const name = typeof agent.meta?.name === 'string' && agent.meta.name ? agent.meta.name : 'pipeotter';
   const server = new McpServer({ name, version: '0.1.0' });
 
   server.registerTool(

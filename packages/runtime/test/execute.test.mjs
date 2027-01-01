@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mockBrain } from '@logichuddle/doot-testing';
+import { mockBrain } from '@pipeotter/testing';
 import { createBench } from '../src/bench/local.mjs';
 import { createBrains } from '../src/brains/registry.mjs';
 import { createExecutor } from '../src/core/execute.mjs';
@@ -81,8 +81,8 @@ function insertRun(store, run) {
  * @param {{ config?: object, schedules?: object[] }} [opts]
  */
 async function setup(t, script, opts = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-exec-'));
-  const store = openStore(path.join(root, 'doot.db'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-exec-'));
+  const store = openStore(path.join(root, 'pipeotter.db'));
   const agent = await loadAgent(agentDir);
   const driver = mockBrain({
     maker: script.maker ?? [],

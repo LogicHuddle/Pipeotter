@@ -1,75 +1,91 @@
 name: Release
 
+# Publishing a release on GitHub sends that version to npm and the base image to ghcr.io, once the tests
+# have passed. A merge into main never does. Steps: docs/releasing.md.
+# No npm password or token is kept: npm trusts this file in this repo (npmjs.com, each package's settings,
+# Trusted publisher). Renaming this file breaks that.
 on:
-  push:
-    tags: ['v*']
+  # Not for a draft or a pre-release. A pre-release that becomes a full release counts.
+  release:
+    types: [released]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  # Takes seconds, so a wrong tag stops the release before the tests start.
+  check:
+    name: Does the release match the code?
+    if: github.repository == 'LogicHuddle/Pipeotter'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
       - name: Tag matches every package version
-        run: node scripts/check-tag.mjs "$GITHUB_REF_NAME"
-      - run: npm test
-      - name: Validate the example agent
-        run: node packages/cli/bin/doot.mjs validate --dir examples/hello-agent
-      - name: Scaffold and validate a new agent
-        run: bash scripts/ci-scaffold-check.sh
-      - name: Install a new agent from packed tarballs (as npm users would)
-        run: node scripts/local-agent.mjs create packed-check --dir "$RUNNER_TEMP"
-      - name: Docker smoke test
-        run: bash docker/smoke.sh
+        id: version
+        run: |
+          version=$(node scripts/check-tag.mjs "$GITHUB_REF_NAME")
+          case "$version" in
+            *-*) echo "::error::$version is a pre-release version. Only full versions are published."; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tag is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME isn't on main. Merge it first, then release from main."
+            exit 1
+          fi
+
+  test:
+    name: Tests
+    needs: check
+    uses: ./.github/workflows/test.yml
 
   publish-npm:
-    needs: test
-    runs-on: ubuntu-latest
+    name: Publish to npm
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+      # Trusted publishing needs npm 11.5.1 or newer, which comes with Node 24.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
+          node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm ci
-      - id: version
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          case "$version" in
-            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
-          esac
+      # A version already on npm is skipped, so a release that failed halfway can be run again.
       - name: Publish packages in dependency order
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          # A version containing "-" is a prerelease: publish under the next tag, never latest.
-          tag_args=""
-          case "${GITHUB_REF_NAME#v}" in *-*) tag_args="--tag next" ;; esac
-          npm publish --provenance --access public --workspace @logichuddle/doot-runtime $tag_args
-          npm publish --provenance --access public --workspace @logichuddle/doot-testing $tag_args
-          npm publish --provenance --access public --workspace @logichuddle/doot-brain-claude-code $tag_args
-          npm publish --provenance --access public --workspace @logichuddle/doot-cli $tag_args
-          npm publish --provenance --access public --workspace @logichuddle/create-doot-agent $tag_args
+          for name in @pipeotter/runtime @pipeotter/testing @pipeotter/brain-claude-code pipeotter create-pipeotter; do
+            code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name/$VERSION")
+            case "$code" in
+              200) echo "::notice::$name $VERSION is already on npm, so it was skipped." ;;
+              404) npm publish --access public --workspace "$name" ;;
+              *) echo "::error::npm answered $code for $name"; exit 1 ;;
+            esac
+          done
 
   publish-image:
-    needs: publish-npm
-    runs-on: ubuntu-latest
+    name: Publish the base image
+    needs: [check, publish-npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -86,5 +102,5 @@ jobs:
           file: docker/Dockerfile.base
           push: true
           tags: |
-            ghcr.io/logichuddle/doot-base:${{ needs.publish-npm.outputs.version }}
-            ${{ needs.publish-npm.outputs.prerelease == 'false' && 'ghcr.io/logichuddle/doot-base:latest' || '' }}
+            ghcr.io/logichuddle/pipeotter-base:${{ needs.check.outputs.version }}
+            ghcr.io/logichuddle/pipeotter-base:latest

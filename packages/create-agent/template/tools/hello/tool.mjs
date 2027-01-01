@@ -1,5 +1,5 @@
 // reversible: true means this tool is safe to undo and does not need sign-off.
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 
 export default defineTool({
   name: 'hello',

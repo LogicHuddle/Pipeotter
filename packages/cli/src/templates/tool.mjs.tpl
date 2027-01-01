@@ -1,6 +1,6 @@
 // `reversible: false` means this tool needs a sign-off before it runs.
 // Change it to true only when the action is safe to undo.
-import { defineTool, z } from '@logichuddle/doot-runtime';
+import { defineTool, z } from '@pipeotter/runtime';
 
 export default defineTool({
   name: '{{name}}',

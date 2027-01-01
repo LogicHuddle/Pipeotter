@@ -1,11 +1,14 @@
-# Doot: public release, CI, and job history — design
+# Pipeotter: public release, CI, and job history — design
 
 **Status:** agreed in conversation on 2026-12-10. **Branch:** `feat/release-ci-jobs`
 (from `main`, which includes the chat redesign).
 
+> **Updated 2027-01-01:** the project was renamed, and releases now start from a GitHub release and
+> use npm trusted publishing instead of a pushed tag and `NPM_TOKEN`. See `docs/releasing.md`.
+
 ## Intent
 
-Doot v1 works locally, but three things stop it being a product:
+Pipeotter v1 works locally, but three things stop it being a product:
 
 1. **Nobody outside LogicHuddle can create an agent.** The packages are set to publish to
    GitHub Packages from a private repo, nothing ever publishes, and the agent template's
@@ -16,15 +19,15 @@ Doot v1 works locally, but three things stop it being a product:
    irreversible tool waits for a sign-off nobody can give.
 
 The owner wants anyone on the internet to be able to run
-`npm create @logichuddle/doot-agent my-agent` and get a working agent, every PR tested, and
+`npm create pipeotter my-agent` and get a working agent, every PR tested, and
 a place in the agent to see what every job did, its output, and a download.
 
 ## Goals
 
-- Publish the five packages publicly to **npmjs.com** under `@logichuddle`, licensed
+- Publish the five packages publicly to **npmjs.com** under `@pipeotter`, licensed
   **Apache-2.0**, from a tag-triggered GitHub Actions release that publishes nothing unless
   the tests pass.
-- Publish the base image publicly to **`ghcr.io/logichuddle/doot-base`**, tagged with the
+- Publish the base image publicly to **`ghcr.io/logichuddle/pipeotter-base`**, tagged with the
   version and `latest`, from the same release.
 - Run the tests on every PR to `main` and every push to `main`.
 - Show every non-chat run (scheduled, API, terminal, MCP workflow tool) in a **Jobs** section
@@ -46,17 +49,17 @@ a place in the agent to see what every job did, its output, and a download.
 - A tool added to a workflow later being silently pre-approved, unless the schedule says
   `'all'`.
 - Publishing a release whose tests failed, or whose package versions disagree.
-- Doot running a file the AI wrote.
+- Pipeotter running a file the AI wrote.
 
 ## Decisions
 
 ### Publishing
 
-- **Registry:** npmjs.com, public, scope `@logichuddle`. `publishConfig` becomes
-  `{ "access": "public" }` (the registry URL is removed). The plain name `doot` is taken on
-  npm, so the CLI package stays `@logichuddle/doot-cli` with bin `doot`.
+- **Registry:** npmjs.com, public, scope `@pipeotter`. `publishConfig` becomes
+  `{ "access": "public" }` (the registry URL is removed). The CLI
+  package is plain `pipeotter`, with bin `pipeotter`.
 - **Licence:** Apache-2.0. Root `LICENSE` file with the full text, `NOTICE` with
-  `Doot — Copyright 2026 LogicHuddle`, and `"license": "Apache-2.0"` in every package.json,
+  `Pipeotter — Copyright 2026 LogicHuddle`, and `"license": "Apache-2.0"` in every package.json,
   the template's included.
 - **Versions:** all five packages share one version. Internal dependencies are pinned to
   that exact version. A script `npm run release:version <x.y.z>` sets it everywhere: package
@@ -66,19 +69,19 @@ a place in the agent to see what every job did, its output, and a download.
   equals every package's version.
 - **Order:** test → publish packages (runtime, testing, brain-claude-code, cli,
   create-agent) with `npm publish --provenance --access public` → build and push the image.
-- **Image:** `ghcr.io/logichuddle/doot-base:<x.y.z>` and `:latest`, built from
+- **Image:** `ghcr.io/logichuddle/pipeotter-base:<x.y.z>` and `:latest`, built from
   `docker/Dockerfile.base` by the release workflow with the built-in `GITHUB_TOKEN`.
 - **The owner's one-time setup:** create the `logichuddle` org on npmjs.com; add repo secret
   `NPM_TOKEN` (an automation token); after the first image push, set the ghcr package to
   public.
 - **README:** a "Create your first agent" section for outsiders: Node 22, a Claude login,
-  `npm create @logichuddle/doot-agent`, `npx doot doctor`, `npx doot dev`.
+  `npm create pipeotter`, `npx pipeotter doctor`, `npx pipeotter dev`.
 
 ### CI
 
 - `.github/workflows/ci.yml` on `pull_request` to `main` and `push` to `main`:
-  Node 22, `npm ci`, `npm test`, `doot validate` on hello-agent, scaffold a fresh agent with
-  create-doot-agent and validate it, then `bash docker/smoke.sh`.
+  Node 22, `npm ci`, `npm test`, `pipeotter validate` on hello-agent, scaffold a fresh agent with
+  create-pipeotter and validate it, then `bash docker/smoke.sh`.
 - Merge protection ("require CI to pass") is a GitHub setting; Claude sets it only with the
   owner's explicit permission at that time.
 
@@ -94,16 +97,16 @@ a place in the agent to see what every job did, its output, and a download.
   and its stored usage.
 - **Jobs in the page:** a "Jobs" section in the sidebar lists non-chat runs, newest first,
   with status pill, workflow name, schedule name, start time, cost. Selecting one shows the
-  same "What Doot did" card the chat uses, the output, the file list and a Download button.
+  same "What Pipeotter did" card the chat uses, the output, the file list and a Download button.
   A job waiting for sign-off shows the sign-off card there.
-- **`doot runs`** prints the same list in the terminal, with a total line;
-  `doot runs <id>` shows one run's steps, output and folder.
+- **`pipeotter runs`** prints the same list in the terminal, with a total line;
+  `pipeotter runs <id>` shows one run's steps, output and folder.
 
 ### Retention
 
 - Job folders are no longer removed when a run ends. `bench.keepDays` (default **30**)
   replaces `keepJobs` and `chatIdleMs`: the sweeper removes job and chat folders whose last
-  activity is older than that. Run records in `doot.db` are kept.
+  activity is older than that. Run records in `pipeotter.db` are kept.
 - Download of a deleted folder answers `410 files_expired`.
 
 ### Pre-approval for scheduled runs
@@ -120,15 +123,15 @@ a place in the agent to see what every job did, its output, and a download.
   have a `signoff` policy, otherwise `schedule "<n>": preapprove lists "<t>" which never asks`
   or `… which the workflow does not use`.
 - Workflow-level `meta.trigger.schedule` gets no pre-approval (no place to state it);
-  `doot validate` warns: `workflow "<w>" is scheduled without pre-approval; irreversible
+  `pipeotter validate` warns: `workflow "<w>" is scheduled without pre-approval; irreversible
   steps will wait for sign-off`.
 
 ### Script safety (the remaining gap)
 
 The AI cannot run commands (tools off), `build()` can write only inside the bench and never
-execute, and Doot never runs files the AI wrote. The only way a written file runs is a tool
+execute, and Pipeotter never runs files the AI wrote. The only way a written file runs is a tool
 the author writes that executes bench files. `SAFETY.md` gets a rule saying tools must not
-execute files from the bench, and `doot validate` warns when a pre-approved tool's source
+execute files from the bench, and `pipeotter validate` warns when a pre-approved tool's source
 calls `sh(`.
 
 ### Waiting runs do not block the queue

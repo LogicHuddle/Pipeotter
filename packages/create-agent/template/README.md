@@ -1,6 +1,6 @@
 # {{name}}
 
-A Doot agent. The runtime loads this folder. The maker brain plans the work. The checker brain reviews irreversible steps.
+A Pipeotter agent. The runtime loads this folder. The maker brain plans the work. The checker brain reviews irreversible steps.
 
 ## Folders
 
@@ -28,8 +28,8 @@ Gates check every tool call before it runs.
 
 ```
 npm install
-npx doot doctor
-npx doot dev
+npx pipeotter doctor
+npx pipeotter dev
 ```
 
 `npm start` runs the agent. `npm run validate` checks the folder. `npm run trial` runs the trials.

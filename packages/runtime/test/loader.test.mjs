@@ -184,7 +184,7 @@ test('tool module throwing is recorded', async () => {
   await write(
     path.join(dir, 'tools', 'norev', 'tool.mjs'),
     [
-      "import { defineTool, z } from '@logichuddle/doot-runtime';",
+      "import { defineTool, z } from '@pipeotter/runtime';",
       'export default defineTool({',
       "  name: 'norev',",
       "  description: 'd',",
@@ -352,7 +352,7 @@ test('workflow module throwing is recorded', async () => {
   await write(
     path.join(dir, 'workflows', 'broken', 'workflow.mjs'),
     [
-      "import { defineWorkflow, z } from '@logichuddle/doot-runtime';",
+      "import { defineWorkflow, z } from '@pipeotter/runtime';",
       'export default defineWorkflow({',
       '  meta: {',
       "    name: 'Broken',",

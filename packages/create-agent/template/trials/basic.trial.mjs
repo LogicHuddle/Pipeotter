@@ -1,4 +1,4 @@
-import { defineTrial } from '@logichuddle/doot-testing';
+import { defineTrial } from '@pipeotter/testing';
 
 export default defineTrial({
   name: 'basic hello',

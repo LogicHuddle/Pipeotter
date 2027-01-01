@@ -8,7 +8,7 @@ const SENSITIVE_KEY = /(?:token|key|secret|password|authorization)/i;
  */
 export function createLogger({ level } = {}) {
   const resolved =
-    level ?? process.env.DOOT_LOG ?? 'info';
+    level ?? process.env.PIPEOTTER_LOG ?? 'info';
   const minRank = LEVEL_RANK[resolved] ?? LEVEL_RANK.info;
 
   /**

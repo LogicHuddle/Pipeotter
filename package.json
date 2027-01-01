@@ -1,5 +1,5 @@
 {
-  "name": "doot",
+  "name": "pipeotter-monorepo",
   "private": true,
   "type": "module",
   "workspaces": [

@@ -1,4 +1,4 @@
-import { start } from '@logichuddle/doot-runtime';
+import { start } from '@pipeotter/runtime';
 
 /**
  * @param {string} dir
@@ -9,7 +9,7 @@ export async function startCommand(dir) {
   const name = typeof started.agent?.meta?.name === 'string'
     ? started.agent.meta.name
     : 'agent';
-  console.log(`Doot agent "${name}" listening on ${started.url}`);
+  console.log(`Pipeotter agent "${name}" listening on ${started.url}`);
 
   let stopping = false;
   const shutdown = () => {

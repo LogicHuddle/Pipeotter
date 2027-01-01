@@ -7,7 +7,7 @@ import { createEventLog } from '../src/store/events.mjs';
 import { openStore } from '../src/store/db.mjs';
 
 function tempDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doot-events-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-events-'));
   return path.join(dir, 'store.sqlite');
 }
 
