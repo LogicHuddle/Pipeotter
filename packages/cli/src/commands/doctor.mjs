@@ -64,7 +64,7 @@ export async function doctorCommand(dir) {
     if (ok) {
       lines.push(`✓ ${name} is valid`);
     } else {
-      lines.push(`✗ ${name} has problems`);
+      lines.push(`✗ ${name} has problems${inProject ? ', run: pipeotter validate' : ''}`);
       bad = true;
     }
   } catch (err) {

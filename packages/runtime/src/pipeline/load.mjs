@@ -75,21 +75,41 @@ async function entries(project, folder) {
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
       project.problems.push(`${folder}: ${errorText(err)}`);
+    } else if (folder === 'pipelines') {
+      project.problems.push('pipelines/ is missing. Add a pipeline with: pipeotter new pipeline <name>');
     }
     return [];
   }
 }
 
+/** @param {string} target */
+async function isFolder(target) {
+  try {
+    return (await fs.stat(target)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} dir */
+async function hasAgentMd(dir) {
+  try {
+    await fs.stat(path.join(dir, 'AGENT.md'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
+ * Whether the folder is a project and not a single agent. Without `pipelines/`
+ * it is an incomplete one if it has `agents/` and is no agent itself.
  * @param {string} dir
  * @returns {Promise<boolean>}
  */
 export async function isProject(dir) {
-  try {
-    return (await fs.stat(path.join(dir, 'pipelines'))).isDirectory();
-  } catch {
-    return false;
-  }
+  if (await isFolder(path.join(dir, 'pipelines'))) return true;
+  return (await isFolder(path.join(dir, 'agents'))) && !(await hasAgentMd(dir));
 }
 
 /**
@@ -450,6 +470,12 @@ export async function loadProject(dir, { env = process.env } = {}) {
     problems,
     warnings: [],
   };
+  if ((await hasAgentMd(resolved)) && (await isFolder(path.join(resolved, 'pipelines')))) {
+    problems.push(
+      'AGENT.md and pipelines/ are in the same folder, which can only be one or the other: '
+        + 'a single agent (remove pipelines/) or a project (move the agent into agents/<name>/)',
+    );
+  }
   await loadAgents(project);
   await loadPipelines(project);
   return project;

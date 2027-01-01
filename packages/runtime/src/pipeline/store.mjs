@@ -39,6 +39,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 /** @typedef {ReturnType<typeof openPipelineStore>} PipelineStore */
 
+const VERSION = 1;
 const TABLE = `
 CREATE TABLE IF NOT EXISTS pipeline_runs (
   id          TEXT PRIMARY KEY,
@@ -103,14 +104,35 @@ function toRun(row) {
 }
 
 /**
+ * Create the table, or refuse a database that this version may not understand.
+ * @param {DatabaseSync} db
+ * @param {string} dbPath
+ */
+function prepareTable(db, dbPath) {
+  const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+  if (version > VERSION) {
+    throw new Error(
+      `${dbPath} was made by a newer Pipeotter (version ${version}, this one knows ${VERSION}). Update Pipeotter to open it.`,
+    );
+  }
+  db.exec('PRAGMA journal_mode=WAL;');
+  db.exec(TABLE);
+  if (version < VERSION) db.exec(`PRAGMA user_version = ${VERSION}`);
+}
+
+/**
  * Open the pipeline history, creating the file and its folder if needed.
  * @param {string} dbPath
  */
 export function openPipelineStore(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode=WAL;');
-  db.exec(TABLE);
+  try {
+    prepareTable(db, dbPath);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 
   const insertRun = db.prepare(`
     INSERT INTO pipeline_runs (

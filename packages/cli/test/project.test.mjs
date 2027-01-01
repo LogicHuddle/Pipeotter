@@ -258,7 +258,7 @@ test('doctor checks the project, not a single agent', async (t) => {
   await put(dir, 'pipelines/bad.yaml', 'name: bad\n');
   const bad = await cli(t, ['doctor', '--dir', dir]);
   assert.equal(bad.code, 1);
-  assert.match(bad.stdout, /✗ my-project has problems/);
+  assert.match(bad.stdout, /^✗ my-project has problems, run: pipeotter validate$/m);
 });
 
 test('run prints the output as one JSON line, and progress on stderr', async (t) => {
@@ -422,6 +422,20 @@ test('new keeps names that YAML would read as something else', async (t) => {
   }
   const valid = await cli(t, ['validate', '--dir', dir]);
   assert.equal(valid.code, 0, valid.stdout);
+});
+
+test('a project without pipelines/ says so, and new pipeline adds it', async (t) => {
+  const dir = await project({});
+  const missing = 'pipelines/ is missing. Add a pipeline with: pipeotter new pipeline <name>';
+  const invalid = await cli(t, ['validate', '--dir', dir]);
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, `✗ my-project has problems:\n${missing}\n`);
+  const start = await cli(t, ['start', '--dir', dir]);
+  assert.equal(start.code, 1);
+  assertPlain(start.stderr, missing);
+
+  assert.equal((await cli(t, ['new', 'pipeline', 'first', '--dir', dir])).code, 0);
+  assert.equal((await cli(t, ['validate', '--dir', dir])).code, 0);
 });
 
 test('new pipeline needs an agent', async (t) => {

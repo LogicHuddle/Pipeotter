@@ -204,6 +204,7 @@ test('runs a pipeline, lists runs and shows a step', async (t) => {
   await app.until(second, 'done');
   assert.deepEqual((await app.json('/api/pipeline-runs')).body.map((r) => r.id), [second, first]);
   assert.deepEqual((await app.json('/api/pipeline-runs?limit=1')).body.map((r) => r.id), [second]);
+  assert.deepEqual((await app.json('/api/pipeline-runs?limit=1e300')).body.map((r) => r.id), [second, first]);
 
   const events = await app.json(`/api/pipeline-runs/${first}/steps/research/events`);
   assert.equal(events.status, 200);

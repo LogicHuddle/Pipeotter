@@ -283,9 +283,30 @@ test('broken project files are collected, not thrown', async () => {
   assert.equal(loaded.config.port, 3000);
 });
 
-test('a project is a folder with pipelines/', async () => {
+test('a project is a folder with pipelines/, or with agents/ and no AGENT.md', async () => {
+  const noPipelines = { 'pipelines/reel-script.yaml': null };
+  const empty = { ...noPipelines, 'agents/researcher/AGENT.md': null, 'agents/writer/AGENT.md': null };
   assert.equal(await isProject(await project()), true);
-  assert.equal(await isProject(await project({ 'pipelines/reel-script.yaml': null })), false);
+  assert.equal(await isProject(await project(noPipelines)), true);
+  assert.equal(await isProject(await project({ ...noPipelines, 'AGENT.md': agentMd('solo') })), false);
+  assert.equal(await isProject(await project({ ...empty, 'AGENT.md': agentMd('solo') })), false);
+  assert.equal(await isProject(await project(empty)), false);
+  assert.equal(await isProject(await project({ ...empty, agents: 'not a folder' })), false);
+});
+
+test('agents/ without pipelines/ says how to add one', async () => {
+  const loaded = await loadProject(await project({ 'pipelines/reel-script.yaml': null }));
+  assert.deepEqual(loaded.problems, [
+    'pipelines/ is missing. Add a pipeline with: pipeotter new pipeline <name>',
+  ]);
+});
+
+test('AGENT.md beside pipelines/ is a problem', async () => {
+  const loaded = await loadProject(await project({ 'AGENT.md': agentMd('solo') }));
+  assert.deepEqual(loaded.problems, [
+    'AGENT.md and pipelines/ are in the same folder, which can only be one or the other: '
+      + 'a single agent (remove pipelines/) or a project (move the agent into agents/<name>/)',
+  ]);
 });
 
 for (const [kind, work] of [

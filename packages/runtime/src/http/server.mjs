@@ -55,6 +55,8 @@ function isQueueFull(err) {
 /** Values `GET /api/runs?source=` accepts: a run source, or `jobs` (everything but chat). */
 const LIST_SOURCES = new Set([...RUN_SOURCES, 'jobs']);
 
+const MAX_LIMIT = 1000;
+
 /**
  * @param {unknown} value
  * @returns {number}
@@ -64,7 +66,7 @@ export function parseLimit(value) {
   if (raw === undefined) return 50;
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) return 50;
-  return n;
+  return Math.min(n, MAX_LIMIT);
 }
 
 /**
