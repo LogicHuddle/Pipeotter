@@ -63,6 +63,12 @@
     checked after each call to Claude, so a step can end a little above them. A
     retry starts them again.
 
+    There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
+    for your sign-off or answer does not count towards it, and neither does a
+    workflow's own plain code that runs beside an open question. Tool calls and
+    calls to Claude always count, and the cost, token and call limits always
+    apply.
+
     Tests: `reaching an agent limit fails the step`
 
 11. An agent in a project can't have schedules, and a project with one does not

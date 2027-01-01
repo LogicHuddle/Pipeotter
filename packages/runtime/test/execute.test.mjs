@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { mockBrain } from '@pipeotter/testing';
 import { createBench } from '../src/bench/local.mjs';
 import { createBrains } from '../src/brains/registry.mjs';
@@ -776,4 +777,146 @@ test('a run stopped before a sign-off asks for none', async (t) => {
   assert.equal(stopping.signal.aborted, true);
   assert.deepEqual(waits, []);
   assert.equal(ctx.events.list(run.id).some((event) => event.type === 'signoff'), false);
+});
+
+/**
+ * Run one workflow under a limit of 10 minutes, on a clock that only `pass` moves.
+ * `act` needs sign-off; `work` and `fail` take the minutes they are given.
+ * @param {import('node:test').TestContext} t
+ * @param {(ctx: { tool: Function, think: () => Promise<unknown>, pass: (minutes: number) => void }) => Promise<unknown>} body
+ * @param {{ thinking?: number, hooks?: (pass: (minutes: number) => void) => object }} [options]
+ *   `thinking` is how many minutes a brain call takes.
+ */
+async function runTimed(t, body, { thinking = 0, hooks = () => ({}) } = {}) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const pass = (minutes) => {
+    now += minutes * 60_000;
+  };
+  const ctx = await setup(t, {
+    maker: Array.from({ length: 5 }, () => () => {
+      pass(thinking);
+      return { ok: true };
+    }),
+  });
+  const minutes = z.object({ minutes: z.number() });
+  const work = ({ args }) => pass(args.minutes);
+  const fail = ({ args }) => {
+    pass(args.minutes);
+    throw new Error('broken');
+  };
+  for (const tool of [
+    { name: 'act', inputSchema: z.object({}), reversible: false, run: () => 'acted' },
+    { name: 'work', inputSchema: minutes, reversible: true, run: work },
+    { name: 'fail', inputSchema: minutes, reversible: true, run: fail },
+  ]) ctx.agent.tools.set(tool.name, tool);
+  ctx.agent.workflows.set('timed', {
+    meta: { name: 'timed', tools: ['act', 'work', 'fail'], inputSchema: z.object({}) },
+    run({ tool, decide }) {
+      const think = () => decide({ question: 'So?', context: {}, returns: z.object({ ok: z.boolean() }), check: false });
+      return body({ tool, think, pass });
+    },
+  });
+  const run = { id: 'run-timed', kind: 'workflow', name: 'timed', input: {}, chatId: null, caps: null, session: null };
+  insertRun(ctx.store, run);
+  return ctx.executor(run, makeCtl(hooks(pass)));
+}
+
+const NEVER = new Promise(() => {});
+const unanswered = () => ({ waitFor: () => NEVER });
+/** Long enough for a tool call to get as far as its question. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test('brain calls beside an open question count towards the time limit', async (t) => {
+  const result = await runTimed(t, async ({ tool, think }) => {
+    tool('act', {});
+    await settle();
+    for (let i = 0; i < 4; i += 1) await think();
+  }, { thinking: 4, hooks: unanswered });
+  assert.equal(result.error?.code, 'caps:time');
+});
+
+test('tool calls beside an open question count towards the time limit', async (t) => {
+  const result = await runTimed(t, async ({ tool, think }) => {
+    tool('act', {});
+    await settle();
+    for (let i = 0; i < 3; i += 1) await tool('work', { minutes: 4 });
+    await think();
+  }, { hooks: unanswered });
+  assert.equal(result.error?.code, 'caps:time');
+});
+
+test('with two questions open and one answered, work counts and waiting does not', async (t) => {
+  /** Two questions, of which the first can be answered. */
+  const ask = async (tool) => {
+    const signed = tool('act', {});
+    await settle();
+    const other = tool('act', {});
+    await settle();
+    return { signed, other };
+  };
+  const waiters = [];
+  const hooks = () => ({ waitFor: () => new Promise((resolve) => waiters.push(resolve)) });
+
+  await t.test('work', async (t) => {
+    waiters.length = 0;
+    const result = await runTimed(t, async ({ tool, think }) => {
+      const { signed } = await ask(tool);
+      await think();
+      waiters[0]('signed');
+      await signed;
+      await think();
+    }, { thinking: 6, hooks });
+    assert.equal(result.error?.code, 'caps:time');
+  });
+
+  await t.test('waiting', async (t) => {
+    waiters.length = 0;
+    const result = await runTimed(t, async ({ tool, think, pass }) => {
+      const { signed, other } = await ask(tool);
+      pass(60);
+      waiters[0]('signed');
+      await signed;
+      pass(60);
+      waiters[1]('signed');
+      await other;
+      return think();
+    }, { thinking: 6, hooks });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 'done');
+  });
+});
+
+test('a tool that fails does not keep the clock going during a later question', async (t) => {
+  const result = await runTimed(t, async ({ tool, think }) => {
+    await tool('fail', { minutes: 4 }).catch(() => {});
+    await tool('act', {});
+    return think();
+  }, {
+    hooks: (pass) => ({
+      waitFor: async () => {
+        pass(60);
+        return 'signed';
+      },
+    }),
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 'done');
+});
+
+test('a question whose time could not be saved does not stop the clock', async (t) => {
+  let saves = 0;
+  const result = await runTimed(t, async ({ tool, think, pass }) => {
+    await assert.rejects(tool('act', {}), /disk full/);
+    pass(20);
+    return think();
+  }, {
+    hooks: () => ({
+      saveCaps: () => {
+        saves += 1;
+        if (saves === 1) throw new Error('disk full');
+      },
+    }),
+  });
+  assert.equal(result.error?.code, 'caps:time');
 });

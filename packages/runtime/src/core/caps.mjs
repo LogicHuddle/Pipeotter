@@ -21,8 +21,10 @@
  * @property {() => void} tick
  * @property {() => null | { reason: string }} exceeded
  * @property {() => CapsSnapshot} snapshot
- * @property {() => void} pause Stop counting time, while a person is asked something.
- * @property {() => void} resume Count time again.
+ * @property {<T>(ask: () => Promise<T> | T) => Promise<T>} whileAsking Ask a person. Time does not
+ *   count while a question is open, except during work.
+ * @property {<T>(work: () => Promise<T> | T) => Promise<T>} whileWorking Call a tool or a brain. Time
+ *   always counts meanwhile.
  */
 
 /**
@@ -34,7 +36,9 @@ export function createCaps(limits, { restore = null, now = Date.now } = {}) {
   let iterations = restore?.iterations ?? 0;
   let tokens = restore?.tokens ?? 0;
   let costUsd = restore?.costUsd ?? 0;
-  /** Time counted until the clock was last stopped. */
+  /** Questions open and calls in progress right now. */
+  const open = { questions: 0, calls: 0 };
+  /** Time counted until either of them last changed. */
   let elapsedBase = restore?.elapsedMs ?? 0;
   /** @type {number | null} Since when time counts; null while paused. */
   let countingSince = now();
@@ -42,6 +46,31 @@ export function createCaps(limits, { restore = null, now = Date.now } = {}) {
   /** @returns {number} */
   function elapsedMs() {
     return elapsedBase + (countingSince === null ? 0 : now() - countingSince);
+  }
+
+  /**
+   * @param {'questions' | 'calls'} what
+   * @param {1 | -1} by
+   */
+  function change(what, by) {
+    elapsedBase = elapsedMs();
+    open[what] += by;
+    countingSince = open.questions > 0 && open.calls === 0 ? null : now();
+  }
+
+  /**
+   * @template T
+   * @param {'questions' | 'calls'} what
+   * @param {() => Promise<T> | T} fn
+   * @returns {Promise<T>}
+   */
+  async function during(what, fn) {
+    change(what, 1);
+    try {
+      return await fn();
+    } finally {
+      change(what, -1);
+    }
   }
 
   return {
@@ -58,15 +87,9 @@ export function createCaps(limits, { restore = null, now = Date.now } = {}) {
       iterations += 1;
     },
 
-    // Not a count of open questions: a second one replaces the first, which is then never answered.
-    pause() {
-      elapsedBase = elapsedMs();
-      countingSince = null;
-    },
+    whileAsking: (ask) => during('questions', ask),
 
-    resume() {
-      countingSince ??= now();
-    },
+    whileWorking: (work) => during('calls', work),
 
     exceeded() {
       if (iterations >= limits.maxIterations) {

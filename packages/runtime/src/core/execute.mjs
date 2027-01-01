@@ -190,6 +190,7 @@ export function createExecutor({
     const gates = createGates({
       ...gateConfig,
       bench,
+      whileRunning: (toolRun) => caps.whileWorking(toolRun),
       // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
         ctl.signal?.throwIfAborted();
@@ -207,19 +208,18 @@ export function createExecutor({
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
     /**
-     * Wait for a person. That time does not count towards the time limit, and
-     * the time until then is saved, so a restart meanwhile does not lose it.
+     * Wait for a person. That time does not count towards the time limit unless
+     * the run works meanwhile. The time until then is saved for a restart.
      * @param {{ kind: string, question: string, payload?: * }} question
      */
-    async function askPerson(question) {
-      caps.pause();
-      ctl.saveCaps(caps.snapshot());
-      try {
-        return await ctl.waitFor(question);
-      } finally {
-        caps.resume();
-      }
+    function askPerson(question) {
+      return caps.whileAsking(() => {
+        ctl.saveCaps(caps.snapshot());
+        return ctl.waitFor(question);
+      });
     }
+    /** Every brain call of this run goes through here, so that its time counts. */
+    const runBrains = { ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, req)) };
     const entries = createJournal(store, run.id);
     /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
     const journal = {
@@ -246,7 +246,7 @@ export function createExecutor({
       ctl.saveCaps(snap);
     };
     const compactor = createCompactor({
-      brains,
+      brains: runBrains,
       charge,
       fastSpec: agent.meta.brains.fast,
       maxResultChars: config.compact.maxResultChars,
@@ -254,7 +254,7 @@ export function createExecutor({
     });
     const shared = {
       agent,
-      brains,
+      brains: runBrains,
       gates,
       caps,
       journal,
@@ -302,7 +302,7 @@ export function createExecutor({
     async function dispatch(kind) {
       if (kind === 'auto') {
         const text = inputText(run);
-        const decision = await triage({ agent, text, brains, emit, charge });
+        const decision = await triage({ agent, text, brains: runBrains, emit, charge });
         if (decision.kind === 'none') return finishCantDo(decision.reason);
         if (decision.kind === 'chat') return runChat(text);
         if (decision.kind === 'skill') return runSkill(decision.name, text);

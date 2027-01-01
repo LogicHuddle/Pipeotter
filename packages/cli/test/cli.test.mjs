@@ -137,11 +137,18 @@ test('the bin hides experimental warnings and no others', async (t) => {
 });
 
 test('node must be 22.13 or newer', () => {
-  for (const version of ['22.13.0', '22.13.1', '22.20.0', '24.0.0', '100.1.0']) {
+  for (const version of ['22.13.0', '22.13.1', '22.20.0', '23.4.0', '24.0.0', '100.1.0']) {
     assert.equal(nodeProblem(version), null, version);
   }
   for (const version of ['22.12.0', '22.9.0', '22.2.13', '18.20.4', '4.99.0']) {
     assert.equal(nodeProblem(version), `Pipeotter needs Node 22.13 or newer. You have ${version}.`);
+  }
+  // These have `node:sqlite` only behind a flag.
+  for (const version of ['23.0.0', '23.3.0']) {
+    assert.equal(
+      nodeProblem(version),
+      `Pipeotter needs Node 22.13 or newer (not 23.0 to 23.3). You have ${version}.`,
+    );
   }
 });
 
