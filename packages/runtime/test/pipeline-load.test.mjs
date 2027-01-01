@@ -150,7 +150,14 @@ const MISTAKES = [
   ['bare reference', change('{{input.topic}}', '{{topic}}'), '"topic" must start with input. or steps.'],
   ['later files', change(ASK, `${ASK}\n    files: [later]`), 'files: "later" is not an earlier step'],
   ['bad step id', change('id: script', 'id: Script').replace(OUTPUT, ''), 'step id "Script" must match'],
-  ['unquoted reference', change(OUTPUT, 'output: {{steps.script.output}}'), 'output must be text'],
+  ['unquoted output', change(OUTPUT, 'output: {{steps.script.output}}'), 'put {{...}} in quotes'],
+  ['unquoted ask', change(ASK, 'ask: {{steps.research.output}}'), 'put {{...}} in quotes'],
+  ['unquoted task', change(ASK, 'skill: tidy\n    task: {{steps.research.output}}'), 'put {{...}} in quotes'],
+  [
+    'unquoted workflow input',
+    change(ASK, 'workflow: nope\n    input:\n      script: {{steps.research.output}}'),
+    'put {{...}} in quotes',
+  ],
   ['task without skill', change(ASK, `${ASK}\n    task: x`), 'task only goes with skill'],
   ['not a mapping', '- a\n', 'must be a mapping'],
 ];
@@ -288,4 +295,36 @@ output: "{{steps.a.output.file}}"
 `,
   });
   assert.deepEqual((await loadProject(dir)).problems, []);
+});
+
+test('a config that reads a missing file is a problem, not silently dropped', async () => {
+  const loaded = await loadProject(
+    await project({
+      'pipeotter.config.mjs':
+        "import fs from 'node:fs';\nfs.readFileSync('/no/such/file');\nexport default { port: 4100 };\n",
+    }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^pipeotter\.config\.mjs: .*ENOENT/);
+  assert.equal(loaded.config.port, 3000);
+});
+
+test('an agents folder that cannot be listed is one problem', async () => {
+  const loaded = await loadProject(
+    await project({
+      'agents/researcher/AGENT.md': null,
+      'agents/writer/AGENT.md': null,
+      agents: 'not a folder',
+    }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^agents: .*ENOTDIR/);
+});
+
+test('a pipelines folder that cannot be listed is one problem', async () => {
+  const loaded = await loadProject(
+    await project({ 'pipelines/reel-script.yaml': null, pipelines: 'not a folder' }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^pipelines: .*ENOTDIR/);
 });

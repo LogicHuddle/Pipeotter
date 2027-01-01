@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parse } from 'yaml';
+import { isCollection, parseDocument, visit } from 'yaml';
 import { loadAgent } from '../loader/index.mjs';
 import { validateAgent } from '../loader/validate.mjs';
 import { findRefs } from './template.mjs';
@@ -64,16 +64,19 @@ function isText(value) {
 }
 
 /**
- * @param {string} dir
+ * @param {Project} project
+ * @param {'agents' | 'pipelines'} folder
  * @returns {Promise<import('node:fs').Dirent[]>}
  */
-async function entries(dir) {
+async function entries(project, folder) {
   try {
-    const found = await fs.readdir(dir, { withFileTypes: true });
+    const found = await fs.readdir(path.join(project.dir, folder), { withFileTypes: true });
     return found.sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') return [];
-    throw err;
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
+      project.problems.push(`${folder}: ${errorText(err)}`);
+    }
+    return [];
   }
 }
 
@@ -114,13 +117,23 @@ async function loadName(dir, problems) {
 async function loadProjectConfig(dir, problems) {
   const file = path.join(dir, 'pipeotter.config.mjs');
   let config = { host: '127.0.0.1', port: 3000 };
+  const report = (/** @type {unknown} */ err) => {
+    problems.push(`pipeotter.config.mjs: ${errorText(err)}`);
+  };
+  /** @type {import('node:fs').Stats | undefined} */
+  let st;
   try {
-    const { mtimeMs } = await fs.stat(file);
-    const mod = await import(`${pathToFileURL(file).href}?v=${mtimeMs}`);
-    config = { ...config, ...mod.default };
+    st = await fs.stat(file);
   } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
-      problems.push(`pipeotter.config.mjs: ${errorText(err)}`);
+    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') report(err);
+  }
+  // Apart from the stat, so that a missing file the config itself reads is not taken for no config.
+  if (st) {
+    try {
+      const mod = await import(`${pathToFileURL(file).href}?v=${st.mtimeMs}`);
+      config = { ...config, ...mod.default };
+    } catch (err) {
+      report(err);
     }
   }
   if (process.env.PIPEOTTER_HOST) config.host = process.env.PIPEOTTER_HOST;
@@ -131,7 +144,7 @@ async function loadProjectConfig(dir, problems) {
  * @param {Project} project
  */
 async function loadAgents(project) {
-  for (const entry of await entries(path.join(project.dir, 'agents'))) {
+  for (const entry of await entries(project, 'agents')) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const prefix = `agents/${entry.name}: `;
     if (!NAME.test(entry.name)) project.problems.push(`${prefix}name must match ${NAME}`);
@@ -263,7 +276,11 @@ function readStep(raw, index, known, project, report) {
 
   if (!isText(raw.agent)) {
     if (!misspelled) at('needs an agent');
-  } else if (!project.agents.has(String(raw.agent))) {
+  } else if (
+    !project.agents.has(String(raw.agent)) &&
+    // With `agents/` itself unreadable, no agent can be known.
+    !project.problems.some((problem) => problem.startsWith('agents: '))
+  ) {
     at(`unknown agent "${raw.agent}"`);
   }
 
@@ -344,12 +361,32 @@ function readPipeline(doc, name, project, report) {
 }
 
 /**
+ * @param {string} text
+ * @param {(problem: string) => void} report
+ * @returns {{ value: unknown } | null}
+ */
+function parseYaml(text, report) {
+  const doc = parseDocument(text, { logLevel: 'error' });
+  if (doc.errors.length > 0) throw doc.errors[0];
+  let unquoted = false;
+  visit(doc, {
+    Pair(_, pair) {
+      // Unquoted, `{{x}}` is YAML for a mapping whose key is another mapping.
+      if (isCollection(pair.key)) unquoted = true;
+    },
+  });
+  if (!unquoted) return { value: doc.toJS() };
+  report('put {{...}} in quotes');
+  return null;
+}
+
+/**
  * @param {Project} project
  */
 async function loadPipelines(project) {
   /** @type {Set<string>} */
   const seen = new Set();
-  for (const entry of await entries(path.join(project.dir, 'pipelines'))) {
+  for (const entry of await entries(project, 'pipelines')) {
     const match = /^(.+)\.ya?ml$/.exec(entry.name);
     if (!match || entry.isDirectory() || entry.name.startsWith('.')) continue;
     const [, name] = match;
@@ -366,7 +403,8 @@ async function loadPipelines(project) {
     let pipeline = null;
     try {
       const text = await fs.readFile(path.join(project.dir, 'pipelines', entry.name), 'utf8');
-      pipeline = readPipeline(parse(text, { logLevel: 'error' }), name, project, report);
+      const parsed = parseYaml(text, report);
+      if (parsed) pipeline = readPipeline(parsed.value, name, project, report);
     } catch (err) {
       const [first] = String(/** @type {Error} */ (err).message).split('\n');
       report(first.replace(/:$/, ''));
