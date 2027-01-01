@@ -1,10 +1,11 @@
 import path from 'node:path';
 import express from 'express';
 import { AgentInvalid } from '../errors.mjs';
+import { createGuard } from '../http/guard.mjs';
 import { createPulse } from '../http/pulse.mjs';
 import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
-import { closeServer, listen, resolveDrivers, start } from '../start.mjs';
+import { boundAddress, closeServer, listen, resolveDrivers, start } from '../start.mjs';
 import { loadProject } from './load.mjs';
 import { lockProject } from './lock.mjs';
 import { createPipelineRunner } from './runner.mjs';
@@ -80,6 +81,8 @@ export async function startProject({
 
   const app = express();
   app.disable('x-powered-by');
+  // Before the 503 too, so that no answer at all goes to another website.
+  app.use(createGuard({ host, address: () => boundAddress(server), env }));
   let ready = false;
   app.use((_req, res, next) => {
     if (ready) next();

@@ -535,6 +535,7 @@ test('answers 503 until the project has started', async (t) => {
   assert.equal((await early.json()).error, 'starting');
   release();
   await starting;
+  assert.equal(early.headers.get('content-security-policy'), "frame-ancestors 'none'");
   assert.equal((await fetch(`${url}/api/project`)).status, 200);
 });
 

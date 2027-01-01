@@ -8,6 +8,7 @@ import { createExecutor } from './core/execute.mjs';
 import { createRecall } from './core/recall.mjs';
 import { AgentInvalid } from './errors.mjs';
 import { mountMcp } from './http/mcp.mjs';
+import { createGuard } from './http/guard.mjs';
 import { createPulse } from './http/pulse.mjs';
 import { createServer } from './http/server.mjs';
 import { loadAgent } from './loader/index.mjs';
@@ -105,6 +106,15 @@ export function listen(app, port, host) {
     server.once('error', onError);
     server.once('listening', onListening);
   });
+}
+
+/**
+ * @param {import('node:http').Server | null} server
+ * @returns {string | undefined} The address it listens on.
+ */
+export function boundAddress(server) {
+  const bound = server?.address();
+  return bound && typeof bound === 'object' ? bound.address : undefined;
 }
 
 /**
@@ -229,7 +239,8 @@ export async function start({
     });
     runs.resumeAll();
 
-    const app = createServer({ agent, runs, pulse, recall, benchRoot: String(config.benchDir) });
+    const guard = createGuard({ host: String(config.host), address: () => boundAddress(server), env });
+    const app = createServer({ agent, runs, pulse, recall, benchRoot: String(config.benchDir), guard });
     mountMcp(app, { agent, runs });
     if (shouldListen) {
       server = await listen(

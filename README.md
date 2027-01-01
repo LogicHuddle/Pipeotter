@@ -235,4 +235,4 @@ Then, in the new folder, run `npm install`, `npx pipeotter doctor` and `npx pipe
 
 ## Stay safe
 
-The page has no login, so keep it on your own computer. Read [SAFETY.md](SAFETY.md) before you give an agent real access.
+The page has no login, so keep it on your own computer. It refuses requests from other websites and to unknown host names; behind a proxy or tunnel, set `PIPEOTTER_ALLOWED_HOSTS` to the name you use. Read [SAFETY.md](SAFETY.md) before you give an agent real access.

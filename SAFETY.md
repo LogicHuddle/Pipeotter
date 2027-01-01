@@ -115,4 +115,25 @@
   on your computer, change `"3000:3000"` to `"127.0.0.1:3000:3000"`.
 - Never put the page on a public address.
 
-Tests: `the env given decides the host`, `every POST must be JSON`, `resolveConfig reads PIPEOTTER_HOST`
+Because there is no login, Pipeotter also keeps out other websites that you
+have open in your browser:
+
+- **Only known names.** While it listens on this computer only, it answers only
+  requests to `localhost`, `127.0.0.1`, `[::1]` or your own `host` setting, with
+  any port. Everything else gets 403 `host_not_allowed`. Otherwise a website
+  could point its own name at your computer and use the page as if it were you.
+- **Behind a proxy or a tunnel** the page has another name. Allow it with the
+  environment variable `PIPEOTTER_ALLOWED_HOSTS`, such as
+  `PIPEOTTER_ALLOWED_HOSTS=pipes.example.com`. Separate more names with commas.
+  Wildcards such as `*.example.com` do not work. Anyone who can open that name
+  can use the page, so the proxy needs a login of its own.
+- **With `0.0.0.0` or a network address any name is accepted**, because
+  Pipeotter cannot know the names that your network uses. The protection against
+  a website that points its name at your computer is then off.
+- **Starting, retrying, answering and signing off** never work from another
+  website: 403 `origin_not_allowed`. Programs that are not a web page, such as
+  `curl`, scripts and MCP clients, send no `Origin` and keep working.
+- **No website can show the page inside its own**, to make you click something
+  you do not see.
+
+Tests: `the env given decides the host`, `every POST must be JSON`, `resolveConfig reads PIPEOTTER_HOST`, `a project refuses other host names on every route`, `a project accepts the names in PIPEOTTER_ALLOWED_HOSTS, and no wildcards`, `a project refuses changes from other websites`, `a project opened to the network accepts any host name, but no other website`, `a project forbids framing on every response`; the same five for `a single agent`

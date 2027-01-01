@@ -38,9 +38,9 @@ function sendExpired(res) {
 }
 
 /**
- * HTTP API and page of a pipeline project. There is no login: it relies on
- * listening locally, and on every POST being JSON, which a page of another
- * website cannot send here.
+ * HTTP API and page of a pipeline project. There is no login: it relies on the
+ * guard (`http/guard.mjs`) that `startProject` puts before it, and on every POST
+ * being JSON, which a page of another website cannot send here.
  * @param {object} options
  * @param {import('./load.mjs').Project} options.project
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
