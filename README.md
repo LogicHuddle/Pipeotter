@@ -10,12 +10,12 @@ topic -> researcher -> writer -> reel script
 
 ## What you need
 
-- **Node 22 or newer.** Check with `node -v`. Get it from [nodejs.org](https://nodejs.org).
+- **Node 22.13 or newer.** Check with `node -v`. Get it from [nodejs.org](https://nodejs.org).
 - **Git**, to download Pipeotter.
 - **Claude Code**, the `claude` command. Install it with `npm install -g @anthropic-ai/claude-code`.
 - **A Claude login or a key.** Run `claude` once and log in. Or set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in your terminal.
 
-**Running costs money.** Every run uses your Claude account. The page shows the cost of each step and of the whole run. Installing, checking and looking around are free.
+**Running is not free.** Every run uses your Claude account, so it costs money or uses up part of your plan. The page shows the cost of each step and of the whole run. Installing, checking and looking around are free.
 
 ## Create your first pipeline
 
@@ -27,6 +27,8 @@ cd Pipeotter
 npm install
 node scripts/local-agent.mjs create my-project --dir ..
 ```
+
+You can ignore a notice from npm about vulnerabilities. Wait until you see `Ready`.
 
 This makes a folder `my-project` next to the `Pipeotter` folder, with everything installed. Keep the `Pipeotter` folder: your project is installed from it.
 
@@ -55,7 +57,6 @@ The starter researcher has no web access. It works from what the AI model alread
 
 ### If something goes wrong
 
-- **`ExperimentalWarning: SQLite`** in the terminal is harmless. Pipeotter keeps its history with a part of Node that Node still calls experimental.
 - **The address is already in use** (`EADDRINUSE`): another program uses port 3000. Press Ctrl+C. Make a file `pipeotter.config.mjs` in your project with this line, then start again:
 
   ```js
@@ -141,11 +142,13 @@ A step can also use files that earlier steps made. Add `files: [research]` to co
 
 ### Spending limits
 
-Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limit again. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
+Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
 
 ```js
 export default { caps: { maxCostUsd: 1 } };
 ```
+
+Two more limits stop a step that goes on for too long: `maxIterations`, 25 main calls to Claude, and `maxTokens`, 500,000 tokens (the units Claude counts text in). You can change them in the same place.
 
 A step also has a time limit of about 10 minutes, and the time it waits for your sign-off or answer counts. To allow an hour, add `timeoutMs: 3600000` next to `maxCostUsd`.
 
@@ -194,11 +197,11 @@ A new agent has an `AGENT.md` and four folders:
 - `workflows/`: fixed procedures with several steps
 - `trials/`: tests that check the agent behaves
 
-An agent inside a project can have the same folders.
+An agent inside a project can have the same folders, but no schedules.
 
 ### Bench cleanup and scheduled runs
 
-`bench.keepDays` and `schedules` live in the agent's `agent.config.mjs`:
+`bench.keepDays` and `schedules` live in the agent's `agent.config.mjs`. Schedules work only for a single agent. Pipeotter refuses to start a project in which an agent has them, because nobody would see those runs on the page.
 
 ```js
 export default {
@@ -213,7 +216,7 @@ export default {
 
 Without `preapprove`, a scheduled run waits for sign-off at any irreversible step. Pre-approval skips that check, so read [SAFETY.md](SAFETY.md) first.
 
-In a project, `bench.keepDays` also decides how long the files of a step are kept.
+`bench.keepDays` works in a project too. There it decides how long the files of a step are kept.
 
 ## Later: with npm
 

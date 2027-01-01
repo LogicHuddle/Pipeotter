@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeProblem } from '../src/node-version.mjs';
 
 const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const VERSION = '0.1.0';
@@ -83,6 +84,9 @@ Next:
   npx pipeotter dev
 `;
 }
+
+const problem = nodeProblem();
+if (problem) fail(problem);
 
 const args = process.argv.slice(2);
 const unknown = args.find((arg) => arg.startsWith('-') && arg !== '--agent');

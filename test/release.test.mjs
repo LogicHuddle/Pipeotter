@@ -62,6 +62,15 @@ test('LICENSE is Apache-2.0 and NOTICE names LogicHuddle', async () => {
   }
 });
 
+test('every package asks for Node 22.13', async () => {
+  for (const dir of [...DIRS.map((d) => `packages/${d}`), 'examples/hello-agent', 'packages/create-agent/template', 'packages/create-agent/template-project']) {
+    assert.deepEqual((await readJson(root, `${dir}/package.json`)).engines, { node: '>=22.13' }, dir);
+  }
+  // create-pipeotter has no dependencies, so it carries its own copy of the check.
+  const [a, b] = await Promise.all(['cli', 'create-agent'].map((d) => readFile(path.join(root, 'packages', d, 'src/node-version.mjs'), 'utf8')));
+  assert.equal(a, b);
+});
+
 test('versions agree everywhere', async () => {
   await checkAgreement(root);
 });
@@ -108,6 +117,8 @@ test('tests run on PRs, on main, and before a release', async () => {
     'bash scripts/ci-scaffold-check.sh',
     'node scripts/local-agent.mjs create packed-project --dir',
     'node scripts/local-agent.mjs create packed-agent --agent --dir',
+    'test -d "$RUNNER_TEMP/packed-project/pipelines"',
+    'test -f "$RUNNER_TEMP/packed-agent/AGENT.md"',
     'bash docker/smoke.sh',
   ]) {
     assert.ok(y.includes(s), `test.yml missing: ${s}`);
@@ -125,7 +136,7 @@ test('workflows never use a Claude or npm token', async () => {
 
 test('README leads from nothing to a pipeline, then to a single agent', async () => {
   const readme = await readFile(path.join(root, 'README.md'), 'utf8');
-  for (const s of ['Node 22', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'SAFETY.md', 'bench.keepDays', 'preapprove']) {
+  for (const s of ['Node 22.13', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'SAFETY.md', 'bench.keepDays', 'preapprove']) {
     assert.ok(readme.includes(s), `README missing: ${s}`);
   }
   let from = 0;

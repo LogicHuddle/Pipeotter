@@ -8,7 +8,7 @@ topic -> researcher -> writer -> script
 
 ## Start it
 
-You need Node 22 or newer, and Claude Code with a login or a key. Every run uses your Claude account, so it costs money or uses up part of your plan.
+You need Node 22.13 or newer, and Claude Code with a login or a key. Every run uses your Claude account, so it costs money or uses up part of your plan.
 
 ```sh
 npm install

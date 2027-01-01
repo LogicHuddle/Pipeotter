@@ -48,9 +48,13 @@ jobs:
       - name: Scaffold and validate a new project and a new agent
         run: bash scripts/ci-scaffold-check.sh
       - name: Install a new project from packed tarballs (as npm users would)
-        run: node scripts/local-agent.mjs create packed-project --dir "$RUNNER_TEMP"
+        run: |
+          node scripts/local-agent.mjs create packed-project --dir "$RUNNER_TEMP"
+          test -d "$RUNNER_TEMP/packed-project/pipelines"
       - name: Install a new agent from packed tarballs
-        run: node scripts/local-agent.mjs create packed-agent --agent --dir "$RUNNER_TEMP"
+        run: |
+          node scripts/local-agent.mjs create packed-agent --agent --dir "$RUNNER_TEMP"
+          test -f "$RUNNER_TEMP/packed-agent/AGENT.md"
 
   docker:
     name: Docker smoke test

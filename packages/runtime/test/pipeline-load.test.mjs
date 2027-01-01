@@ -204,6 +204,33 @@ test('agent problems carry the agent folder', async () => {
   assert.match(loaded.problems[0], /^agents\/writer: .*format 2/);
 });
 
+test('an agent with schedules is a problem in a project', async () => {
+  const workflow = (schedule) =>
+    `export default { meta: { name: 'post', trigger: { schedule: ${schedule} } }, run: async () => ({}) };\n`;
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const inConfig = await loadProject(
+    await project({
+      'agents/writer/workflows/post/workflow.mjs': workflow('null'),
+      'agents/writer/agent.config.mjs':
+        "export default { schedules: [{ name: 'daily', workflow: 'post', cron: '0 9 * * *' }] };\n",
+    }),
+  );
+  assert.deepEqual(inConfig.problems, [problem]);
+
+  const inWorkflow = await loadProject(
+    await project({ 'agents/writer/workflows/post/workflow.mjs': workflow("'0 9 * * *'") }),
+  );
+  assert.deepEqual(inWorkflow.problems, [problem]);
+
+  const none = await loadProject(
+    await project({
+      'agents/writer/workflows/post/workflow.mjs': workflow('null'),
+      'agents/writer/agent.config.mjs': 'export default { schedules: [] };\n',
+    }),
+  );
+  assert.deepEqual(none.problems, []);
+});
+
 test('a folder without AGENT.md is one problem', async () => {
   const loaded = await loadProject(
     await project({ 'agents/writer/AGENT.md': null, 'agents/writer/notes.txt': 'x' }),

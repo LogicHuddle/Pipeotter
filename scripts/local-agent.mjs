@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeProblem } from '../packages/create-agent/src/node-version.mjs';
 import { isOwnPackage } from './set-version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -75,6 +76,8 @@ function flag(args, name) {
 }
 
 function main(argv) {
+  const problem = nodeProblem();
+  if (problem) throw new Error(problem);
   const args = argv.slice();
   const cmd = args.shift();
   if (cmd === 'pack') {
@@ -90,7 +93,11 @@ function main(argv) {
     if (fs.existsSync(agentDir)) throw new Error(`${agentDir} already exists`);
     const tarballs = pack();
     fs.mkdirSync(parent, { recursive: true });
-    run(process.execPath, [path.join(root, 'packages', 'create-agent', 'bin', 'create.mjs'), name, ...kind], parent);
+    // Its output is left out: the next steps it prints are done here.
+    execFileSync(process.execPath, [path.join(root, 'packages', 'create-agent', 'bin', 'create.mjs'), name, ...kind], {
+      cwd: parent,
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
     pointAtPacks(agentDir, tarballs);
     install(agentDir);
     console.log(`\nReady (using local Pipeotter): ${agentDir}\n  cd ${agentDir}\n  npx pipeotter doctor\n  npx pipeotter dev`);

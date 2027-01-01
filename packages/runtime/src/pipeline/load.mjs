@@ -142,6 +142,17 @@ async function loadProjectConfig(dir, problems, env) {
 }
 
 /**
+ * Whether the agent would start runs by itself. Nobody would see those in a
+ * project: the page shows only pipeline runs, and has nowhere to sign them off.
+ * @param {Agent} agent
+ */
+function hasSchedules(agent) {
+  const configured = agent.config.schedules;
+  if (Array.isArray(configured) ? configured.length > 0 : configured != null) return true;
+  return [...agent.workflows.values()].some((workflow) => workflow.meta?.trigger?.schedule);
+}
+
+/**
  * @param {Project} project
  */
 async function loadAgents(project) {
@@ -157,6 +168,9 @@ async function loadAgents(project) {
       const result = unread ? { problems: agent.problems, warnings: [] } : validateAgent(agent);
       project.problems.push(...result.problems.map((problem) => prefix + problem));
       project.warnings.push(...result.warnings.map((warning) => prefix + warning));
+      if (hasSchedules(agent)) {
+        project.problems.push(`${prefix}schedules work only for a single agent, not in a project`);
+      }
     } catch (err) {
       project.problems.push(prefix + errorText(err));
     }

@@ -16,4 +16,6 @@ create_and_validate() {
 }
 
 create_and_validate "$project"
+test -d "$root/examples/$project/pipelines"
 create_and_validate "$agent" --agent
+test -f "$root/examples/$agent/AGENT.md"

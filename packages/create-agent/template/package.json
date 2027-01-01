@@ -3,6 +3,9 @@
   "version": "{{version}}",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "license": "Apache-2.0",
   "scripts": {
     "dev": "pipeotter dev",

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -275,10 +275,25 @@ test('refuses unknown options and extra names, and creates nothing', async (t) =
   assert.deepEqual(await fs.readdir(parent), []);
 });
 
+test('on an older node it prints one line and creates nothing', async (t) => {
+  const parent = await tempParent(t);
+  const old = "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.12.0' } });";
+  const result = spawnSync(
+    process.execPath,
+    ['--import', `data:text/javascript,${encodeURIComponent(old)}`, bin, 'my-project'],
+    { cwd: parent, encoding: 'utf8' },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, 'Pipeotter needs Node 22.13 or newer. You have 22.12.0.\n');
+  assert.deepEqual(await fs.readdir(parent), []);
+});
+
 test('the packed package contains both templates', () => {
   const json = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: pkgDir, encoding: 'utf8' });
   const files = JSON.parse(json)[0].files.map((file) => file.path);
   for (const file of [
+    'src/node-version.mjs',
     'template/AGENT.md',
     'template/gitignore',
     'template-project/README.md',

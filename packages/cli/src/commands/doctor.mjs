@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { isProject, loadAgent, loadProject, validateAgent } from '@pipeotter/runtime/internal';
+import { nodeProblem } from '../node-version.mjs';
 
 /** @param {string} dir */
 async function checkAgent(dir) {
@@ -26,11 +27,10 @@ export async function doctorCommand(dir) {
   let bad = false;
 
   const version = process.versions.node;
-  const major = Number(version.split('.')[0]);
-  if (Number.isFinite(major) && major >= 22) {
+  if (!nodeProblem(version)) {
     lines.push(`✓ Node ${version}`);
   } else {
-    lines.push(`✗ Node ${version} (need >= 22)`);
+    lines.push(`✗ Node ${version} (need >= 22.13)`);
     bad = true;
   }
 

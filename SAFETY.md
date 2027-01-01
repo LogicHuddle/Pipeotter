@@ -58,10 +58,19 @@
 
 10. Limits are per step, not per pipeline. Each step may cost up to its
     agent's `caps.maxCostUsd` (default $5), so three steps could reach about
-    $15. The limit is checked after each call to Claude, so a step can end a
-    little above it. A retry starts a new limit.
+    $15. `caps.maxTokens` (default 500,000) and `caps.maxIterations` (default
+    25 main calls to Claude) stop a step that goes on for too long. Limits are
+    checked after each call to Claude, so a step can end a little above them. A
+    retry starts them again.
 
     Tests: `reaching an agent limit fails the step`
+
+11. An agent in a project can't have schedules, and a project with one does not
+    start. Scheduled runs do not show on the project page, so nobody could
+    watch them or sign them off. Schedules, and `preapprove`, work only for a
+    single agent.
+
+    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
 
 ## Before you sign off
 

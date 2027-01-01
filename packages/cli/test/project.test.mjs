@@ -154,8 +154,7 @@ async function launch(t, args, { replies = [], terminal = false } = {}) {
   delete env.PIPEOTTER_HOST;
   // As under `node --test`, a child `node --watch` would report to the test runner.
   delete env.NODE_TEST_CONTEXT;
-  // The flag the bin's own first line passes.
-  const node = ['--disable-warning=ExperimentalWarning', bin, ...args];
+  const node = [bin, ...args];
   if (terminal) node.unshift('--import', TERMINAL);
   const child = spawn(process.execPath, node, { cwd: repoRoot, env });
   const out = {
@@ -336,6 +335,27 @@ test('run stops at a question it cannot answer, and leaves older runs alone', as
   assert.equal(next.code, 1);
   assertPlain(next.stderr, 'an earlier run is not finished. Open it with: pipeotter start');
   assert.equal(await published(dir), 0);
+});
+
+test('an agent with a schedule is refused in a project', async (t) => {
+  const dir = await project({
+    'pipelines/reel-script.yaml': REEL,
+    'agents/writer/agent.config.mjs':
+      "export default { schedules: [{ name: 'daily', workflow: 'publish', cron: '0 9 * * *', preapprove: 'all' }] };\n",
+  });
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const validate = await cli(t, ['validate', '--dir', dir]);
+  assert.equal(validate.code, 1);
+  assert.equal(validate.stdout, `✗ my-project has problems:\n${problem}\n`);
+  for (const args of [['start'], ['run', 'reel-script']]) {
+    const refused = await cli(t, [...args, '--dir', dir]);
+    assert.equal(refused.code, 1);
+    assert.ok(refused.stderr.includes(problem), refused.stderr);
+  }
+  const dev = await launch(t, ['dev', '--dir', dir]);
+  await dev.saw(problem);
+  await dev.saw('Failed running');
+  assert.equal(dev.out.stdout.includes('listening on'), false);
 });
 
 test('start serves the project; a second one is refused in one line', async (t) => {

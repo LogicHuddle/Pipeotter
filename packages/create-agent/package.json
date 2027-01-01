@@ -2,6 +2,9 @@
   "name": "create-pipeotter",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
