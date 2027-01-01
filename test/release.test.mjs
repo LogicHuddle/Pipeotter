@@ -9,7 +9,7 @@ import { checkTag } from '../scripts/check-tag.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'testing'];
-const FILES = { 'brain-claude-code': ['src', 'hooks'], cli: ['bin', 'src'], 'create-agent': ['bin', 'src', 'template'], runtime: ['src'], testing: ['src'] };
+const FILES = { 'brain-claude-code': ['src', 'hooks'], cli: ['bin', 'src'], 'create-agent': ['bin', 'src', 'template', 'template-project'], runtime: ['src'], testing: ['src'] };
 
 const readJson = async (dir, rel) => JSON.parse(await readFile(path.join(dir, rel), 'utf8'));
 
@@ -106,7 +106,8 @@ test('tests run on PRs, on main, and before a release', async () => {
     'npm test',
     'pipeotter.mjs validate --dir examples/hello-agent',
     'bash scripts/ci-scaffold-check.sh',
-    'node scripts/local-agent.mjs create packed-check',
+    'node scripts/local-agent.mjs create packed-project --dir',
+    'node scripts/local-agent.mjs create packed-agent --agent --dir',
     'bash docker/smoke.sh',
   ]) {
     assert.ok(y.includes(s), `test.yml missing: ${s}`);
@@ -122,13 +123,38 @@ test('workflows never use a Claude or npm token', async () => {
   }
 });
 
-test('README explains creating an agent', async () => {
+test('README leads from nothing to a pipeline, then to a single agent', async () => {
   const readme = await readFile(path.join(root, 'README.md'), 'utf8');
-  for (const s of ['Create your first agent', 'npm create pipeotter', 'npx pipeotter doctor', 'npx pipeotter dev', 'Node 22', 'SAFETY.md', 'npm install', 'bench.keepDays', 'preapprove', 'CLAUDE_CODE_OAUTH_TOKEN']) {
+  for (const s of ['Node 22', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'SAFETY.md', 'bench.keepDays', 'preapprove']) {
     assert.ok(readme.includes(s), `README missing: ${s}`);
   }
-  assert.ok(readme.indexOf('cd my-agent') < readme.indexOf('npm install'), 'npm install follows cd my-agent');
-  assert.ok(readme.indexOf('npm install') < readme.indexOf('npx pipeotter doctor'), 'npm install precedes doctor');
+  let from = 0;
+  for (const s of [
+    '## Create your first pipeline',
+    'not on npm yet',
+    'git clone https://github.com/LogicHuddle/Pipeotter.git',
+    'npm install',
+    'node scripts/local-agent.mjs create my-project --dir ..',
+    'cd ../my-project',
+    'npx pipeotter doctor',
+    'npx pipeotter dev',
+    '## Create a single agent',
+    'node scripts/local-agent.mjs create my-agent --agent --dir ..',
+    '## Later: with npm',
+    'do not work yet',
+    'npm create pipeotter my-project',
+    'npm create pipeotter my-agent -- --agent',
+  ]) {
+    const at = readme.indexOf(s, from);
+    assert.notEqual(at, -1, `README missing, or out of order: ${s}`);
+    from = at + s.length;
+  }
+});
+
+test('README shows the pipeline file a new project really gets', async () => {
+  const readme = await readFile(path.join(root, 'README.md'), 'utf8');
+  const file = 'packages/create-agent/template-project/pipelines/reel-script.yaml';
+  assert.ok(readme.includes(`\`\`\`yaml\n${await readFile(path.join(root, file), 'utf8')}\`\`\``));
 });
 
 test('checkTag accepts the matching tag', async () => {

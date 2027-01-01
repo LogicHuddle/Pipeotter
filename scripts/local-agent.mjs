@@ -3,11 +3,13 @@
 //
 //   node scripts/local-agent.mjs pack
 //       Pack every Pipeotter package into .local-packs/ (exactly what npm would get).
-//   node scripts/local-agent.mjs create <name> [--dir <parent>]
-//       Pack, scaffold a new agent in <parent>/<name> (default: current folder),
-//       point its Pipeotter dependencies at the packed files, npm install, validate.
-//   node scripts/local-agent.mjs update [--dir <agent>]
-//       Re-pack and reinstall Pipeotter into an existing local agent (default: cwd).
+//   node scripts/local-agent.mjs create <name> [--agent] [--dir <parent>]
+//       Pack, scaffold a new project (with --agent, a single agent) in
+//       <parent>/<name> (default: current folder), point its Pipeotter
+//       dependencies at the packed files, npm install, validate.
+//   node scripts/local-agent.mjs update [--dir <folder>]
+//       Re-pack and reinstall Pipeotter into an existing local project or agent
+//       (default: cwd).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,16 +81,19 @@ function main(argv) {
     pack();
   } else if (cmd === 'create') {
     const parent = path.resolve(flag(args, '--dir') ?? process.cwd());
-    const name = args[0];
-    if (!name) throw new Error('usage: local-agent.mjs create <name> [--dir <parent>]');
+    const [name, ...rest] = args.filter((arg) => arg !== '--agent');
+    if (!name || name.startsWith('-') || rest.length > 0) {
+      throw new Error('usage: local-agent.mjs create <name> [--agent] [--dir <parent>]');
+    }
+    const kind = args.includes('--agent') ? ['--agent'] : [];
     const agentDir = path.join(parent, name);
     if (fs.existsSync(agentDir)) throw new Error(`${agentDir} already exists`);
     const tarballs = pack();
     fs.mkdirSync(parent, { recursive: true });
-    run(process.execPath, [path.join(root, 'packages', 'create-agent', 'bin', 'create.mjs'), name], parent);
+    run(process.execPath, [path.join(root, 'packages', 'create-agent', 'bin', 'create.mjs'), name, ...kind], parent);
     pointAtPacks(agentDir, tarballs);
     install(agentDir);
-    console.log(`\nAgent ready (using local Pipeotter): ${agentDir}\n  cd ${agentDir}\n  npx pipeotter doctor\n  npx pipeotter dev`);
+    console.log(`\nReady (using local Pipeotter): ${agentDir}\n  cd ${agentDir}\n  npx pipeotter doctor\n  npx pipeotter dev`);
   } else if (cmd === 'update') {
     const agentDir = path.resolve(flag(args, '--dir') ?? process.cwd());
     if (!fs.existsSync(path.join(agentDir, 'package.json'))) throw new Error(`${agentDir} has no package.json`);
@@ -96,7 +101,7 @@ function main(argv) {
     install(agentDir);
     console.log(`\nUpdated ${agentDir} to the current local Pipeotter.`);
   } else {
-    throw new Error('usage: local-agent.mjs pack | create <name> [--dir <parent>] | update [--dir <agent>]');
+    throw new Error('usage: local-agent.mjs pack | create <name> [--agent] [--dir <parent>] | update [--dir <folder>]');
   }
 }
 

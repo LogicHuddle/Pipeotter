@@ -190,8 +190,8 @@ assert.deepEqual(findRefs({ a: '{{input.x}} {{steps.b.output}}' }), ['input.x', 
 | `GET /api/pipeline-runs?limit=` | newest first, default 50 |
 | `GET /api/pipeline-runs/:id` | the run; 404 `unknown_run` |
 | `POST /api/pipeline-runs/:id/retry` | 202; 409 `not_failed` |
-| `POST /api/pipeline-runs/:id/signoff` `{ decision }` | `signed` or `denied`; 409 `not_waiting` |
-| `POST /api/pipeline-runs/:id/answer` `{ value }` | 200; 409 `not_waiting` |
+| `POST /api/pipeline-runs/:id/signoff` `{ decision, questionId }` | 200; `decision` is `signed` or `denied`, `questionId` is the `waiting.id` of the question shown; 400 `invalid_body`; 409 `not_waiting` or `stale_question` |
+| `POST /api/pipeline-runs/:id/answer` `{ value, questionId }` | 200; `questionId` as above; 400 `invalid_body`; 409 `not_waiting` or `stale_question` |
 | `GET /api/pipeline-runs/:id/steps/:step/events` | `{ events }` |
 | `GET /api/pipeline-runs/:id/steps/:step/files` | `{ files: [{ path, size }] }` |
 | `GET /api/pipeline-runs/:id/steps/:step/file?path=` | the file |

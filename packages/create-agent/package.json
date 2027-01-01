@@ -15,6 +15,7 @@
     "bin",
     "src",
     "template",
+    "template-project",
     "LICENSE",
     "NOTICE"
   ],

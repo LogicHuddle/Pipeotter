@@ -1,0 +1,41 @@
+# {{name}}
+
+A Pipeotter project. You type a topic, two AI agents work on it one after the other, and you get a script for a short video.
+
+```text
+topic -> researcher -> writer -> script
+```
+
+## Start it
+
+You need Node 22 or newer, and Claude Code with a login or a key. Every run uses your Claude account, so it costs money or uses up part of your plan.
+
+```sh
+npm install
+npx pipeotter doctor
+npx pipeotter dev
+```
+
+`doctor` checks your setup. If you log in to Claude Code instead of using a key, its line about `CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY` shows a cross. That is fine.
+
+`dev` prints an address, usually http://127.0.0.1:3000. Open it in your browser, type a topic and press **Run**. Press Ctrl+C in the terminal to stop.
+
+The researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use the script.
+
+## What is in here
+
+- `agents/researcher/AGENT.md` and `agents/writer/AGENT.md`: who each agent is and the rules it follows. Edit them in plain English.
+- `pipelines/reel-script.yaml`: the steps, from top to bottom.
+- `data/`: your runs and their files. It is made on the first start and git ignores it. Deleting it deletes your history.
+
+## Change it
+
+```sh
+npx pipeotter new agent editor
+npx pipeotter new pipeline my-pipeline
+npx pipeotter validate
+```
+
+The first two make files with example text for you to fill in. `validate` finds mistakes before you spend anything. While `dev` is open, it starts again by itself when you save a change.
+
+The page has no login. Keep it on your own computer.

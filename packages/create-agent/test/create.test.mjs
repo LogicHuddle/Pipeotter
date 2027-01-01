@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadAgent, validateAgent } from '@pipeotter/runtime/internal';
+import { loadAgent, loadProject, validateAgent } from '@pipeotter/runtime/internal';
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(pkgDir, '../..');
@@ -92,12 +92,12 @@ Next:
 `;
 }
 
-test('creates a project that passes validateAgent', async (t) => {
+test('--agent creates an agent that passes validateAgent', async (t) => {
   const parent = await tempParent(t);
   const name = 'sample-agent';
   await fs.mkdir(path.join(parent, name));
 
-  const result = await runCreate(parent, [name]);
+  const result = await runCreate(parent, [name, '--agent']);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout, createdMessage(name));
 
@@ -112,7 +112,7 @@ test('creates a project that passes validateAgent', async (t) => {
 test('substitutes name in AGENT.md and package.json', async (t) => {
   const parent = await tempParent(t);
   const name = 'notes-bot';
-  const result = await runCreate(parent, [name]);
+  const result = await runCreate(parent, [name, '--agent']);
   assert.equal(result.code, 0, result.stderr);
 
   const dir = path.join(parent, name);
@@ -169,7 +169,7 @@ test('rejects invalid name', async (t) => {
 test('.gitignore present and contains bench/', async (t) => {
   const parent = await tempParent(t);
   const name = 'ignored-agent';
-  const result = await runCreate(parent, [name]);
+  const result = await runCreate(parent, [name, '--agent']);
   assert.equal(result.code, 0, result.stderr);
 
   const gitignore = await fs.readFile(
@@ -180,4 +180,114 @@ test('.gitignore present and contains bench/', async (t) => {
   await assert.rejects(
     fs.stat(path.join(parent, name, 'gitignore')),
   );
+});
+
+test('creates a pipeline project by default', async (t) => {
+  const parent = await tempParent(t);
+  const name = 'my-project';
+  const result = await runCreate(parent, [name]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, createdMessage(name));
+
+  const dir = path.join(parent, name);
+  await linkModules(dir);
+  const project = await loadProject(dir, { env: {} });
+  assert.deepEqual(project.problems, []);
+  assert.deepEqual(project.warnings, []);
+  assert.equal(project.name, name);
+  // The example in the design of pipelines.
+  assert.deepEqual([...project.pipelines.values()], [{
+    name: 'reel-script',
+    description: 'Turns a topic into a finished reel script',
+    input: { topic: 'What the reel is about' },
+    steps: [
+      {
+        id: 'research',
+        agent: 'researcher',
+        kind: 'ask',
+        name: null,
+        input: 'Find five surprising facts about {{input.topic}}',
+        files: [],
+      },
+      {
+        id: 'script',
+        agent: 'writer',
+        kind: 'ask',
+        name: null,
+        input: 'Write a 30-second reel script from these facts: {{steps.research.output}}',
+        files: [],
+      },
+    ],
+    output: '{{steps.script.output}}',
+  }]);
+  assert.deepEqual([...project.agents.keys()], ['researcher', 'writer']);
+  for (const [folder, agent] of project.agents) {
+    assert.equal(agent.meta.name, folder);
+    assert.equal(agent.tools.size, 0, `${folder} starts without tools`);
+  }
+});
+
+test('a project gets its name, the current version and a .gitignore', async (t) => {
+  const parent = await tempParent(t);
+  const name = 'video-ideas';
+  const result = await runCreate(parent, [name]);
+  assert.equal(result.code, 0, result.stderr);
+
+  const dir = path.join(parent, name);
+  const { version } = JSON.parse(await fs.readFile(path.join(pkgDir, 'package.json'), 'utf8'));
+  const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
+  assert.equal(pkg.name, name);
+  assert.deepEqual(pkg.dependencies, {
+    '@pipeotter/runtime': version,
+    '@pipeotter/brain-claude-code': version,
+    pipeotter: version,
+  });
+  assert.deepEqual(pkg.devDependencies, { '@pipeotter/testing': version });
+
+  const ignored = await fs.readFile(path.join(dir, '.gitignore'), 'utf8');
+  assert.deepEqual(ignored.trim().split('\n'), ['node_modules/', 'data/', '.env']);
+  assert.match(await fs.readFile(path.join(dir, 'README.md'), 'utf8'), /^# video-ideas$/m);
+  for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const text = await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8');
+    assert.doesNotMatch(text, /\{\{(name|version)\}\}/, entry.name);
+  }
+});
+
+test('--agent may come before the name', async (t) => {
+  const parent = await tempParent(t);
+  const result = await runCreate(parent, ['--agent', 'early-flag']);
+  assert.equal(result.code, 0, result.stderr);
+  await fs.stat(path.join(parent, 'early-flag', 'AGENT.md'));
+});
+
+test('refuses unknown options and extra names, and creates nothing', async (t) => {
+  const parent = await tempParent(t);
+  for (const [args, message] of [
+    [['my-project', '--agnet'], 'unknown option: --agnet'],
+    [['-x', 'my-project'], 'unknown option: -x'],
+    [['my-project', 'another'], 'unexpected argument: another'],
+  ]) {
+    const result = await runCreate(parent, args);
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, `${message}\n`);
+  }
+  assert.deepEqual(await fs.readdir(parent), []);
+});
+
+test('the packed package contains both templates', () => {
+  const json = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: pkgDir, encoding: 'utf8' });
+  const files = JSON.parse(json)[0].files.map((file) => file.path);
+  for (const file of [
+    'template/AGENT.md',
+    'template/gitignore',
+    'template-project/README.md',
+    'template-project/agents/researcher/AGENT.md',
+    'template-project/agents/writer/AGENT.md',
+    'template-project/gitignore',
+    'template-project/package.json',
+    'template-project/pipelines/reel-script.yaml',
+  ]) {
+    assert.ok(files.includes(file), `missing ${file}`);
+  }
 });

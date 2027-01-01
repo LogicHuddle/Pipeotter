@@ -6,10 +6,7 @@ import { fileURLToPath } from 'node:url';
 const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const VERSION = '0.1.0';
 
-const templateDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../template',
-);
+const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * @param {string} name
@@ -87,12 +84,17 @@ Next:
 `;
 }
 
-const name = process.argv[2];
+const args = process.argv.slice(2);
+const unknown = args.find((arg) => arg.startsWith('-') && arg !== '--agent');
+if (unknown) fail(`unknown option: ${unknown}`);
+const [name, ...rest] = args.filter((arg) => arg !== '--agent');
+if (rest.length > 0) fail(`unexpected argument: ${rest[0]}`);
 if (!validName(name)) {
   fail(`invalid name: ${name ?? ''}`);
 }
 
 const target = path.resolve(process.cwd(), name);
 await assertTarget(target, name);
-await copyTemplate(templateDir, target, { name, version: VERSION });
+const template = args.includes('--agent') ? 'template' : 'template-project';
+await copyTemplate(path.join(packageDir, template), target, { name, version: VERSION });
 process.stdout.write(createdMessage(name));

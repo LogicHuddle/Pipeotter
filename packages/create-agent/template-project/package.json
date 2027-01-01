@@ -1,0 +1,20 @@
+{
+  "name": "{{name}}",
+  "version": "{{version}}",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "pipeotter dev",
+    "start": "pipeotter start",
+    "validate": "pipeotter validate"
+  },
+  "dependencies": {
+    "@pipeotter/runtime": "{{version}}",
+    "@pipeotter/brain-claude-code": "{{version}}",
+    "pipeotter": "{{version}}"
+  },
+  "devDependencies": {
+    "@pipeotter/testing": "{{version}}"
+  }
+}
