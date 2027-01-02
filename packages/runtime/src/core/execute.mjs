@@ -314,7 +314,11 @@ export function createExecutor({
         if (decision.kind === 'workflow') return runFlow(decision.name, decision.input, text);
         return finishCantDo('unknown triage reply');
       }
-      if (kind === 'chat') return runChat(inputText(run));
+      if (kind === 'chat') {
+        // Only the pipeline runner makes runs of this kind. What others ask for is `auto`.
+        const { maker, checker } = agent.meta.brains;
+        return runChat(inputText(run), run.input?.by === 'reviewer' ? checker : maker);
+      }
       if (kind === 'skill') return runSkill(run.name, inputText(run));
       if (kind === 'workflow') return runFlow(run.name, run.input);
       return {
@@ -334,15 +338,16 @@ export function createExecutor({
 
     /**
      * @param {string} text
+     * @param {string} [spec] The model that answers.
      */
-    async function runChat(text) {
+    async function runChat(text, spec = agent.meta.brains.maker) {
       const chatId = typeof run.chatId === 'string' ? run.chatId : null;
       /** @type {unknown} */
       let value;
       try {
         value = await askJournaled(shared, {
           role: 'maker',
-          spec: agent.meta.brains.maker,
+          spec,
           system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [], web: agent.meta.web }),
           prompt: chatPrompt({
             turns: chatId ? recall.turns(chatId) : [],

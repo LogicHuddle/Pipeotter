@@ -14,7 +14,7 @@ const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
 export const LOOK_KEYS = ['stage', 'icon', 'summary'];
 export const STEP_KEYS = [
   'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
-  'beside', 'may_ask', 'back_to', 'tries', ...LOOK_KEYS,
+  'beside', 'may_ask', 'review', 'back_to', 'tries', ...LOOK_KEYS,
 ];
 export const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow', 'check', 'approve']);
 export const MAX_TRIES = 3;
@@ -33,6 +33,7 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {string[]} files
  * @property {boolean} [beside] Runs together with the step before it.
  * @property {boolean} [mayAsk] The agent may ask the person for what is missing.
+ * @property {true} [review] A reviewer judges the work before the run goes on.
  * @property {string} [backTo] The step that does its work again when this one does not pass.
  * @property {number} [tries] How often a check may send back by itself.
  * @property {string} [stage] Name of the stage that starts here on the page.
@@ -338,13 +339,14 @@ function readLook(raw, report) {
  * @param {Record<string, unknown>} raw
  * @param {Step['kind'] | undefined} kind
  * @param {Known} known
+ * @param {Project} project
  * @param {(problem: string) => void} report
- * @returns {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>}
+ * @returns {Pick<Step, 'beside' | 'mayAsk' | 'review' | 'backTo' | 'tries'>}
  */
-function readFlow(raw, kind, known, report) {
-  /** @type {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>} */
+function readFlow(raw, kind, known, project, report) {
+  /** @type {Pick<Step, 'beside' | 'mayAsk' | 'review' | 'backTo' | 'tries'>} */
   const flow = {};
-  for (const key of ['beside', 'may_ask']) {
+  for (const key of ['beside', 'may_ask', 'review']) {
     if (Object.hasOwn(raw, key) && typeof raw[key] !== 'boolean') report(`${key} must be true or false`);
   }
   if (raw.beside === true) {
@@ -355,6 +357,14 @@ function readFlow(raw, kind, known, report) {
   if (raw.may_ask === true) {
     if (kind && kind !== 'ask') report('may_ask only goes with ask');
     flow.mayAsk = true;
+  }
+  if (raw.review === true) {
+    if (kind && kind !== 'ask' && kind !== 'skill') report('review only goes with ask or skill');
+    const agent = project.agents.get(String(raw.agent));
+    const tools = (kind === 'skill' && agent?.skills.get(String(raw.skill))?.tools) || [];
+    const final = tools.find((tool) => agent?.tools.get(tool)?.reversible === false);
+    if (final) report(`review does not go with a skill that uses "${final}", because doing the work again would use it again`);
+    flow.review = true;
   }
   const judges = kind === 'check' || kind === 'approve';
   if (Object.hasOwn(raw, 'back_to')) {
@@ -423,7 +433,7 @@ function readStep(raw, index, known, project, report) {
     }
   }
 
-  const flow = readFlow(raw, work?.kind, known, at);
+  const flow = readFlow(raw, work?.kind, known, project, at);
   if (byPerson && Object.hasOwn(raw, 'files')) at('approve has no files');
   return work && { id, agent: byPerson ? '' : String(raw.agent), ...work, files: /** @type {string[]} */ (files), ...flow, ...readLook(raw, at) };
 }

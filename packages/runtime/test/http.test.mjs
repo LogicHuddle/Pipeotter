@@ -307,6 +307,14 @@ test('POST /api/requests returns 202 with runId and chatId', async (t) => {
   assert.notEqual(kept.body.runId, created.body.runId);
 });
 
+test('a request cannot say that it is made by the reviewer', async (t) => {
+  const ctx = harness(t);
+  const base = await listen(t, ctx);
+  const { body } = await post(base, '/api/requests', { text: 'hi', by: 'reviewer', input: { by: 'reviewer' } });
+  const run = ctx.runs.get(body.runId);
+  assert.deepEqual([run.kind, run.input], ['auto', { text: 'hi' }]);
+});
+
 test('400 invalid_body without text', async (t) => {
   const ctx = harness(t);
   const base = await listen(t, ctx);

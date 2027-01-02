@@ -920,3 +920,22 @@ test('a question whose time could not be saved does not stop the clock', async (
   });
   assert.equal(result.error?.code, 'caps:time');
 });
+
+test('only a chat run by the reviewer uses the model of the checker', async (t) => {
+  for (const [input, kind, model] of [
+    [{ text: 'Judge this', by: 'reviewer' }, 'chat', 'opus'],
+    [{ text: 'Write this' }, 'chat', 'sonnet'],
+    // What a person asks for always starts as `auto`.
+    [{ text: 'Write this', by: 'reviewer' }, 'auto', 'sonnet'],
+  ]) {
+    const ctx = await setup(t, { maker: ['answer'], fast: [{ needsAction: false, kind: 'none', name: null, input: null, reason: 'chat' }] });
+    ctx.agent.meta.web = true;
+    const run = { id: `by-${kind}-${model}`, kind, name: null, input, source: 'pipeline' };
+    insertRun(ctx.store, run);
+    const result = await ctx.executor(run, makeCtl());
+    assert.deepEqual(result, { status: 'done', output: { answer: 'answer' } });
+    const call = ctx.driver.calls.at(-1);
+    assert.deepEqual([call.role, call.model], ['maker', model]);
+    assert.match(call.system, /web/i);
+  }
+});

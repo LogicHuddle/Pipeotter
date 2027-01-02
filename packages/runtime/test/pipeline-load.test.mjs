@@ -454,6 +454,9 @@ for (const [name, from, to, problem] of [
   ['an agent that approves', 'id: ok', 'id: ok\n    agent: writer', 'step ok: approve is done by you, so it has no agent'],
   ['a word for yes', 'may_ask: true', 'may_ask: "yes"', 'step facts: may_ask must be true or false'],
   ['a check that asks', 'tries: 2', 'may_ask: true', 'step review: may_ask only goes with ask'],
+  ['a word for a review', 'may_ask: true', 'review: "yes"', 'step facts: review must be true or false'],
+  ['a review of a check', 'tries: 2', 'review: true', 'step review: review only goes with ask or skill'],
+  ['a review of an approval', 'id: ok', 'id: ok\n    review: true', 'step ok: review only goes with ask or skill'],
 ]) {
   test(`reports ${name}`, async () => {
     assert.ok(MORE.includes(from), from);
@@ -461,3 +464,34 @@ for (const [name, from, to, problem] of [
     assert.ok(problems.includes(`pipelines/reel-script.yaml: ${problem}`), JSON.stringify(problems));
   });
 }
+
+/** A project whose last step is a reviewed skill with one tool. @param {boolean} reversible */
+const withReviewedSkill = async (reversible) =>
+  loadProject(
+    await project({
+      'agents/writer/skills/post/SKILL.md': '---\nname: post\ndescription: Posts\ntools: [send]\n---\nPost.\n',
+      'agents/writer/tools/send/tool.mjs':
+        `export default { name: 'send', description: 'Sends.', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: ${reversible}, run: async () => ({}) };\n`,
+      'pipelines/reel-script.yaml': change(ASK, 'skill: post\n    task: "Post {{steps.research.output}}"\n    review: true'),
+    }),
+  );
+
+test('an ask and a skill can have a review', async () => {
+  const asked = await load(change(ASK, `${ASK}\n    review: true`));
+  assert.deepEqual(asked.problems, []);
+  const [research, script] = asked.pipelines.get('reel-script').steps;
+  assert.equal(script.review, true);
+  assert.equal('review' in research, false);
+
+  const skilled = await withReviewedSkill(true);
+  assert.deepEqual(skilled.problems, []);
+  assert.equal(skilled.pipelines.get('reel-script').steps[1].review, true);
+});
+
+test('a skill with a tool that cannot be undone has no review', async () => {
+  const { problems, pipelines } = await withReviewedSkill(false);
+  assert.deepEqual(problems, [
+    'pipelines/reel-script.yaml: step script: review does not go with a skill that uses "send", because doing the work again would use it again',
+  ]);
+  assert.equal(pipelines.size, 0);
+});

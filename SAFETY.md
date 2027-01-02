@@ -65,13 +65,18 @@
     retry starts them again, and so does each time a check or a person sends
     work back. A check sends back at most 3 times by itself.
 
+    A step with `review: true` makes up to 6 agent runs by itself: the work and
+    its review, and both again at most twice. Each of these runs has its own
+    limits, so the step can cost up to 6 times `caps.maxCostUsd`. If a later
+    check or a person sends its work back, this starts again.
+
     There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
     for your sign-off or answer does not count towards it, and neither does a
     workflow's own plain code that runs beside an open question. Tool calls and
     calls to Claude always count, and the cost, token and call limits always
     apply.
 
-    Tests: `reaching an agent limit fails the step`
+    Tests: `reaching an agent limit fails the step`, `after two redos the step fails and can be accepted`, `work sent back by a later check is reviewed again with fresh rounds`, `a skill with a tool that cannot be undone has no review`
 
 11. An agent in a project can't have schedules, and a project with one does not
     start. Scheduled runs do not show on the project page, so nobody could
@@ -110,8 +115,8 @@
 - **Stop cannot take back a tool that is already working.** No new tool starts
   after it, but the one that runs may still finish its work. Check the real
   result before you continue the run.
-- **Do not rely on a check alone.** A check is Claude reading text, and that
-  text can be written to make it pass. Use `approve` or a tool with
+- **Do not rely on a check or a review alone.** Both are Claude reading text,
+  and that text can be written to make it pass. Use `approve` or a tool with
   `reversible: false` before anything that matters.
 - **Retry and running a step again start it from its beginning.** Tools that already ran in the
   failed try can run again. Irreversible ones ask first, unless their policy

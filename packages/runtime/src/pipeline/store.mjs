@@ -13,13 +13,18 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {'pending' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'} status
  * @property {boolean} [inLine] Whether its agent run still waits for the agent to be free. The step is `running` meanwhile.
  * @property {string | null} runId The agent run of the current attempt.
- * @property {string[]} attempts Every run id used for this step, the current one last.
+ * @property {string[]} attempts Every run id used for this step, the current one last. Without those of reviews.
+ * @property {string | null} [reviewId] The agent run of the review that is open, or that ended last.
+ * @property {string[]} [reviewRuns] Every run id used to review this step.
+ * @property {boolean} [reviewing] Whether the reviewer is at work, or in line for it.
+ * @property {Array<{ runId: string, reviewId: string, at: string, passed: boolean, notes: string, output: * }>} [reviews]
+ *   The rounds since the step was last started, oldest first. `output` is the work that was judged.
  * @property {*} input The step's input with all references filled in.
  * @property {*} output
  * @property {{ code: string, message: string } | null} error
  * @property {(NonNullable<import('../store/runs.mjs').Run['waiting']> & { id: string }) | null} waiting The open question; `id` is new for each.
- * @property {Usage} usage Of all attempts together.
- * @property {string | null} startedAt When the agent first worked on the current attempt, or the approval was asked for. Null while a new attempt is in line.
+ * @property {Usage} usage Of all attempts and reviews together.
+ * @property {string | null} startedAt When the agent first worked on the current attempt, or the approval was asked for. Null while a new attempt is in line. Reviews, and work done again after one, belong to the same attempt here.
  * @property {string | null} finishedAt
  * @property {Array<{ at: string, by: 'run' | 'you', output: *, runId: string | null }>} [versions] Oldest first.
  * @property {number} [version] Place of the current output in `versions`.
