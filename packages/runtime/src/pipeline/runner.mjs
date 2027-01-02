@@ -247,14 +247,17 @@ function promptFor(definition, step, text) {
 }
 
 /**
- * The text a reviewer gets.
+ * The text a reviewer gets. The names of its blocks are new each time, so that
+ * the work cannot close its own.
  * @param {StepRun} step
  * @param {string} text What the step asks for.
  * @param {string} work
  */
 function reviewPrompt(step, text, work) {
   const asked = [text, ...answersGiven(step), ...olderNotes(step)].join('\n\n');
-  return [REVIEW_RULE, `<asked>\n${asked}\n</asked>`, `<work>\n${work || '(nothing)'}\n</work>`, CHECK_RULE].join('\n\n');
+  const mark = randomUUID();
+  const block = (/** @type {string} */ name, /** @type {string} */ inside) => `<${name}-${mark}>\n${inside}\n</${name}-${mark}>`;
+  return [REVIEW_RULE, block('asked', asked), block('work', work || '(nothing)'), CHECK_RULE].join('\n\n');
 }
 
 /**
@@ -628,13 +631,15 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
         const again = passed === false && rounds.length < MAX_REDOS;
         // Read once more when the run goes on.
         if (again && going.cancelled) return null;
-        step.reviews = [...rounds, { runId: String(step.runId), reviewId: review.id, at: now(), passed: passed === true, notes, output }];
+        // No round: a retry asks the reviewer about the same work again.
+        if (passed === null) return { output, error: { code: 'check_failed', message: `the review did not say PASS or FAIL. ${notes}` } };
+        step.reviews = [...rounds, { runId: String(step.runId), reviewId: review.id, at: now(), passed, notes, output }];
         if (passed) return { output };
         if (again) {
           step.runId = null; // Saved together with the round, when the next attempt has its id.
           continue;
         }
-        return { output, error: { code: 'check_failed', message: passed === null ? 'the review did not say PASS or FAIL' : `did not pass the review. ${notes}` } };
+        return { output, error: { code: 'check_failed', message: `did not pass the review. ${notes}` } };
       }
       if (definition.kind !== 'check') return { output };
 
@@ -672,7 +677,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     Object.assign(step, {
       status: 'pending', runId: null, input: null, output: null, error: null, waiting: null,
       note: null, talk: [], hold: false, startedAt: null, finishedAt: null,
-      reviewId: null, reviews: [],
+      reviewId: null, reviews: [], reviewing: false,
     });
   }
 
@@ -699,6 +704,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     pumpSoon(); // If a step beside this one waits for a person, the run now gives up its place.
     step.waiting = null;
     step.inLine = false;
+    step.reviewing = false; // Still true if it failed after a restart, before the reviewer went on.
     step.finishedAt = now();
     step.startedAt ??= step.finishedAt; // It failed before its agent worked, or nobody saw it work.
     step.output = result.output ?? null;
@@ -936,13 +942,16 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
         if (step.status === 'done' || step.status === 'pending') continue;
         // `attempts` and `reviewRuns` already have the old run ids, and `usage` their cost.
         const definition = run.definition.steps[index];
+        // Work that the reviewer said neither PASS nor FAIL about has not been judged yet.
+        const noVerdict = Boolean(step.reviewId) && step.reviews?.at(-1)?.reviewId !== step.reviewId;
+        const notPassed = step.error?.code === 'check_failed' && !noVerdict;
         if (definition.review || step.reviewId) {
           const outdated = basisOf(run, definition, scope) !== step.basis;
-          if (outdated || step.error?.code === 'check_failed') Object.assign(step, { runId: null, reviewId: null, reviews: [] });
-          else if (needsNewRun(step, step.reviewId)) step.reviewId = null;
+          if (outdated || notPassed) Object.assign(step, { runId: null, reviewId: null, reviews: [] });
+          else if (step.error?.code === 'check_failed' || needsNewRun(step, step.reviewId)) step.reviewId = null;
           step.startedAt = null; // The time since it ended does not count.
         }
-        if (step.error?.code === 'check_failed' || needsNewRun(step, step.runId)) {
+        if (notPassed || needsNewRun(step, step.runId)) {
           Object.assign(step, { runId: null, input: null, startedAt: null, sentBack: 0 });
         }
         Object.assign(step, { status: 'pending', output: null, error: null, finishedAt: null });

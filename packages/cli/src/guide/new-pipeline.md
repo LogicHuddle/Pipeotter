@@ -82,7 +82,7 @@ A step has exactly one of `ask`, `skill`, `workflow`, `check` or `approve`. No o
 | `task` | The text for the skill. Only with `skill`. |
 | `workflow` | The name of one of the agent's workflows. |
 | `input` | A mapping handed to the workflow. Only with `workflow`. |
-| `check` | What to judge. The agent passes the work or not. Say what to look for and put in the work. Pipeotter adds how to answer PASS or FAIL. Its tools, files and web access are as for `ask`. |
+| `check` | What to judge. The agent passes the work or not, with its `checker` model. Say what to look for and put in the work. Pipeotter adds how to answer PASS or FAIL. Its tools, files and web access are as for `ask`. |
 | `approve` | Text shown to the person, who says yes or no. Its result is that text. |
 | `back_to` | With `check` or `approve`: an earlier `ask` or `skill` step that does its work again with the notes. The steps between that use its work run again too. Without it, a fail or a no stops the run. |
 | `tries` | With `check` and `back_to`: how often it may send back, 1 to 3, before a fail stops the run. Without it, once. |
