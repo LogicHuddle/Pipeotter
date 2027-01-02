@@ -77,18 +77,18 @@ A step has exactly one of `ask`, `skill`, `workflow`, `check` or `approve`. No o
 |---|---|
 | `id` | Required and used once. |
 | `agent` | A folder name in `agents/`. Required, except with `approve`, which has none. |
-| `ask` | Text for the agent to answer. It has no tools and cannot open files. |
+| `ask` | Text for the agent to answer. It has none of the project's tools and cannot open files. With `web: true` on its agent, it can search the web and open pages. |
 | `skill` | The name of one of the agent's skills. Needs `task`. |
 | `task` | The text for the skill. Only with `skill`. |
 | `workflow` | The name of one of the agent's workflows. |
 | `input` | A mapping handed to the workflow. Only with `workflow`. |
-| `check` | What to judge. The agent passes the work or not. Say what to look for and put in the work. Pipeotter adds how to answer PASS or FAIL. |
+| `check` | What to judge. The agent passes the work or not. Say what to look for and put in the work. Pipeotter adds how to answer PASS or FAIL. Its tools, files and web access are as for `ask`. |
 | `approve` | Text shown to the person, who says yes or no. Its result is that text. |
 | `back_to` | With `check` or `approve`: an earlier `ask` or `skill` step that does its work again with the notes. The steps between that use its work run again too. Without it, a fail or a no stops the run. |
 | `tries` | With `check` and `back_to`: how often it may send back, 1 to 3, before a fail stops the run. Without it, once. |
 | `may_ask` | `true` lets an `ask` step stop and ask the person for what is missing. Only with `ask`. |
 | `beside` | `true` runs the step at the same time as the one before it. Such steps cannot use each other's results. |
-| `files` | A list of earlier steps whose files are copied into this step's folder first, as in `files: [notes]`. Not on `approve`, and never naming an `approve` step. |
+| `files` | A list of earlier steps whose files are copied into this step's folder first, as in `files: [notes]`. Only a `skill` with `hands: files`, and the code of a tool or workflow (through `bench`), can read them; `ask` and `check` cannot. Not on `approve`, and never naming an `approve` step. |
 | `stage` | A title that starts a new group of cards. Not on a step with `beside`. |
 | `icon` | One of `spark`, `search`, `pen`, `shield`, `tap`, `flag`, `map`, `quote`, `film`, `image`, `mic`, `chat`, `eye`, `chart`, `globe`, `play`, `book`, `list`, `heart`, `bug`, `refresh`, `check`. |
 | `summary` | A few words shown on the card. |
@@ -163,7 +163,7 @@ Read the notes once. List what was done and what is blocked. If there are no not
 
 # Tools
 
-A tool is `agents/<agent>/tools/<name>/tool.mjs`: code that reaches a file, a website or a program. `reversible` is required. `run` gets `args`, `bench` (the step's folder), `sh` (runs a program) and `signal`. Read keys and addresses from `process.env` inside `run`. A program started with `sh` sees only `PATH`, `HOME`, `LANG` and what you give it as `env`.
+A tool is `agents/<agent>/tools/<name>/tool.mjs`: code that reaches a file, a website or a program. `reversible` is required. `run` gets `args`, `bench` (the step's folder), `sh` (runs a program, as in `sh(command, args)`) and `signal`. `sh` returns `{ code, stdout, stderr }` and does not throw when the program fails, so throw if `code` is not 0. Read keys and addresses from `process.env` inside `run`. A program started with `sh` sees only `PATH`, `HOME`, `LANG` and what you give it as `env`.
 
 ```js file=agents/collector/tools/read-notes/tool.mjs
 import fs from 'node:fs/promises';
