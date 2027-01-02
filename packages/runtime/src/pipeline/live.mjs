@@ -113,26 +113,43 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     for (const [name, { meta, identity, version, skills }] of next.agents) {
       Object.assign(/** @type {*} */ (agents.get(name)).agent, { meta, identity, version, skills });
     }
-    const { agents: loaded, pipelines, sources, warnings } = next;
-    Object.assign(project, { agents: loaded, pipelines, sources, warnings });
+    const { agents: loaded, pipelines, sources, resting, warnings } = next;
+    Object.assign(project, { agents: loaded, pipelines, sources, resting, warnings });
     problems = [];
     if (changed) onChange();
   }
 
-  /** @param {string[]} found */
-  function keepOld(found) {
-    if (JSON.stringify(found) === JSON.stringify(problems)) return;
+  /**
+   * The pipelines that run on as they were, although their file or an agent of theirs is not right.
+   * @param {Project} next
+   */
+  function outOfStep(next) {
+    const names = [...project.pipelines].filter(([name, { steps }]) =>
+      next.sources.get(name)?.version !== project.sources.get(name)?.version
+      || !next.pipelines.has(name)
+      || steps.some(({ agent }) => next.problems.some((problem) => problem.startsWith(`agents/${agent}: `))));
+    return new Set(names.map(([name]) => name));
+  }
+
+  /**
+   * @param {string[]} found
+   * @param {Project} next What the files hold.
+   */
+  function keepOld(found, next) {
+    const resting = outOfStep(next);
+    if (JSON.stringify([found, ...resting]) === JSON.stringify([problems, ...project.resting])) return;
     problems = found;
+    project.resting = resting;
     onChange();
   }
 
   async function readAgain() {
     const next = await load();
-    if (next.problems.length > 0) return keepOld(next.problems);
+    if (next.problems.length > 0) return keepOld(next.problems, next);
     try {
       await take(next);
     } catch (err) {
-      keepOld([err instanceof Error ? err.message : String(err)]);
+      keepOld([err instanceof Error ? err.message : String(err)], next);
     }
   }
 

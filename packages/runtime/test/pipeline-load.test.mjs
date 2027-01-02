@@ -218,7 +218,7 @@ test('agent problems carry the agent folder', async () => {
 test('an agent with schedules is a problem in a project', async () => {
   const workflow = (schedule) =>
     `export default { meta: { name: 'post', trigger: { schedule: ${schedule} } }, run: async () => ({}) };\n`;
-  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project. Give the pipeline a schedule instead';
   const inConfig = await loadProject(
     await project({
       'agents/writer/workflows/post/workflow.mjs': workflow('null'),
@@ -616,4 +616,96 @@ test('a step or a tool that is wrong itself is not also reported for allow', asy
 
   const noTool = await allowing('allow: [send]', { 'agents/writer/tools/send/tool.mjs': null });
   assert.deepEqual(noTool.problems, ['agents/writer: skill "post" uses missing tool "send"']);
+});
+
+// ---------- schedules ----------
+/** The example with this `schedule`, which begins on the same line. @param {string} schedule @param {string} [yaml] */
+const scheduled = (schedule, yaml = REEL) => load(`${yaml}schedule:${schedule}\n`);
+const TIME = 'cron: "0 9 * * 1-5"';
+const INPUT = 'input: { topic: octopuses }';
+
+test('a pipeline may have times at which it starts by itself', async () => {
+  const loaded = await scheduled(`
+  - ${TIME}
+    timezone: Asia/Kolkata
+    ${INPUT}
+  - { cron: "30 18 1 * *", ${INPUT} }`);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], []]);
+  assert.deepEqual(loaded.pipelines.get('reel-script').schedule, [
+    { cron: '0 9 * * 1-5', timezone: 'Asia/Kolkata', input: { topic: 'octopuses' } },
+    { cron: '30 18 1 * *', input: { topic: 'octopuses' } },
+  ]);
+  for (const none of [REEL, `${REEL}schedule: []\n`]) {
+    assert.deepEqual((await load(none)).pipelines.get('reel-script').schedule, []);
+  }
+  const noInput = REEL.replace('input:\n  topic: What the reel is about\n', '').replace('{{input.topic}}', 'otters');
+  assert.deepEqual((await scheduled(` [{ ${TIME} }]`, noInput)).pipelines.get('reel-script').schedule, [{ cron: '0 9 * * 1-5', input: {} }]);
+});
+
+const FIVE = 'must have five parts: minute, hour, day, month and weekday';
+const ZONE = 'is not a known time zone. Use a name such as Asia/Kolkata';
+for (const [name, schedule, problem] of [
+  ['text', ' "0 9 * * *"', 'schedule must be a list of times'],
+  ['one time without a list', ` { ${TIME}, ${INPUT} }`, 'schedule must be a list of times'],
+  ['an entry that is text', ' ["0 9 * * *"]', 'schedule 1 must be a mapping'],
+  ['an unknown key', ` [{ ${TIME}, ${INPUT}, preapprove: all }]`, 'schedule 1: unknown key "preapprove"'],
+  ['a misspelled cron', ` [{ corn: "0 9 * * *", ${INPUT} }]`, 'schedule 1: unknown key "corn"'],
+  ['no cron', ` [{ ${TIME}, ${INPUT} }, { ${INPUT} }]`, 'schedule 2: needs a cron time, such as "0 9 * * 1-5"'],
+  ['a number as cron', ` [{ cron: 9, ${INPUT} }]`, 'schedule 1: needs a cron time, such as "0 9 * * 1-5"'],
+  ['seconds', ` [{ cron: "0 0 9 * * *", ${INPUT} }]`, `schedule 1: cron "0 0 9 * * *" ${FIVE}`],
+  ['a nickname', ` [{ cron: "@daily", ${INPUT} }]`, `schedule 1: cron "@daily" ${FIVE}`],
+  ['a wrong cron', ` [{ cron: "0 25 * * *", ${INPUT} }]`, 'schedule 1: cron "0 25 * * *" is not a valid time'],
+  ['a day that never comes', ` [{ cron: "0 9 30 2 *", ${INPUT} }]`, 'schedule 1: cron "0 9 30 2 *" never comes'],
+  ...['Asia/Nowhere', '+05:30', 'IST', '', '5'].map((zone) =>
+    /** @type {const} */ ([`the time zone "${zone}"`, ` [{ ${TIME}, timezone: "${zone}", ${INPUT} }]`, `schedule 1: timezone "${zone}" ${ZONE}`])),
+  ['no input', ` [{ ${TIME} }]`, 'schedule 1: input "topic" must be text'],
+  ['blank input', ` [{ ${TIME}, input: { topic: " " } }]`, 'schedule 1: input "topic" must be text'],
+  ['a number as input', ` [{ ${TIME}, input: { topic: 3 } }]`, 'schedule 1: input "topic" must be text'],
+  ['input that is not declared', ` [{ ${TIME}, input: { topic: x, tone: y } }]`, 'schedule 1: unknown input "tone"'],
+  ['input that is text', ` [{ ${TIME}, input: x }]`, 'schedule 1: input must be a mapping'],
+]) {
+  test(`one problem: a schedule with ${name}`, async () => {
+    const loaded = await scheduled(schedule);
+    assert.deepEqual(loaded.problems, [IN_REEL + problem]);
+    assert.equal(loaded.pipelines.size, 0);
+  });
+}
+
+test('time zones have their real names, also older and short ones', async () => {
+  for (const zone of ['UTC', 'Asia/Calcutta', 'America/Argentina/Buenos_Aires', 'CET', 'Japan']) {
+    assert.deepEqual((await scheduled(` [{ ${TIME}, timezone: ${zone}, ${INPUT} }]`)).problems, [], zone);
+  }
+});
+
+test('a scheduled pipeline that will wait for a person warns', async () => {
+  const waits = `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: pay
+    agent: writer
+    workflow: pay
+  - id: last
+    agent: researcher
+    ask: Sum up
+    may_ask: true
+  - id: ok
+    approve: Look at it
+`;
+  const warningsOf = async (/** @type {string} */ rest) => {
+    const loaded = await allowing('', { 'pipelines/reel-script.yaml': waits + rest });
+    assert.deepEqual(loaded.problems, []);
+    return loaded.warnings;
+  };
+  const schedule = `schedule: [{ ${TIME} }]\n`;
+  const at = (/** @type {string} */ step, /** @type {string} */ what) => `${IN_REEL}step ${step}: a scheduled run ${what}`;
+  const sends = at('post', 'waits here for your sign-off of the tool "send"');
+  const pays = at('pay', 'waits here for your sign-off of the tool "pay"');
+  const others = [at('last', 'waits here when the agent asks you something'), at('ok', 'waits here for your approval')];
+  assert.deepEqual(await warningsOf(schedule), [sends, pays, ...others]);
+  assert.deepEqual(await warningsOf(`${schedule}allow: [send]\n`), [pays, ...others]);
+  assert.deepEqual(await warningsOf(`${schedule}allow: [send, pay]\n`), others);
+  assert.deepEqual(await warningsOf(''), []);
 });

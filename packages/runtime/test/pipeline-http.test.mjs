@@ -144,11 +144,11 @@ async function writeFiles(dir, files) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ dir?: string, script?: object }} [options]
+ * @param {{ dir?: string, script?: object, Cron?: unknown, schedules?: boolean }} [options]
  */
-async function boot(t, { dir, script } = {}) {
+async function boot(t, { dir, script, ...more } = {}) {
   const root = dir ?? (await makeProject());
-  const app = await startProject({ dir: root, drivers: [mockBrain(script)], config: { port: 0 }, env: {} });
+  const app = await startProject({ dir: root, drivers: [mockBrain(script)], config: { port: 0 }, env: {}, ...more });
   t.after(() => app.stop());
 
   const get = (route, options) => fetch(app.url + route, options);
@@ -218,6 +218,7 @@ test('serves the page and describes the project', async (t) => {
     ],
     output: '{{steps.script.output}}',
     allow: [],
+    schedule: null,
   });
 });
 
@@ -1064,4 +1065,84 @@ steps:
   await eventually(async () => (await signoffs(app, next)).length === 2);
   assert.deepEqual(await signoffs(app, next), [false, false]);
   assert.equal((await app.until(next, 'waiting')).steps[1].status, 'waiting');
+});
+
+// ---------- schedules ----------
+/** A Cron that never fires by itself. `live()` are the timers that are on. */
+function fakeCron() {
+  const jobs = [];
+  class Cron {
+    constructor(pattern, options, fn) {
+      Object.assign(this, { pattern, options, fn, on: true });
+      jobs.push(this);
+    }
+
+    nextRun() { return new Date('2099-01-02T09:00:00.000Z'); }
+
+    stop() { this.on = false; }
+  }
+  return { Cron, live: () => jobs.filter((job) => job.on) };
+}
+const NEXT = '2099-01-02T09:00:00.000Z';
+const WRITE_DAILY = { 'pipelines/write.yaml': `${PIPELINES['write.yaml']}schedule: [{ cron: "0 9 * * *", input: { topic: otters } }]\n` };
+const scheduleOf = (body, name = 'write') => body.pipelines.find((item) => item.name === name).schedule;
+
+test('a schedule starts runs, and can be paused and resumed, also over a restart', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const { Cron, live } = fakeCron();
+  const first = await boot(t, { dir, Cron, script: ASKS });
+  assert.equal(live().length, 1);
+  const { body } = await first.json('/api/project');
+  assert.deepEqual([scheduleOf(body), scheduleOf(body, 'files')], [{ next: NEXT, paused: false, skipped: null }, null]);
+
+  live()[0].fn();
+  const [run] = (await first.json('/api/pipeline-runs')).body;
+  assert.deepEqual([run.pipeline, run.startedBy, run.input], ['write', 'schedule', { topic: 'otters' }]);
+  assert.equal((await first.until(run.id, 'done')).output, 'the script');
+  const byHand = (await first.post('/api/pipelines/files/runs', { input: {}, startedBy: 'schedule' })).body.runId;
+  assert.equal((await first.until(byHand, 'done')).startedBy, 'person');
+
+  const paused = await first.post('/api/pipelines/write/schedule', { paused: true });
+  assert.deepEqual([paused.status, scheduleOf(paused.body.project)], [200, { next: null, paused: true, skipped: null }]);
+  assert.equal(live().length, 0);
+  await first.stop();
+
+  const app = await boot(t, { dir, Cron });
+  assert.equal(scheduleOf((await app.json('/api/project')).body).paused, true);
+  assert.equal(live().length, 0);
+  const resumed = await app.post('/api/pipelines/write/schedule', { paused: false });
+  assert.deepEqual(scheduleOf(resumed.body.project), { next: NEXT, paused: false, skipped: null });
+  assert.equal(live().length, 1);
+  await app.stop();
+  assert.equal(live().length, 0);
+});
+
+test('only a pipeline with a schedule can be paused, and only as JSON that says so', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const app = await boot(t, { dir, Cron: fakeCron().Cron });
+  const url = (name) => `/api/pipelines/${name}/schedule`;
+  assert.deepEqual(code(await app.post(url('nope'), { paused: true })), [404, 'unknown_pipeline']);
+  assert.deepEqual(code(await app.post(url('files'), { paused: true })), [409, 'no_schedule']);
+  for (const body of [{}, { paused: 'true' }, { paused: null }, []]) {
+    assert.deepEqual(code(await app.post(url('write'), body)), [400, 'invalid_body']);
+  }
+  assert.deepEqual(code(await app.post(url('write'), '{"paused":true}', 'text/plain')), [415, 'json_only']);
+  const res = await app.get(url('write'), {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{"paused":true}',
+  });
+  assert.equal(res.status, 403);
+  assert.equal(scheduleOf((await app.json('/api/project')).body).paused, false);
+});
+
+test('without schedules no timer starts, not even by resuming one', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const { Cron, live } = fakeCron();
+  const app = await boot(t, { dir, Cron, schedules: false });
+  await app.post('/api/pipelines/write/schedule', { paused: true });
+  await app.post('/api/pipelines/write/schedule', { paused: false });
+  await app.reload();
+  assert.equal(live().length, 0);
 });

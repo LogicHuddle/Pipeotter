@@ -65,7 +65,7 @@
    A run keeps the list that its pipeline had when it started, also over a
    restart. When you give an ended run the steps its pipeline has now, it may
    use only the tools that are on both lists. A copy that you make of a pipeline
-   on the page starts without `allow`. Nothing sent with a run, and no text of
+   on the page starts without `allow` and `schedule`. Nothing sent with a run, and no text of
    an agent, can add to it. If Pipeotter cannot tell which pipeline run a tool
    is used for, it asks you. Pre-approved sign-offs are recorded as `signoff`
    events with `preapproved: true`. `pipeotter validate` reports a name that no
@@ -96,11 +96,16 @@
     Tests: `reaching an agent limit fails the step`, `after two redos the step fails and can be accepted`, `work sent back by a later check is reviewed again with fresh rounds`, `a skill with a tool that cannot be undone has no review`
 
 11. An agent in a project can't have schedules, and a project with one does not
-    start. Scheduled runs do not show on the project page, so nobody could
-    watch them or sign them off. Schedules, and `preapprove`, work only for a
-    single agent.
+    start. Runs that an agent starts by itself do not show on the project page,
+    so nobody could watch them or sign them off. Schedules of an agent, and
+    `preapprove`, work only for a single agent.
 
-    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
+    A pipeline can have a `schedule`. Its runs show on the page like any other,
+    and may use without asking only what `allow` names: every other tool that
+    needs sign-off makes them wait for you, and `pipeotter validate` warns of it.
+    While the last scheduled run is unfinished, no other one starts by itself.
+
+    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`, `a schedule starts runs, and can be paused and resumed, also over a restart`, `a scheduled pipeline that will wait for a person warns`, `a time is skipped while the last scheduled run is unfinished, also after a restart`
 
 12. An agent can use the web only with `web: true` in its `AGENT.md`, and it is
     off unless you turn it on. It then searches and opens pages without asking

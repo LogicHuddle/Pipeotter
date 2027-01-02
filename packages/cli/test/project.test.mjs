@@ -362,7 +362,7 @@ test('an agent with a schedule is refused in a project', async (t) => {
     'agents/writer/agent.config.mjs':
       "export default { schedules: [{ name: 'daily', workflow: 'publish', cron: '0 9 * * *', preapprove: 'all' }] };\n",
   });
-  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project. Give the pipeline a schedule instead';
   const validate = await cli(t, ['validate', '--dir', dir]);
   assert.equal(validate.code, 1);
   assert.equal(validate.stdout, `✗ my-project has problems:\n${problem}\n`);
@@ -671,4 +671,21 @@ test('a single agent takes Ctrl+C at the prompt for no, as before', async (t) =>
   assert.equal(run.out.code, 1, run.out.stderr);
   assert.match(run.out.stderr, /signoff_denied/);
   assert.equal(await published(dir), 0);
+});
+
+test('start has the schedules on, run does not', async (t) => {
+  // Says so for every timer, instead of starting it.
+  const spy = `import { Cron } from 'croner';
+Cron.prototype.schedule = function () { console.error('timer ' + this.getPattern()); return this; };
+export default { port: 0 };
+`;
+  const dir = await project({
+    'pipelines/careless.yaml': `${flow('careless', 'careless')}schedule: [{ cron: "0 9 * * *" }]\n`,
+    'pipeotter.config.mjs': spy,
+  });
+  const run = await runPipeline(t, dir, 'careless');
+  assert.equal(run.code, 0, run.stderr);
+  assert.doesNotMatch(run.stderr, /timer/);
+  const app = await launch(t, ['start', '--dir', dir]);
+  await app.saw('timer 0 9 * * *');
 });

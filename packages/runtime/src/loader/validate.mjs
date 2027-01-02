@@ -17,7 +17,7 @@ function isBrainSpec(spec) {
  * @param {string} expr
  * @returns {boolean}
  */
-function isValidSchedule(expr) {
+export function isValidSchedule(expr) {
   try {
     const job = new Cron(expr, { paused: true });
     job.stop();

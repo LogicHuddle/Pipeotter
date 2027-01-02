@@ -38,8 +38,9 @@ function isObject(value) {
 /**
  * @param {import('./load.mjs').Project} project
  * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} live
+ * @param {ReturnType<typeof import('./clock.mjs').createProjectClock>} clock
  */
-function describe(project, live) {
+function describe(project, live, clock) {
   return {
     name: project.name,
     agents: [...project.agents].map(([name, agent]) => ({
@@ -58,7 +59,10 @@ function describe(project, live) {
       })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
-    pipelines: [...project.pipelines.values()],
+    pipelines: [...project.pipelines.values()].map((pipeline) => ({
+      ...pipeline,
+      schedule: pipeline.schedule.length > 0 ? clock.state(pipeline.name) : null,
+    })),
     versions: Object.fromEntries([...project.pipelines.keys()].map((name) => [name, project.sources.get(name)?.version])),
     problems: live.problems,
     undo: live.newest,
@@ -136,11 +140,12 @@ function sendExpired(res) {
  * @param {ReturnType<typeof import('./draft.mjs').createDrafter>} options.drafter
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
+ * @param {ReturnType<typeof import('./clock.mjs').createProjectClock>} options.clock
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, live, drafter, agents, runner, pulse, log }) {
+export function createProjectServer({ project, live, drafter, agents, runner, clock, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -217,7 +222,7 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
   app.use('/page', express.static(PAGE_DIR, { index: false, redirect: false }));
 
   app.get('/api/project', (_req, res) => {
-    res.status(200).json(describe(project, live));
+    res.status(200).json(describe(project, live, clock));
   });
 
   /**
@@ -238,7 +243,7 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
    * @param {object} [more]
    */
   function sendEdited(res, more) {
-    res.status(200).json({ ok: true, ...more, project: describe(project, live) });
+    res.status(200).json({ ok: true, ...more, project: describe(project, live, clock) });
   }
 
   app.post('/api/pipelines', async (req, res) => {
@@ -259,6 +264,21 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
     const [version] = texts(req, 'version');
     await live.removePipeline(req.params.name, version);
     sendEdited(res);
+  });
+
+  // Kept beside the history: the file stays as it is.
+  app.post('/api/pipelines/:name/schedule', (req, res) => {
+    const { name } = req.params;
+    const paused = req.body?.paused;
+    const pipeline = project.pipelines.get(name);
+    if (typeof paused !== 'boolean') sendError(res, 400, 'invalid_body', 'paused must be true or false');
+    else if (!pipeline) sendError(res, 404, 'unknown_pipeline', `unknown pipeline: ${name}`);
+    else if (pipeline.schedule.length === 0) sendError(res, 409, 'no_schedule', `the pipeline "${name}" has no schedule`);
+    else {
+      if (paused) clock.pause(name);
+      else clock.resume(name);
+      sendEdited(res);
+    }
   });
 
   app.post('/api/agents', async (req, res) => {

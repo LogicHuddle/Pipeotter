@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { copyStepFiles } from './files.mjs';
-import { sumUsage } from './store.mjs';
+import { inputProblems } from './load.mjs';
+import { ENDED, sumUsage } from './store.mjs';
 import { fill, findRefs } from './template.mjs';
 
 /**
@@ -40,8 +41,6 @@ import { fill, findRefs } from './template.mjs';
 /** @typedef {{ code: string, message: string }} RunError */
 
 const SAVE_AGAIN_MS = 1000;
-/** Statuses of a run that nothing works on. */
-const ENDED = new Set(['done', 'failed', 'stopped']);
 
 /**
  * @param {string} code
@@ -73,17 +72,8 @@ function checkInput(pipeline, input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw codedError('invalid_input', 'input must be an object');
   }
-  for (const name of Object.keys(pipeline.input)) {
-    const value = Object.hasOwn(input, name) ? /** @type {*} */ (input)[name] : undefined;
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw codedError('invalid_input', `input "${name}" must be text`);
-    }
-  }
-  for (const name of Object.keys(input)) {
-    if (!Object.hasOwn(pipeline.input, name)) {
-      throw codedError('invalid_input', `unknown input "${name}"`);
-    }
-  }
+  const [problem] = inputProblems(pipeline.input, /** @type {Record<string, unknown>} */ (input));
+  if (problem) throw codedError('invalid_input', problem);
 }
 
 /**
@@ -923,9 +913,10 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     /**
      * @param {Pipeline} pipeline
      * @param {unknown} input
+     * @param {{ startedBy?: PipelineRun['startedBy'] }} [options]
      * @returns {{ id: string }}
      */
-    submit(pipeline, input) {
+    submit(pipeline, input, { startedBy = 'person' } = {}) {
       checkInput(pipeline, input);
       const id = randomUUID();
       const createdAt = now();
@@ -940,6 +931,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
         error: null,
         createdAt,
         updatedAt: createdAt,
+        startedBy,
       });
       tell('update', store.get(id));
       queue.push(id);

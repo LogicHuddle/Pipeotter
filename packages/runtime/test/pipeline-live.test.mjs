@@ -24,7 +24,7 @@ steps:
 `;
 const SKILL = '---\nname: hook\ndescription: Strong openings\n---\nStart with a question.\n';
 
-async function open(t, { replies = [], files = {} } = {}) {
+async function open(t, { replies = [], files = {}, Cron } = {}) {
   const dir = await tempDir();
   const all = { 'agents/writer/AGENT.md': agentFile('writer'), 'agents/writer/skills/hook/SKILL.md': SKILL, 'pipelines/reel.yaml': FLOW, ...files };
   for (const [file, text] of Object.entries(all)) await put(dir, file, text);
@@ -40,7 +40,7 @@ async function open(t, { replies = [], files = {} } = {}) {
       return { text, session: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.001 } };
     },
   };
-  const project = await startProject({ dir, drivers: [brain], config: { port: 0 }, env: {} });
+  const project = await startProject({ dir, drivers: [brain], config: { port: 0 }, env: {}, Cron });
   t.after(() => project.stop());
   const call = async (url, body) => {
     const res = await fetch(project.url + url, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -254,4 +254,51 @@ test('a read-only file is reported, and edits at the same time do not mix', asyn
   } finally {
     await fs.chmod(path.join(dir, 'pipelines'), 0o755);
   }
+});
+
+test('a schedule rests only while its own pipeline is broken, changed but not taken in, or gone', async (t) => {
+  const jobs = [];
+  class Cron {
+    constructor(pattern) { jobs.push(Object.assign(this, { pattern, on: true })); }
+
+    nextRun() { return new Date('2099-01-02T09:00:00.000Z'); }
+
+    stop() { this.on = false; }
+  }
+  const daily = (name, hour, text = 'Do it') =>
+    `name: ${name}\nsteps:\n  - id: one\n    agent: ${name}\n    ask: ${text}\nschedule: [{ cron: "0 ${hour} * * *" }]\n`;
+  const files = { 'agents/a/AGENT.md': agentFile('a'), 'agents/b/AGENT.md': agentFile('b'), 'pipelines/a.yaml': daily('a', 1), 'pipelines/b.yaml': daily('b', 2) };
+  const { dir, project, now, call } = await open(t, { files, Cron });
+  const hours = () => jobs.filter((job) => job.on).map((job) => job.pattern.split(' ')[1]).sort();
+  const after = async (file, text) => {
+    if (text === null) await fs.rm(path.join(dir, file));
+    else await put(dir, file, text);
+    await project.reload();
+    return hours();
+  };
+  assert.deepEqual(hours(), ['1', '2']);
+  const [first] = jobs;
+
+  assert.deepEqual(await after('pipelines/a.yaml', 'name: a\n'), ['2']);
+  const { pipelines } = await now();
+  assert.deepEqual(pipelines.find((item) => item.name === 'a').schedule, { next: null, paused: false, skipped: null });
+  // Not taken in while `a` is broken, so its old version must not run either.
+  assert.deepEqual(await after('pipelines/b.yaml', daily('b', 3)), []);
+  assert.deepEqual(await after('pipelines/a.yaml', daily('a', 1)), ['1', '3']);
+
+  const made = jobs.length;
+  assert.deepEqual(await after('pipelines/a.yaml', daily('a', 1, 'Do more')), ['1', '3']);
+  assert.equal(jobs.length, made, 'the same times keep their timers');
+  assert.equal(first.on, false);
+
+  assert.deepEqual(await after('agents/a/AGENT.md', 'no settings'), ['3'], 'its agent is broken');
+  assert.deepEqual(await after('agents/a/AGENT.md', agentFile('a')), ['1', '3']);
+  assert.deepEqual(await after('pipelines/a.yaml', null), ['3']);
+
+  const removed = await call('/api/pipelines/b/delete', { version: (await now()).versions.b });
+  assert.deepEqual(hours(), []);
+  await call(`/api/edits/${removed.body.project.undo.id}/undo`, {});
+  assert.deepEqual(hours(), ['3']);
+  await call('/api/pipelines', { copyOf: 'b' });
+  assert.deepEqual(hours(), ['3'], 'a copy has no schedule');
 });

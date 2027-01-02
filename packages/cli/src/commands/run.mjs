@@ -207,7 +207,7 @@ function interrupted() {
  * @returns {Promise<number>}
  */
 async function runPipeline({ dir, name, input, yes }) {
-  const started = await startProject({ dir, listen: false, requireIdle: true });
+  const started = await startProject({ dir, listen: false, requireIdle: true, schedules: false });
   try {
     const { runner, project } = started;
     const pipeline = project.pipelines.get(name);

@@ -37,3 +37,48 @@ test('a database of a newer version is refused and left alone', async () => {
   assert.equal(version(file), 3);
   assert.deepEqual(withDb(file, (db) => db.prepare('SELECT name FROM sqlite_master').all()), []);
 });
+
+/** @param {string} id @param {object} [over] */
+const run = (id, over) => ({
+  id, pipeline: 'reel', definition: {}, input: {}, status: 'done', steps: [], output: null, error: null,
+  createdAt: '2027-01-02T09:00:00.000Z', updatedAt: '2027-01-02T09:00:00.000Z', startedBy: 'person', ...over,
+});
+
+test('a database from before schedules opens, and an older Pipeotter can still write to it', async () => {
+  const file = path.join(await tempDir(), 'pipeotter.db');
+  const columns = ['id', 'seq', 'pipeline', 'definition', 'input', 'status', 'steps', 'output', 'error', 'created_at', 'updated_at'];
+  const insertOld = (db, id, seq) =>
+    db.prepare(`INSERT INTO pipeline_runs (${columns.join(', ')}) VALUES (?, ?, 'reel', '{}', '{}', 'done', '[]', NULL, NULL, 'then', 'then')`).run(id, seq);
+  withDb(file, (db) => {
+    db.exec(`CREATE TABLE pipeline_runs (${columns.map((name) => `${name} ${name === 'seq' ? 'INTEGER' : 'TEXT'}`).join(', ')}); PRAGMA user_version = 2`);
+    insertOld(db, 'old', 1);
+  });
+  const store = openPipelineStore(file);
+  store.insert(run('new', { startedBy: 'schedule' }));
+  store.close();
+  withDb(file, (db) => insertOld(db, 'older', 3));
+
+  const again = openPipelineStore(file);
+  assert.deepEqual(again.list().map(({ id, startedBy }) => [id, startedBy]), [['older', 'person'], ['new', 'schedule'], ['old', 'person']]);
+  again.close();
+  assert.equal(version(file), 2);
+});
+
+test('the store knows whether the last scheduled run of a pipeline is unfinished', () => {
+  const store = openPipelineStore(':memory:');
+  assert.equal(store.scheduledRunOpen('reel'), false);
+  const first = run('first', { startedBy: 'schedule' });
+  store.insert(first);
+  for (const status of ['queued', 'running', 'waiting', 'done', 'failed', 'stopped']) {
+    store.save({ ...first, status });
+    assert.equal(store.scheduledRunOpen('reel'), ['queued', 'running', 'waiting'].includes(status), status);
+  }
+  store.insert(run('by hand', { status: 'running' }));
+  store.insert(run('other', { pipeline: 'post', status: 'running', startedBy: 'schedule' }));
+  assert.equal(store.scheduledRunOpen('reel'), false);
+  // An older one that somebody continues does not count.
+  store.insert(run('second', { startedBy: 'schedule' }));
+  store.save({ ...first, status: 'running' });
+  assert.equal(store.scheduledRunOpen('reel'), false);
+  store.close();
+});

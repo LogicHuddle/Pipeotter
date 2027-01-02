@@ -1,16 +1,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Cron } from 'croner';
 import { isCollection, parseDocument, visit } from 'yaml';
 import { disk, versionOf } from '../loader/disk.mjs';
 import { loadAgent, rereadAgent } from '../loader/index.mjs';
-import { asksForSignoff, preapprovedWarning, toolsUsedBy, validateAgent } from '../loader/validate.mjs';
+import { asksForSignoff, isValidSchedule, preapprovedWarning, toolsUsedBy, validateAgent } from '../loader/validate.mjs';
 import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
 export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
-const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output', 'allow'];
+const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output', 'allow', 'schedule'];
+const SCHEDULE_KEYS = ['cron', 'timezone', 'input'];
+/** The time zones with three letters. Node also knows others, such as IST, which can mean several places. */
+const SHORT_ZONES = ['UTC', 'GMT', 'UCT', 'EST', 'MST', 'HST', 'CET', 'EET', 'MET', 'WET', 'PRC', 'ROC', 'ROK'];
 export const LOOK_KEYS = ['stage', 'icon', 'summary'];
 export const STEP_KEYS = [
   'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
@@ -49,6 +53,7 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Step[]} steps
  * @property {string} output
  * @property {string[]} allow Tools that its runs may use without asking.
+ * @property {Array<{ cron: string, timezone?: string, input: Record<string, string> }>} schedule When it starts by itself.
  */
 
 /**
@@ -60,6 +65,8 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Map<string, Pipeline>} pipelines Only those without problems.
  * @property {Map<string, { file: string, version: string }>} sources The file of each
  *   pipeline, from the project folder, and the state in which it was read.
+ * @property {Set<string>} resting Those of `pipelines` that are no longer like this in the files,
+ *   or whose agent is not, and could not be taken in. Empty after loading.
  * @property {string[]} problems
  * @property {string[]} warnings
  */
@@ -219,7 +226,7 @@ async function loadAgents(project, from, running) {
       project.problems.push(...result.problems.map((problem) => prefix + problem));
       project.warnings.push(...result.warnings.map((warning) => prefix + warning));
       if (hasSchedules(agent)) {
-        project.problems.push(`${prefix}schedules work only for a single agent, not in a project`);
+        project.problems.push(`${prefix}schedules work only for a single agent, not in a project. Give the pipeline a schedule instead`);
       }
     } catch (err) {
       project.problems.push(prefix + errorText(err));
@@ -507,6 +514,96 @@ function readAllow(raw, steps, complete, project, report, warn) {
 }
 
 /**
+ * What is wrong with the input for a run.
+ * @param {Record<string, string>} declared
+ * @param {Record<string, unknown>} input
+ * @returns {string[]}
+ */
+export function inputProblems(declared, input) {
+  return [
+    ...Object.keys(declared)
+      .filter((name) => !Object.hasOwn(input, name) || !isText(input[name]))
+      .map((name) => `input "${name}" must be text`),
+    ...Object.keys(input)
+      .filter((name) => !Object.hasOwn(declared, name))
+      .map((name) => `unknown input "${name}"`),
+  ];
+}
+
+/** @param {unknown} zone */
+function isTimeZone(zone) {
+  // Node also takes differences such as +05:30, which are no time zones.
+  if (typeof zone !== 'string' || !/^[a-z]/i.test(zone)) return false;
+  if (zone.length === 3 && !SHORT_ZONES.includes(zone.toUpperCase())) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {unknown} cron
+ * @param {(problem: string) => void} report
+ */
+function checkCron(cron, report) {
+  if (typeof cron !== 'string' || !isText(cron)) report('needs a cron time, such as "0 9 * * 1-5"');
+  else if (cron.trim().split(/\s+/).length !== 5) report(`cron "${cron}" must have five parts: minute, hour, day, month and weekday`);
+  else if (!isValidSchedule(cron)) report(`cron "${cron}" is not a valid time`);
+  else if (!new Cron(cron, { paused: true }).nextRun()) report(`cron "${cron}" never comes`);
+}
+
+/**
+ * The times at which a pipeline starts by itself, each with the input of its run.
+ * @param {unknown} raw
+ * @param {Record<string, string> | null} declared Null when the pipeline's `input` itself is wrong.
+ * @param {(problem: string) => void} report
+ * @returns {Pipeline['schedule']}
+ */
+function readSchedule(raw, declared, report) {
+  if (!Array.isArray(raw)) {
+    report('schedule must be a list of times');
+    return [];
+  }
+  return raw.map((entry, index) => {
+    if (!isMapping(entry)) {
+      report(`schedule ${index + 1} must be a mapping`);
+      return { cron: '', input: {} };
+    }
+    const at = (/** @type {string} */ problem) => report(`schedule ${index + 1}: ${problem}`);
+    const misspelled = checkKeys(entry, SCHEDULE_KEYS, at);
+    const { cron, timezone, input = {} } = entry;
+    if (!misspelled || Object.hasOwn(entry, 'cron')) checkCron(cron, at);
+    if (timezone !== undefined && !isTimeZone(timezone)) {
+      at(`timezone "${timezone}" is not a known time zone. Use a name such as Asia/Kolkata`);
+    }
+    if (!isMapping(input)) at('input must be a mapping');
+    else if (declared && (!misspelled || Object.hasOwn(entry, 'input'))) inputProblems(declared, input).forEach(at);
+    return /** @type {Pipeline['schedule'][number]} */ ({ cron, ...(timezone !== undefined && { timezone }), input });
+  });
+}
+
+/**
+ * Say where the runs of a schedule will wait, as nobody may be there then.
+ * @param {Step[]} steps
+ * @param {string[]} allow
+ * @param {Project} project
+ * @param {(warning: string) => void} warn
+ */
+function warnOfWaits(steps, allow, project, warn) {
+  for (const step of steps) {
+    const at = (/** @type {string} */ why) => warn(`step ${step.id}: a scheduled run waits here ${why}`);
+    if (step.kind === 'approve') at('for your approval');
+    if (step.mayAsk) at('when the agent asks you something');
+    const { agent, tools } = toolsOf(step, project) ?? { tools: [] };
+    for (const tool of tools) {
+      if (agent && !allow.includes(tool) && asksForSignoff(agent, tool)) at(`for your sign-off of the tool "${tool}"`);
+    }
+  }
+}
+
+/**
  * @param {unknown} doc Parsed pipeline file.
  * @param {string} name File name without its extension.
  * @param {Project} project
@@ -558,7 +655,10 @@ function readPipeline(doc, name, project, report, warn) {
   const complete = list.length > 0 && steps.length === list.length;
   const allow = readAllow(doc.allow ?? [], steps, complete, project, report, warn);
 
-  return /** @type {Pipeline} */ ({ name, description, input, steps, output, allow });
+  const schedule = readSchedule(doc.schedule ?? [], input, report);
+  if (schedule.length > 0) warnOfWaits(steps, allow, project, warn);
+
+  return /** @type {Pipeline} */ ({ name, description, input, steps, output, allow, schedule });
 }
 
 /**
@@ -643,6 +743,7 @@ export async function loadProject(dir, { env = process.env, from = disk, running
     agents: new Map(),
     pipelines: new Map(),
     sources: new Map(),
+    resting: new Set(),
     problems,
     warnings: [],
   };
