@@ -51,7 +51,7 @@ npx pipeotter dev
 2. Type a topic, such as `Why octopuses have three hearts`, and press **Run**.
 3. Watch the two cards work, one after the other. Then press **Read the result**.
 
-Click a card to see what the agent wrote, what it was asked and what it was given.
+Click a card to see what the agent wrote, what it was asked and what it was given. Scroll or pinch over the pipeline to zoom in and out, and drag the background to move around.
 
 Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
 
