@@ -99,8 +99,9 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 .figure { font-size: 13.5px; color: var(--mute); white-space: nowrap; }
 .figure strong { margin-left: 5px; font: 600 13.5px var(--mono); color: var(--ink); }
 .stage { flex: 1; min-height: 0; position: relative; }
+.stage:not(.page-zoomed), .stage:not(.page-zoomed) * { touch-action: pan-x pan-y; }
 .view {
-  position: absolute; inset: 0; overflow: auto; cursor: grab; touch-action: pan-x pan-y;
+  position: absolute; inset: 0; overflow: auto; cursor: grab;
   background-image: radial-gradient(#242320 1px, transparent 1px); background-size: 22px 22px;
 }
 .view.dragging { cursor: grabbing; user-select: none; }

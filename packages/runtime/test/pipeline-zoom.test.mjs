@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inPixels, keepPoint, wheelFactor } from '../src/pipeline/page/zoom.js';
+import { inPixels, keepPoint, wheelAction, wheelFactor } from '../src/pipeline/page/zoom.js';
 
 const PIXELS = 0;
 const LINES = 1;
@@ -62,6 +62,38 @@ test('a scroll that is mainly sideways, or with Shift, does not zoom', () => {
   assert.equal(wheel({ deltaX: -20, deltaY: 5 }), 1);
   assert.equal(wheel({ deltaY: 100, shiftKey: true }), 1);
   assert.ok(wheel({ deltaX: 5, deltaY: 20 }) < 1);
+});
+
+const act = (values) => wheelAction({ deltaX: 0, deltaY: 0, deltaMode: PIXELS, ctrlKey: false, shiftKey: false, ...values });
+
+test('each event of a scroll is judged by itself, also after a sideways first one', () => {
+  const scroll = [{ deltaX: -1 }, { deltaY: -10 }, { deltaX: 2, deltaY: -10 }, { deltaX: 8, deltaY: 3 }, { deltaY: 10 }, {}];
+  assert.deepEqual(scroll.map(act), [
+    { factor: 1, sideways: -1 },
+    { factor: wheel({ deltaY: -10 }), sideways: 0 },
+    { factor: wheel({ deltaY: -10 }), sideways: 0 },
+    { factor: 1, sideways: 8 },
+    { factor: wheel({ deltaY: 10 }), sideways: 0 },
+    { factor: 1, sideways: 0 },
+  ]);
+});
+
+test('Shift moves sideways, whether or not the system turned the scroll already', () => {
+  assert.deepEqual(act({ deltaY: 100, shiftKey: true }), { factor: 1, sideways: 100 });
+  assert.deepEqual(act({ deltaX: 100, shiftKey: true }), { factor: 1, sideways: 100 });
+  assert.deepEqual(act({ deltaX: 2, deltaY: -40, shiftKey: true }), { factor: 1, sideways: -40 });
+});
+
+test('a pinch never moves sideways', () => {
+  assert.deepEqual(act({ deltaX: 9, deltaY: -5, ctrlKey: true, shiftKey: true }), { factor: wheel({ deltaY: -5, ctrlKey: true }), sideways: 0 });
+  assert.deepEqual(act({ deltaX: 9, ctrlKey: true }), { factor: 1, sideways: 0 });
+});
+
+test('lines and pages move sideways in pixels', () => {
+  assert.equal(act({ deltaX: 3, deltaMode: LINES }).sideways, 99);
+  assert.equal(act({ deltaY: -3, deltaMode: LINES, shiftKey: true }).sideways, -99);
+  assert.equal(act({ deltaX: 1, deltaMode: PAGES }).sideways, 800);
+  assert.equal(act({ deltaY: 3, deltaMode: LINES }).factor, wheel({ deltaY: 99 }));
 });
 
 test('the point under the pointer stays in place', () => {

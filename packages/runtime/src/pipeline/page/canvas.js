@@ -2,7 +2,7 @@
 import { button, el, icon, setText, svg } from './dom.js';
 import { makeLanes, usedBy } from './layout.js';
 import { WORDS } from './text.js';
-import { inPixels, keepPoint, wheelFactor } from './zoom.js';
+import { keepPoint, wheelAction } from './zoom.js';
 
 const PER_LANE = 4;
 const MIN_FIT = 0.63;
@@ -15,6 +15,8 @@ const COLD = '#4b4842';
 const ROLE_LOOKS = { Reviewing: 'now', 'Waiting for you': 'now', Passed: 'good', 'Sent it back': 'bad', 'Did not pass': 'bad', Failed: 'bad' };
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });
+const pointer = (ev) => ({ x: ev.clientX, y: ev.clientY });
 
 /**
  * @param {{ view: HTMLElement, sizer: HTMLElement, world: HTMLElement, onPick: (id: string) => void, onLayout: () => void }} options
@@ -36,9 +38,9 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   /** The zoom a person chose; 0 fits the width. */
   let chosen = 0;
   let zoom = 1;
-  /** Where the last zoom wanted to scroll to. Browsers round it, and many small steps would add up. */
+  /** Where the view was last told to scroll to. Browsers round it, and many small steps would add up. */
   let exact = { x: 0, y: 0 };
-  /** What the mouse holds while it drags the background. */
+  /** While the mouse drags the background: its last place, and what it holds, from the start of what scrolls. */
   let held = null;
 
   function makeCard(id, info) {
@@ -232,12 +234,24 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     drawLines();
   }
 
-  /** Where the view is on the screen, how far it is scrolled, and where the pipeline starts in it. */
+  /** How far the view is scrolled, before the browser rounded it. */
+  function scrolled() {
+    const now = { x: view.scrollLeft, y: view.scrollTop };
+    return { x: Math.abs(exact.x - now.x) < 1 ? exact.x : now.x, y: Math.abs(exact.y - now.y) < 1 ? exact.y : now.y };
+  }
+
+  /** Scroll, and let a mouse that drags hold what is under it then. */
+  function scrollTo(place) {
+    exact = place;
+    view.scrollTo(place.x, place.y);
+    if (held) held.grip = add(held.mouse, scrolled());
+  }
+
+  /** Where the view is on the screen, and where the pipeline starts in what it scrolls. */
   function measure() {
     const frame = view.getBoundingClientRect();
     const inner = sizer.getBoundingClientRect();
-    const scroll = { x: view.scrollLeft, y: view.scrollTop };
-    return { frame: frame, scroll: scroll, offset: { x: inner.x - frame.x + scroll.x, y: inner.y - frame.y + scroll.y } };
+    return { frame: frame, offset: { x: inner.x - frame.x + view.scrollLeft, y: inner.y - frame.y + view.scrollTop } };
   }
 
   /**
@@ -253,17 +267,15 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     chosen = clamp(wanted, MIN_ZOOM, MAX_ZOOM);
     if (chosen === from && before === at) return;
     const old = measure();
+    const scroll = scrolled();
     scale();
     const now = measure();
     const place = (axis) => {
-      const scroll = Math.abs(exact[axis] - old.scroll[axis]) < 1 ? exact[axis] : old.scroll[axis];
-      const kept = keepPoint({ scroll: scroll, point: before[axis] - old.frame[axis], offset: old.offset[axis], from: from, to: zoom });
+      const kept = keepPoint({ scroll: scroll[axis], point: before[axis] - old.frame[axis], offset: old.offset[axis], from: from, to: zoom });
       // A pipeline that is narrower than the view is centred, so it starts somewhere else now.
       return kept + now.offset[axis] - old.offset[axis] + before[axis] - at[axis];
     };
-    exact = { x: place('x'), y: place('y') };
-    view.scrollTo(exact.x, exact.y);
-    if (held) held = { x: at.x + view.scrollLeft, y: at.y + view.scrollTop };
+    scrollTo({ x: place('x'), y: place('y') });
   }
 
   /** Zoom around the middle of the view. */
@@ -280,8 +292,12 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   // Dragging the background moves the view; a finger scrolls it anyway.
   view.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType !== 'mouse' || ev.button || ev.target.closest('button')) return;
-    held = { x: ev.clientX + view.scrollLeft, y: ev.clientY + view.scrollTop };
-    const move = (at) => view.scrollTo(held.x - at.clientX, held.y - at.clientY);
+    held = { mouse: pointer(ev), grip: add(pointer(ev), scrolled()) };
+    const move = (at) => {
+      held.mouse = pointer(at);
+      exact = { x: held.grip.x - at.clientX, y: held.grip.y - at.clientY };
+      view.scrollTo(exact.x, exact.y);
+    };
     const end = () => {
       held = null;
       view.classList.remove('dragging');
@@ -295,36 +311,39 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     addEventListener('pointercancel', end);
   });
 
-  const pointer = (ev) => ({ x: ev.clientX, y: ev.clientY });
+  // Pinches count in all of the stage: the buttons and the box of what goes on now lie over the pipeline.
+  const stage = view.parentElement;
+  /** A page that is zoomed in itself keeps its pinches, or nobody could zoom it out again. */
+  const isPageZoomed = () => visualViewport.scale > 1.01;
+  visualViewport.addEventListener('resize', () => stage.classList.toggle('page-zoomed', isPageZoomed()));
 
   // Safari tells of a pinch on a trackpad with events of its own, where others send a wheel event with Ctrl.
   let gestureScale = 0;
-  view.addEventListener('wheel', (ev) => {
-    // A scroll that began sideways stays one: the browser does not let the page take it over.
-    if (!ev.cancelable) return;
-    const factor = wheelFactor(ev);
-    // Mainly sideways: the browser scrolls. With Shift, not every system turns the scroll sideways itself.
-    const turn = ev.shiftKey && !ev.ctrlKey && !ev.deltaX;
-    if (factor === 1 && !turn && (ev.deltaX || ev.deltaY)) return;
+  stage.addEventListener('wheel', (ev) => {
+    if (!ev.cancelable || (ev.ctrlKey ? isPageZoomed() : !view.contains(ev.target))) return;
+    // Once the browser may scroll by itself, it does not let the page have the rest of that scroll.
     ev.preventDefault();
-    if (turn) view.scrollBy(inPixels(ev.deltaY, ev.deltaMode), 0);
-    if (factor !== 1 && !(ev.ctrlKey && gestureScale)) zoomTo(zoom * factor, pointer(ev));
+    const { factor, sideways } = wheelAction(ev);
+    if (sideways) {
+      const now = scrolled();
+      scrollTo({ x: now.x + sideways, y: now.y });
+    } else if (factor !== 1 && !(ev.ctrlKey && gestureScale)) zoomTo(zoom * factor, pointer(ev));
   }, { passive: false });
 
   // One finger scrolls, which the browser does. Two fingers zoom, and move what is between them.
   let fingers = null;
   let pinched = false;
   const findFingers = (ev) => {
-    const [a, b] = [...ev.touches].filter((touch) => view.contains(touch.target));
-    if (!b) return null;
+    const [a, b] = [...ev.touches].filter((touch) => stage.contains(touch.target));
+    if (!b || isPageZoomed()) return null;
     return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, apart: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) };
   };
-  view.addEventListener('touchstart', (ev) => {
+  stage.addEventListener('touchstart', (ev) => {
     fingers = findFingers(ev);
     pinched = Boolean(fingers);
     if (fingers && ev.cancelable) ev.preventDefault();
   }, { passive: false });
-  view.addEventListener('touchmove', (ev) => {
+  stage.addEventListener('touchmove', (ev) => {
     const now = findFingers(ev);
     if (!now || !fingers) return;
     // When one finger was scrolling already, the browser goes on with that and moves the view itself.
@@ -333,25 +352,27 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     fingers = now;
   }, { passive: false });
   for (const name of ['touchend', 'touchcancel']) {
-    view.addEventListener(name, (ev) => {
+    stage.addEventListener(name, (ev) => {
       fingers = findFingers(ev);
-      // The last finger of a pinch does not press the card under it.
+      // The last finger of a pinch does not press what is under it.
       if (pinched && ev.cancelable) ev.preventDefault();
     });
   }
 
-  // On a phone Safari sends these as well, for the fingers handled above.
-  view.addEventListener('gesturestart', (ev) => {
+  stage.addEventListener('gesturestart', (ev) => {
+    if (isPageZoomed()) return;
     ev.preventDefault();
-    gestureScale = pinched ? 0 : ev.scale;
+    gestureScale = ev.scale;
   });
-  view.addEventListener('gesturechange', (ev) => {
+  stage.addEventListener('gesturechange', (ev) => {
+    if (isPageZoomed()) return;
     ev.preventDefault();
-    if (!gestureScale) return;
+    // On a phone Safari sends these as well, for the fingers handled above.
+    if (!gestureScale || fingers) return;
     zoomTo(zoom * ev.scale / gestureScale, pointer(ev));
     gestureScale = ev.scale;
   });
-  view.addEventListener('gestureend', () => { gestureScale = 0; });
+  stage.addEventListener('gestureend', () => { gestureScale = 0; });
 
   return {
     /**

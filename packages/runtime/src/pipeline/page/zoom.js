@@ -28,6 +28,18 @@ export function wheelFactor({ deltaMode, deltaX, deltaY, ctrlKey, shiftKey }) {
 }
 
 /**
+ * What one wheel event does: zoom by `factor`, or move `sideways` by some pixels.
+ * @param {{ deltaMode: number, deltaX: number, deltaY: number, ctrlKey: boolean, shiftKey: boolean }} event
+ */
+export function wheelAction({ deltaMode, deltaX, deltaY, ctrlKey, shiftKey }) {
+  const factor = wheelFactor({ deltaMode, deltaX, deltaY, ctrlKey, shiftKey });
+  const isWide = Math.abs(deltaX) > Math.abs(deltaY);
+  if (ctrlKey || !(shiftKey || isWide)) return { factor: factor, sideways: 0 };
+  // With Shift, some systems turn the scroll sideways themselves and others do not.
+  return { factor: factor, sideways: inPixels(isWide ? deltaX : deltaY, deltaMode) };
+}
+
+/**
  * Where to scroll to along one axis, so that what is at `point` stays there.
  * @param {{ scroll: number, point: number, offset: number, from: number, to: number }} place
  *   `point` is measured from the edge of the view, and `offset` is where the pipeline
