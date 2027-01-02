@@ -1,35 +1,115 @@
 import { readFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { z } from 'zod';
 import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
+import { DRAFT } from './draft.mjs';
+import { EXAMPLES } from './examples.mjs';
+import { KINDS } from './load.mjs';
 
-const pageHtml = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
+const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
+const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
 
 /** Files safe to open in the browser; anything else a step wrote only downloads. */
 const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.wav', '.m4a']);
 
 /** Status of the errors the pipeline runner throws, by their code. */
-const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409, stale_question: 409 };
+const RUNNER_ERRORS = {
+  invalid_input: 400, unknown_run: 404, unknown_step: 404, unknown_version: 404,
+  not_failed: 409, not_waiting: 409, stale_question: 409, run_busy: 409, not_running: 409, needs_earlier: 409, nothing_changed: 409,
+};
+
+/** The same for the errors of edits. */
+const EDIT_ERRORS = {
+  not_valid: 400, unknown_pipeline: 404, unknown_agent: 404, unknown_skill: 404,
+  file_changed: 409, name_taken: 409, edit_by_hand: 409, not_writable: 409, undo_gone: 409, stopping: 503,
+  draft_busy: 409, draft_stopped: 409, draft_failed: 502,
+};
 
 /** @param {unknown} value */
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** @param {import('./load.mjs').Project} project */
-function describe(project) {
+/**
+ * @param {import('./load.mjs').Project} project
+ * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} live
+ */
+function describe(project, live) {
   return {
     name: project.name,
-    agents: [...project.agents.keys()],
-    pipelines: [...project.pipelines.values()].map(({ name, description, input, steps }) => ({
+    agents: [...project.agents].map(([name, agent]) => ({
       name,
-      description,
-      input,
-      steps: steps.map((step) => ({ id: step.id, agent: step.agent, kind: step.kind, name: step.name })),
+      about: agent.identity,
+      version: agent.version,
+      model: String(agent.meta.brains.maker),
+      web: agent.meta.web === true,
+      skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
+      workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
+    pipelines: [...project.pipelines.values()],
+    versions: Object.fromEntries([...project.pipelines.keys()].map((name) => [name, project.sources.get(name)?.version])),
+    problems: live.problems,
+    undo: live.newest,
+    examples: EXAMPLES.map(({ name, description }) => ({ name, description })),
   };
+}
+
+const text = z.string();
+const WEB = z.boolean().optional();
+const CHANGE = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('info'),
+    description: text.optional(),
+    output: text.optional(),
+    input: z.array(z.strictObject({ name: text, label: text, was: text.optional() })).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('step'),
+    id: text.nullable(),
+    after: text.nullable().optional(),
+    step: z.strictObject({
+      id: text,
+      agent: text,
+      kind: z.enum(KINDS),
+      name: text.nullable().optional(),
+      input: z.unknown(),
+      files: z.array(text).optional(),
+      beside: z.boolean().optional(),
+      mayAsk: z.boolean().optional(),
+      backTo: text.optional(),
+      tries: z.number().optional(),
+      stage: text.optional(),
+      icon: text.optional(),
+      summary: text.optional(),
+    }),
+  }),
+  z.strictObject({ type: z.literal('copy-step'), id: text }),
+  z.strictObject({ type: z.literal('remove-step'), id: text }),
+]);
+
+/**
+ * @param {unknown} value
+ * @returns {import('./edit-text.mjs').Change}
+ */
+function readChange(value) {
+  return readAs(CHANGE, 'change', value);
+}
+
+/**
+ * @param {import('zod').ZodType} schema
+ * @param {string} name
+ * @param {unknown} value
+ * @returns {any}
+ */
+function readAs(schema, name, value) {
+  const read = schema.safeParse(value);
+  if (read.success) return read.data;
+  const [issue] = read.error.issues;
+  throw Object.assign(new Error(`${[name, ...issue.path].join('.')}: ${issue.message}`), { code: 'not_valid' });
 }
 
 /** @param {import('express').Response} res */
@@ -43,13 +123,15 @@ function sendExpired(res) {
  * being JSON, which a page of another website cannot send here.
  * @param {object} options
  * @param {import('./load.mjs').Project} options.project
+ * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} options.live
+ * @param {ReturnType<typeof import('./draft.mjs').createDrafter>} options.drafter
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, agents, runner, pulse, log }) {
+export function createProjectServer({ project, live, drafter, agents, runner, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -115,8 +197,106 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
     res.status(200).type('html').send(pageHtml);
   });
 
+  app.use('/page', express.static(PAGE_DIR, { index: false, redirect: false }));
+
   app.get('/api/project', (_req, res) => {
-    res.status(200).json(describe(project));
+    res.status(200).json(describe(project, live));
+  });
+
+  /**
+   * @param {import('express').Request} req
+   * @param {string[]} names
+   * @returns {string[]} The values of these keys of the body, which must be text.
+   */
+  function texts(req, ...names) {
+    return names.map((name) => {
+      const value = req.body?.[name];
+      if (typeof value !== 'string') throw Object.assign(new Error(`${name} must be text`), { code: 'not_valid' });
+      return value;
+    });
+  }
+
+  /**
+   * @param {import('express').Response} res
+   * @param {object} [more]
+   */
+  function sendEdited(res, more) {
+    res.status(200).json({ ok: true, ...more, project: describe(project, live) });
+  }
+
+  app.post('/api/pipelines', async (req, res) => {
+    const { name = null, copyOf } = req.body ?? {};
+    if (copyOf !== undefined) texts(req, 'copyOf');
+    const made = await live.addPipeline(name, copyOf);
+    sendEdited(res, { name: made.name });
+  });
+
+  app.post('/api/pipelines/:name/change', async (req, res) => {
+    const [version] = texts(req, 'version');
+    const change = readChange(req.body.change);
+    await live.changePipeline(req.params.name, version, change);
+    sendEdited(res);
+  });
+
+  app.post('/api/pipelines/:name/delete', async (req, res) => {
+    const [version] = texts(req, 'version');
+    await live.removePipeline(req.params.name, version);
+    sendEdited(res);
+  });
+
+  app.post('/api/agents', async (req, res) => {
+    const [name, text] = texts(req, 'name', 'text');
+    await live.addAgent(name, text, readAs(WEB, 'web', req.body.web));
+    sendEdited(res);
+  });
+
+  app.post('/api/agents/:name/text', async (req, res) => {
+    const [version, text] = texts(req, 'version', 'text');
+    await live.changeText(req.params.name, null, version, text, readAs(WEB, 'web', req.body.web));
+    sendEdited(res);
+  });
+
+  app.post('/api/agents/:name/skills/:skill/text', async (req, res) => {
+    const [version, text] = texts(req, 'version', 'text');
+    await live.changeText(req.params.name, req.params.skill, version, text);
+    sendEdited(res);
+  });
+
+  // Costs money, except for an example. Saves nothing.
+  app.post('/api/drafts', async (req, res) => {
+    const { example, previous, notes } = req.body ?? {};
+    if (example !== undefined) {
+      const found = EXAMPLES.find(({ name }) => name === example);
+      if (!found) {
+        sendError(res, 404, 'unknown_example', `unknown example: ${example}`);
+        return;
+      }
+      res.status(200).json({ draft: drafter.fit(found), costUsd: 0 });
+      return;
+    }
+    const [job] = texts(req, 'text');
+    if (job.trim() === '' || (notes !== undefined && typeof notes !== 'string')) {
+      sendError(res, 400, 'invalid_body', 'text must say what the pipeline is for');
+      return;
+    }
+    // Nobody waits for it any more once the page has gone.
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const made = await drafter.ask(
+      { text: job, previous: previous === undefined ? undefined : readAs(DRAFT, 'previous', previous), notes },
+      gone.signal,
+    );
+    res.status(200).json(made);
+  });
+
+  app.post('/api/drafts/save', async (req, res) => {
+    const made = await live.addDraft(readAs(DRAFT, 'draft', req.body?.draft));
+    sendEdited(res, { name: made.name });
+  });
+
+  app.post('/api/edits/:id/undo', async (req, res) => {
+    await live.undo(req.params.id);
+    sendEdited(res);
   });
 
   app.post('/api/pipelines/:name/runs', (req, res) => {
@@ -151,7 +331,7 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
    * Pass a reply on to the step that waits for this kind of it.
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @param {'signoff' | 'input'} kind
+   * @param {'signoff' | 'input' | 'approval'} kind
    * @param {unknown} value
    */
   function reply(req, res, kind, value) {
@@ -162,8 +342,11 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
     }
     const run = findRun(req, res);
     if (!run) return;
-    if (!run.steps.some((step) => step.status === 'waiting' && step.waiting?.kind === kind)) {
-      sendError(res, 409, 'not_waiting', `the run is not waiting for ${kind === 'input' ? 'an answer' : 'a sign-off'}`);
+    const waiting = run.steps.filter((step) => step.status === 'waiting');
+    const asked = waiting.find((step) => step.waiting?.id === questionId);
+    // An unknown id is left to the runner, which says that the question is another one now.
+    if (asked ? asked.waiting?.kind !== kind : !waiting.some((step) => step.waiting?.kind === kind)) {
+      sendError(res, 409, 'not_waiting', `the run is not waiting for ${{ input: 'an answer', signoff: 'a sign-off', approval: 'an approval' }[kind]}`);
       return;
     }
     runner.answer(run.id, value, questionId);
@@ -186,6 +369,62 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
       return;
     }
     reply(req, res, 'input', value);
+  });
+
+  app.post('/api/pipeline-runs/:id/approval', (req, res) => {
+    const { decision, note = '' } = req.body ?? {};
+    if ((decision !== 'approved' && decision !== 'back') || typeof note !== 'string') {
+      sendError(res, 400, 'invalid_body', 'decision must be "approved" or "back", and note must be text');
+      return;
+    }
+    reply(req, res, 'approval', { decision, note: note.trim() });
+  });
+
+  app.post('/api/pipeline-runs/:id/stop', (req, res) => {
+    runner.cancel(req.params.id);
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/rerun', (req, res) => {
+    const { step, mode } = req.body ?? {};
+    if (!['only', 'onward', 'changed'].includes(mode) || (mode !== 'changed' && typeof step !== 'string')) {
+      sendError(res, 400, 'invalid_body', 'mode must be "only" or "onward" with a step, or "changed"');
+      return;
+    }
+    runner.rerun(req.params.id, { step, mode });
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/update', (req, res) => {
+    const run = findRun(req, res);
+    if (!run) return;
+    const pipeline = project.pipelines.get(run.pipeline);
+    if (!pipeline) {
+      sendError(res, 404, 'unknown_pipeline', `unknown pipeline: ${run.pipeline}`);
+      return;
+    }
+    runner.update(run.id, pipeline);
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/output', (req, res) => {
+    const { value } = req.body ?? {};
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+      sendError(res, 400, 'invalid_body', 'value must not be empty');
+      return;
+    }
+    runner.setOutput(req.params.id, req.params.step, value);
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/version', (req, res) => {
+    runner.useVersion(req.params.id, req.params.step, Number(req.body?.version));
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/accept', (req, res) => {
+    runner.accept(req.params.id, req.params.step);
+    res.status(202).json({ ok: true });
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/events', (req, res) => {
@@ -239,6 +478,10 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
     }
     // An agent that stopped waiting just now says so only in the message.
     const code = err?.message === 'not_waiting' ? 'not_waiting' : err?.code;
+    if (Object.hasOwn(EDIT_ERRORS, code)) {
+      res.status(EDIT_ERRORS[code]).json({ error: code, message: err.message, problems: err.problems ?? [err.message] });
+      return;
+    }
     if (Object.hasOwn(RUNNER_ERRORS, code)) {
       sendError(res, RUNNER_ERRORS[code], code, err.message);
       return;

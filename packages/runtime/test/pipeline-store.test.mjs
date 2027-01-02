@@ -20,20 +20,20 @@ const version = (file) => withDb(file, (db) => db.prepare('PRAGMA user_version')
 test('the database gets a version, also one from before there was any', async () => {
   const file = path.join(await tempDir(), 'pipeotter.db');
   openPipelineStore(file).close();
-  assert.equal(version(file), 1);
+  assert.equal(version(file), 2);
 
   withDb(file, (db) => db.exec('PRAGMA user_version = 0'));
   openPipelineStore(file).close();
-  assert.equal(version(file), 1);
+  assert.equal(version(file), 2);
 });
 
 test('a database of a newer version is refused and left alone', async () => {
   const file = path.join(await tempDir(), 'pipeotter.db');
-  withDb(file, (db) => db.exec('PRAGMA user_version = 2'));
+  withDb(file, (db) => db.exec('PRAGMA user_version = 3'));
 
   assert.throws(() => openPipelineStore(file), {
-    message: `${file} was made by a newer Pipeotter (version 2, this one knows 1). Update Pipeotter to open it.`,
+    message: `${file} was made by a newer Pipeotter (version 3, this one knows 2). Update Pipeotter to open it.`,
   });
-  assert.equal(version(file), 2);
+  assert.equal(version(file), 3);
   assert.deepEqual(withDb(file, (db) => db.prepare('SELECT name FROM sqlite_master').all()), []);
 });

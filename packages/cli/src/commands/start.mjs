@@ -22,6 +22,14 @@ export async function startCommand(dir) {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  // `pipeotter dev` says so when only text was changed, and goes away with its channel.
+  if (process.send && 'reload' in started) {
+    process.on('message', (message) => {
+      if (message !== 'reload') return;
+      started.reload().catch((err) => console.error(err instanceof Error ? err.message : String(err)));
+    });
+    process.on('disconnect', shutdown);
+  }
 }
 
 /** @param {string} dir */

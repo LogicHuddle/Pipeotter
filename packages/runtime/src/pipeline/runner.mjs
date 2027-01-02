@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { copyStepFiles } from './files.mjs';
 import { sumUsage } from './store.mjs';
-import { fill } from './template.mjs';
+import { fill, findRefs } from './template.mjs';
 
 /**
  * @typedef {import('./load.mjs').Pipeline} Pipeline
@@ -21,20 +21,31 @@ import { fill } from './template.mjs';
  */
 
 /**
- * @typedef {Object} Watch The agent run being waited for.
+ * @typedef {Object} Watch The agent run a step is waiting for.
  * @property {PipelineRun} run
  * @property {StepRun} step
  * @property {RunningAgent} agent
  * @property {import('./store.mjs').Usage} earlier Usage of the step's earlier attempts.
  * @property {(ended: AgentRun) => void} resolve
+ * @property {ReturnType<typeof setTimeout>} [saveAgain]
+ */
+
+/**
+ * @typedef {Object} Active The run being worked on.
+ * @property {PipelineRun} run
+ * @property {boolean} cancelled
+ * @property {Map<string, Watch>} watches By agent run.
+ * @property {Map<string, (value: unknown) => void>} asked Questions of the pipeline itself, by id.
  */
 
 /** @typedef {{ code: string, message: string }} RunError */
 
 const SAVE_AGAIN_MS = 1000;
+/** Statuses of a run that nothing works on. */
+const ENDED = new Set(['done', 'failed', 'stopped']);
 
 /**
- * @param {'invalid_input' | 'not_failed' | 'not_waiting' | 'stale_question' | 'unknown_run'} code
+ * @param {string} code
  * @param {string} message
  */
 function codedError(code, message) {
@@ -127,10 +138,110 @@ function withId(asked, known) {
   return { ...asked, id: randomUUID() };
 }
 
+/** What is added to the text of a check. */
+const CHECK_RULE = 'Check this and change nothing. The first line of your answer must be exactly PASS or FAIL. Then give short reasons, and for FAIL say what has to change.';
+const ASK_RULE = 'If something essential is missing and you cannot do this properly, do not make it up. Then the first line of your answer must be exactly NEEDS INPUT, followed by a short question to the person.';
+const MAX_VERSIONS = 10;
+
+/**
+ * The earlier steps whose output or files a step uses.
+ * @param {Step} step
+ * @returns {Set<string>}
+ */
+function usedSteps(step) {
+  const refs = findRefs(step.input).map((ref) => ref.split('.'));
+  return new Set([...step.files, ...refs.filter(([root]) => root === 'steps').map(([, id]) => id)]);
+}
+
+/**
+ * These steps and all that use them, directly or through others.
+ * @param {Step[]} steps
+ * @param {Iterable<string>} ids
+ */
+function withUsers(steps, ids) {
+  const found = new Set(ids);
+  for (const step of steps) if ([...usedSteps(step)].some((id) => found.has(id))) found.add(step.id);
+  return found;
+}
+
+/**
+ * Steps in the groups that run side by side.
+ * @param {Step[]} steps
+ * @returns {number[][]} Their places.
+ */
+function columnsOf(steps) {
+  /** @type {number[][]} */
+  const columns = [];
+  for (const [index, step] of steps.entries()) {
+    if (step.beside && columns.length > 0) columns[columns.length - 1].push(index);
+    else columns.push([index]);
+  }
+  return columns;
+}
+
+/**
+ * What a step works from, to tell later whether that has changed.
+ * @param {PipelineRun} run
+ * @param {Step} definition
+ * @param {ReturnType<typeof outputs>} scope
+ */
+function basisOf(run, definition, scope) {
+  try {
+    const files = run.steps.filter((step) => definition.files.includes(step.id)).map((step) => step.runId);
+    return createHash('sha256').update(JSON.stringify([fill(definition.input, scope), files])).digest('hex');
+  } catch {
+    return null; // Something it uses has no output now.
+  }
+}
+
+/** @param {PipelineRun} run */
+function outputs(run) {
+  const done = run.steps.filter((step) => step.status === 'done');
+  return {
+    input: run.input,
+    steps: Object.fromEntries(done.map((step) => [step.id, { output: step.output }])),
+  };
+}
+
+/**
+ * The text an agent gets, with what was said since about its earlier tries.
+ * @param {Step} definition
+ * @param {StepRun} step
+ * @param {string} text
+ */
+function promptFor(definition, step, text) {
+  const parts = [text];
+  for (const { question, answer } of step.talk ?? []) {
+    parts.push(`You asked:\n${question}\n\nThe person answered:\n${answer}`);
+  }
+  if (step.note) {
+    parts.push(
+      `Your previous answer was:\n${asPrompt(step.note.previous ?? '')}`,
+      `It was sent back with these notes:\n${step.note.text}`,
+      'Fix those points and keep what already worked. Return only the new version.',
+    );
+  }
+  if (definition.kind === 'check') parts.push(CHECK_RULE);
+  if (definition.mayAsk) parts.push(ASK_RULE);
+  return parts.join('\n\n');
+}
+
+/**
+ * Keep the output a step has now among its versions.
+ * @param {StepRun} step
+ * @param {'run' | 'you'} by
+ * @param {string} at
+ */
+function addVersion(step, by, at) {
+  step.versions = [...(step.versions ?? []), { at, by, output: step.output, runId: step.runId }].slice(-MAX_VERSIONS);
+  step.version = step.versions.length - 1;
+}
+
 /**
  * Run pipelines one at a time and their steps in order, one agent run per
- * step. Every change is saved before it is acted on, so `resume()` can go on
- * after a restart without paying for an agent run twice.
+ * step. Steps marked as `beside` run together with the one before them. Every
+ * change is saved before it is acted on, so `resume()` can go on after a
+ * restart without paying for an agent run twice.
  * @param {{ agents: Map<string, RunningAgent>, store: import('./store.mjs').PipelineStore, log?: import('../store/runs.mjs').Logger }} options
  */
 export function createPipelineRunner({ agents, store, log }) {
@@ -139,20 +250,20 @@ export function createPipelineRunner({ agents, store, log }) {
   /** @type {string[]} Ids of the runs to work on next. */
   const queue = [];
   /** @type {string | null} */
+  let activeId = null;
+  /** @type {Active | null} */
   let active = null;
-  /** @type {Watch | null} */
-  let watch = null;
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let saveAgain;
   let stopped = false;
 
-  for (const { runs } of agents.values()) {
+  /** @param {RunningAgent} agent */
+  function follow({ runs }) {
     runs.on('update', observe);
     runs.on('emit', (event) => {
-      if (!watch || watch.step.runId !== event.runId) return;
-      tell('event', { runId: watch.run.id, stepId: watch.step.id, event });
+      const watch = active?.watches.get(event.runId);
+      if (watch) tell('event', { runId: watch.run.id, stepId: watch.step.id, event });
     });
   }
+  for (const agent of agents.values()) follow(agent);
 
   /**
    * @param {'update' | 'event'} type
@@ -176,6 +287,12 @@ export function createPipelineRunner({ agents, store, log }) {
   /** @param {PipelineRun} run */
   function save(run) {
     run.updatedAt = now();
+    const scope = outputs(run);
+    run.steps.forEach((step, index) => {
+      // Runs of earlier versions have no basis to compare with.
+      step.changed = step.status === 'done' && Boolean(step.basis)
+        && basisOf(run, run.definition.steps[index], scope) !== step.basis;
+    });
     store.save(run);
     tell('update', store.get(run.id));
   }
@@ -195,31 +312,57 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   /**
+   * A run nothing works on, so that it may be changed.
+   * @param {string} id
+   */
+  function getEnded(id) {
+    const run = getRun(id);
+    if (!ENDED.has(run.status) || id === activeId) throw codedError('run_busy', 'the run is still going on. Stop it first');
+    return run;
+  }
+
+  /**
+   * @param {PipelineRun} run
+   * @param {string} stepId
+   */
+  function getStep(run, stepId) {
+    const index = run.steps.findIndex((step) => step.id === stepId);
+    if (index < 0) throw codedError('unknown_step', `unknown step: ${stepId}`);
+    return { step: run.steps[index], definition: run.definition.steps[index], index };
+  }
+
+  /** What a run with steps at work is doing. @param {PipelineRun} run */
+  function statusOf(run) {
+    return run.steps.some((step) => step.status === 'waiting') ? 'waiting' : 'running';
+  }
+
+  /**
    * Take in the state of an agent run. Never throws: agents call it from
    * inside their queue.
    * @param {AgentRun | null} agentRun
    */
   function observe(agentRun) {
-    if (!watch || !agentRun || agentRun.id !== watch.step.runId) return;
+    const watch = agentRun && active?.watches.get(agentRun.id);
+    if (!watch) return;
     const { run, step, earlier, resolve } = watch;
-    clearTimeout(saveAgain);
+    clearTimeout(watch.saveAgain);
     step.usage = sumUsage([earlier, agentRun.usage]);
     if (['done', 'failed', 'paused'].includes(agentRun.status)) {
-      watch = null;
+      active?.watches.delete(agentRun.id);
       resolve(agentRun);
       return;
     }
     step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
     step.waiting = withId(agentRun.waiting, step.waiting);
-    run.status = step.status;
+    run.status = statusOf(run);
     try {
       save(run);
     } catch (err) {
       // The agent run goes on, so keep following it. One that waits sends no
       // further update, and its question has to be seen: do not rely on one.
       log?.warn?.('pipeline run not saved', { runId: run.id, message: errorMessage(err) });
-      saveAgain = setTimeout(() => observe(agentRun), SAVE_AGAIN_MS);
-      saveAgain.unref();
+      watch.saveAgain = setTimeout(() => observe(agentRun), SAVE_AGAIN_MS);
+      watch.saveAgain.unref();
     }
   }
 
@@ -229,24 +372,9 @@ export function createPipelineRunner({ agents, store, log }) {
    * @param {StepRun} [step]
    */
   function fail(run, error, step) {
-    if (step) {
-      step.status = 'failed';
-      step.error = error;
-      step.waiting = null;
-      step.finishedAt = now();
-    }
     run.status = 'failed';
     run.error = { ...error, message: `${step ? `step "${step.id}"` : 'output'}: ${error.message}` };
     save(run);
-  }
-
-  /** @param {PipelineRun} run */
-  function scope(run) {
-    const done = run.steps.filter((step) => step.status === 'done');
-    return {
-      input: run.input,
-      steps: Object.fromEntries(done.map((step) => [step.id, { output: step.output }])),
-    };
   }
 
   /**
@@ -266,22 +394,25 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   /**
-   * Run one step, or go on with it after a restart.
-   * @param {PipelineRun} run
+   * Have the step's agent do its work, or go on with it after a restart.
+   * @param {Active} going
    * @param {StepRun} step
    * @param {Step} definition
    * @returns {Promise<AgentRun | null>} The ended agent run; null once stopped.
    */
-  async function runStep(run, step, definition) {
+  async function runAgent(going, step, definition) {
+    const { run } = going;
     step.startedAt ??= now();
     const agent = getAgent(step.agent);
     if (!step.runId) {
-      const filled = fill(definition.input, scope(run));
-      step.input = step.kind === 'workflow' ? filled : asPrompt(filled);
+      const scope = outputs(run);
+      const filled = fill(definition.input, scope);
+      step.input = step.kind === 'workflow' ? filled : promptFor(definition, step, asPrompt(filled));
+      step.basis = basisOf(run, definition, scope);
       step.runId = randomUUID();
       step.attempts.push(step.runId);
       step.status = 'running';
-      run.status = 'running';
+      run.status = statusOf(run);
       save(run);
     }
     const runId = step.runId;
@@ -290,61 +421,218 @@ export function createPipelineRunner({ agents, store, log }) {
     if (isNew && definition.files.length > 0) {
       await copyFiles(run, definition, path.join(agent.benchRoot, 'jobs', runId));
     }
-    if (stopped) return null;
+    if (stopped || going.cancelled) return null;
 
     const earlier = step.attempts
       .filter((id) => id !== runId)
       .flatMap((id) => agent.runs.get(id)?.usage ?? []);
     return new Promise((resolve) => {
-      watch = { run, step, agent, earlier: sumUsage(earlier), resolve };
+      going.watches.set(runId, { run, step, agent, earlier: sumUsage(earlier), resolve });
       if (isNew) {
         agent.runs.submit({
           id: runId,
           source: 'pipeline',
-          kind: step.kind === 'ask' ? 'chat' : step.kind,
+          kind: step.kind === 'ask' || step.kind === 'check' ? 'chat' : step.kind,
           name: step.name,
           input: step.kind === 'workflow' ? step.input : { text: step.input },
         });
       }
       // After a restart the agent run may have moved on before anyone listened,
       // maybe to another question that reads the same.
-      step.waiting = null;
+      if (step.waiting?.kind !== 'input' || !definition.mayAsk) step.waiting = null;
       observe(agent.runs.get(runId));
     });
   }
 
   /**
-   * Work on one run until it ends or the runner stops.
-   * @param {PipelineRun} run
+   * Ask the person something that no agent run is waiting for.
+   * @param {Active} going
+   * @param {StepRun} step
+   * @param {{ kind: string, question: string, payload: * }} question
+   * @returns {Promise<*>} Null once stopped.
    */
-  async function drive(run) {
-    for (const [index, step] of run.steps.entries()) {
-      if (step.status === 'done') continue;
-      /** @type {AgentRun | null} */
-      let ended;
-      try {
-        ended = await runStep(run, step, run.definition.steps[index]);
-      } catch (err) {
-        watch = null;
-        if (!stopped) fail(run, stepFailed(err), step);
-        return;
-      }
-      if (!ended || stopped) return;
-      if (ended.status !== 'done') {
-        fail(run, ended.error ?? stepFailed(`agent run ${ended.status}`), step);
-        return;
-      }
-      step.status = 'done';
-      step.output = (step.kind === 'workflow' ? ended.output : ended.output?.answer) ?? null;
-      step.waiting = null;
-      step.finishedAt = now();
-      run.status = 'running';
-      save(run);
-      if (stopped) return;
+  function askPerson(going, step, question) {
+    step.waiting = withId(question, step.waiting);
+    step.status = 'waiting';
+    going.run.status = 'waiting';
+    const id = String(step.waiting?.id);
+    save(going.run);
+    return new Promise((resolve) => {
+      going.asked.set(id, (value) => {
+        going.asked.delete(id);
+        resolve(value);
+      });
+    });
+  }
+
+  /**
+   * Work on a step until it has an output.
+   * @param {Active} going
+   * @param {StepRun} step
+   * @param {Step} definition
+   * @returns {Promise<{ output: unknown } | { error: RunError, output?: unknown } | { back: string, output: unknown } | null>}
+   *   Null once stopped; `back` has the notes with which earlier work is to be done again.
+   */
+  async function runStep(going, step, definition) {
+    const { run } = going;
+    if (definition.kind === 'approve') {
+      step.startedAt ??= now();
+      const scope = outputs(run);
+      const value = fill(definition.input, scope);
+      step.input = value;
+      step.basis = basisOf(run, definition, scope);
+      const answer = await askPerson(going, step, {
+        kind: 'approval',
+        question: 'Is this good to go on?',
+        payload: { value, backTo: definition.backTo ?? null },
+      });
+      if (!answer) return null;
+      if (answer.decision === 'approved') return { output: value };
+      const note = answer.note || 'This was not approved.';
+      if (definition.backTo) return { back: note, output: null };
+      return { error: { code: 'not_approved', message: note } };
     }
 
+    for (;;) {
+      const ended = await runAgent(going, step, definition);
+      if (!ended || stopped || (going.cancelled && ended.status !== 'done')) return null;
+      if (ended.status !== 'done') return { error: ended.error ?? stepFailed(`agent run ${ended.status}`) };
+      const output = (step.kind === 'workflow' ? ended.output : ended.output?.answer) ?? null;
+      const text = typeof output === 'string' ? output : '';
+
+      const need = definition.mayAsk && /^\W*NEEDS INPUT\b\W*([\s\S]*)/.exec(text);
+      if (need) {
+        if (going.cancelled) return null;
+        const question = need[1].trim() || 'What else should the agent know?';
+        const answer = await askPerson(going, step, { kind: 'input', question, payload: {} });
+        if (answer === null) return null;
+        step.talk = [...(step.talk ?? []), { question, answer: asPrompt(answer) }];
+        Object.assign(step, { runId: null, waiting: null, status: 'running' });
+        continue;
+      }
+      if (definition.kind !== 'check') return { output };
+
+      const verdict = /^\W*(PASS|FAIL)\b/i.exec(text)?.[1].toUpperCase();
+      if (verdict === 'PASS') return { output };
+      const reasons = text.replace(/^\W*FAIL\b\W*/i, '').trim() || 'No reasons were given.';
+      if (!verdict) return { output, error: { code: 'check_failed', message: 'the check did not say PASS or FAIL' } };
+      if (definition.backTo && (step.sentBack ?? 0) < (definition.tries ?? 1)) return { back: reasons, output };
+      return { output, error: { code: 'check_failed', message: `did not pass. ${reasons}` } };
+    }
+  }
+
+  /**
+   * Have earlier steps done again because a check or a person sent them back.
+   * @param {PipelineRun} run
+   * @param {number} from Place of the step that sends back.
+   * @param {string} text
+   */
+  function sendBack(run, from, text) {
+    const definition = run.definition.steps[from];
+    const target = getStep(run, String(definition.backTo));
+    const again = withUsers(run.definition.steps, [target.step.id]);
+    const note = { text, previous: target.step.output, from: definition.id };
+    run.steps.forEach((step, index) => {
+      if (index === from || (index >= target.index && index < from && again.has(step.id))) reset(step);
+    });
+    target.step.note = note;
+    run.steps[from].sentBack = (run.steps[from].sentBack ?? 0) + 1;
+  }
+
+  /**
+   * Make a step ready to run from its beginning. Its versions and cost stay.
+   * @param {StepRun} step
+   */
+  function reset(step) {
+    Object.assign(step, {
+      status: 'pending', runId: null, input: null, output: null, error: null, waiting: null,
+      note: null, talk: [], hold: false, startedAt: null, finishedAt: null,
+    });
+  }
+
+  /**
+   * Run one step to its end. Never rejects, so that the steps beside it are
+   * followed to theirs.
+   * @param {Active} going
+   * @param {number} index
+   * @returns {Promise<{ back?: string, error?: RunError, unsaved?: unknown, index: number }>}
+   */
+  async function finishStep(going, index) {
+    const { run } = going;
+    const step = run.steps[index];
+    /** @type {Awaited<ReturnType<typeof runStep>>} */
+    let result;
     try {
-      run.output = fill(run.definition.output, scope(run));
+      result = await runStep(going, step, run.definition.steps[index]);
+    } catch (err) {
+      going.watches.delete(String(step.runId));
+      result = { error: stepFailed(err) };
+    }
+    if (!result || stopped) return { index };
+    step.waiting = null;
+    step.finishedAt = now();
+    step.output = result.output ?? null;
+    if ('error' in result && result.error) {
+      step.status = 'failed';
+      step.error = result.error;
+      return { index, error: result.error };
+    }
+    step.status = 'done';
+    // An approval that sends back has made nothing.
+    if (!('back' in result) || step.output !== null) addVersion(step, 'run', step.finishedAt);
+    if ('back' in result) return { index, back: result.back };
+    try {
+      run.status = statusOf(run);
+      save(run);
+    } catch (err) {
+      return { index, unsaved: err };
+    }
+    return { index };
+  }
+
+  /**
+   * Work on one run until it ends or the runner stops.
+   * @param {Active} going
+   */
+  async function drive(going) {
+    const { run } = going;
+    const columns = columnsOf(run.definition.steps);
+    const isOpen = (/** @type {number} */ index) => run.steps[index].status !== 'done' && !run.steps[index].hold;
+    for (;;) {
+      const column = columns.find((places) => places.some(isOpen));
+      if (!column) break;
+      const ended = await Promise.all(column.filter(isOpen).map((index) => finishStep(going, index)));
+      if (stopped) return;
+      const unsaved = ended.find((item) => item.unsaved);
+      if (unsaved) throw unsaved.unsaved;
+      if (going.cancelled) {
+        for (const step of run.steps) {
+          if (step.status === 'running' || step.status === 'waiting') Object.assign(step, { status: 'stopped', waiting: null, finishedAt: now() });
+        }
+        run.status = 'stopped';
+        save(run);
+        return;
+      }
+      const failed = ended.find((item) => item.error);
+      if (failed) {
+        fail(run, /** @type {RunError} */ (failed.error), run.steps[failed.index]);
+        return;
+      }
+      const back = ended.filter((item) => item.back !== undefined);
+      for (const { index, back: text } of back) sendBack(run, index, String(text));
+      if (back.length > 0) {
+        run.status = 'running';
+        save(run);
+      }
+    }
+
+    if (run.steps.some((step) => step.status !== 'done')) {
+      run.status = 'stopped'; // Only some of its steps were asked for.
+      save(run);
+      return;
+    }
+    try {
+      run.output = fill(run.definition.output, outputs(run));
     } catch (err) {
       fail(run, stepFailed(err));
       return;
@@ -364,7 +652,8 @@ export function createPipelineRunner({ agents, store, log }) {
     let run;
     try {
       run = getRun(id);
-      await drive(run);
+      active = { run, cancelled: false, watches: new Map(), asked: new Map() };
+      await drive(active);
     } catch (err) {
       if (stopped) return;
       try {
@@ -382,14 +671,46 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   function pump() {
-    if (stopped || active) return;
+    if (stopped || activeId) return;
     const id = queue.shift();
     if (!id) return;
-    active = id;
+    activeId = id;
     work(id).then(() => {
+      activeId = null;
       active = null;
       pump();
     });
+  }
+
+  /** @param {PipelineRun} run */
+  function goOn(run) {
+    run.status = 'queued';
+    run.error = null;
+    run.output = null;
+    save(run);
+    queue.push(run.id);
+    pump();
+  }
+
+  /**
+   * Save a run that was changed by hand.
+   * @param {PipelineRun} run
+   */
+  function settle(run) {
+    run.error = null;
+    if (run.steps.every((step) => step.status === 'done')) {
+      try {
+        run.output = fill(run.definition.output, outputs(run));
+        run.status = 'done';
+      } catch (err) {
+        fail(run, stepFailed(err));
+        return;
+      }
+    } else {
+      run.output = null;
+      run.status = 'stopped';
+    }
+    save(run);
   }
 
   /**
@@ -398,7 +719,7 @@ export function createPipelineRunner({ agents, store, log }) {
    * @param {StepRun} step
    */
   function needsNewRun(step) {
-    if (!step.runId) return true;
+    if (!step.runId || step.error?.code === 'check_failed') return true;
     const agent = agents.get(step.agent);
     if (!agent) return false; // Cannot tell; the step fails again without its agent.
     const agentRun = agent.runs.get(step.runId);
@@ -406,6 +727,9 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   return {
+    /** Take up an agent that was added to `agents` later. */
+    follow,
+
     /**
      * @param {Pipeline} pipeline
      * @param {unknown} input
@@ -444,41 +768,164 @@ export function createPipelineRunner({ agents, store, log }) {
     },
 
     /**
-     * Run the failed step again, and then the steps after it. An agent run that
-     * is still open or ended well is taken up again instead of starting another.
+     * Go on with a failed or stopped run: the step that failed runs again, and
+     * then the steps after it. An agent run that is still open or ended well is
+     * taken up again instead of starting another.
      * @param {string} id
      */
     retry(id) {
       const run = getRun(id);
-      if (run.status !== 'failed') throw codedError('not_failed', 'the run has not failed');
-      const step = run.steps.find((item) => item.status === 'failed');
-      if (step) {
+      if (run.status !== 'failed' && run.status !== 'stopped') throw codedError('not_failed', 'the run has not failed');
+      for (const step of run.steps) {
+        if (step.hold) step.hold = false;
+        if (step.status === 'done' || step.status === 'pending') continue;
         // `attempts` already has the old run id, and `usage` its cost.
-        if (needsNewRun(step)) Object.assign(step, { runId: null, input: null, startedAt: null });
+        if (needsNewRun(step)) Object.assign(step, { runId: null, input: null, startedAt: null, sentBack: 0 });
         Object.assign(step, { status: 'pending', output: null, error: null, finishedAt: null });
       }
-      run.status = 'queued';
-      run.error = null;
-      save(run);
-      queue.push(id);
-      pump();
+      goOn(run);
     },
 
     /**
-     * Answer the question or sign-off a run is waiting for.
+     * Stop a run where it is. A tool that is working may still finish.
+     * @param {string} id
+     */
+    cancel(id) {
+      const run = getRun(id);
+      if (id !== activeId || !active) {
+        const at = queue.indexOf(id);
+        if (at < 0) throw codedError('not_running', 'the run has already ended');
+        queue.splice(at, 1);
+        run.status = 'stopped';
+        save(run);
+        return;
+      }
+      active.cancelled = true;
+      for (const answer of [...active.asked.values()]) answer(null);
+      for (const [runId, { agent }] of [...active.watches]) agent.runs.cancel(runId);
+    },
+
+    /**
+     * Run steps of an ended run again. Steps that are done and not asked for stay.
+     * @param {string} id
+     * @param {{ step?: string, mode: 'only' | 'onward' | 'changed' }} what
+     *   `changed` takes every step that is out of date or not done, and those that use them.
+     */
+    rerun(id, { step: stepId, mode }) {
+      const run = getEnded(id);
+      const { steps } = run.definition;
+      /** @type {Set<string>} */
+      let ids;
+      if (mode === 'changed') {
+        ids = withUsers(steps, run.steps.filter((step) => step.changed || step.status !== 'done').map((step) => step.id));
+      } else {
+        const { index } = getStep(run, String(stepId));
+        const column = columnsOf(steps).findIndex((places) => places.includes(index));
+        const later = mode === 'only' ? [] : columnsOf(steps).slice(column + 1).flat();
+        ids = new Set([index, ...later].map((place) => steps[place].id));
+      }
+      if (ids.size === 0) throw codedError('nothing_changed', 'no step has changed');
+      for (const definition of steps) {
+        if (!ids.has(definition.id)) continue;
+        const missing = [...usedSteps(definition)].find((used) => !ids.has(used) && getStep(run, used).step.status !== 'done');
+        if (missing) throw codedError('needs_earlier', `step "${definition.id}" uses "${missing}", which has no output yet`);
+      }
+      for (const step of run.steps) {
+        if (ids.has(step.id)) {
+          reset(step);
+          step.sentBack = 0;
+        } else if (step.status !== 'done') step.hold = true;
+      }
+      goOn(run);
+    },
+
+    /**
+     * Replace the output of a step by hand. The old one stays among its versions.
+     * @param {string} id
+     * @param {string} stepId
+     * @param {unknown} output
+     */
+    setOutput(id, stepId, output) {
+      const run = getEnded(id);
+      const { step, definition } = getStep(run, stepId);
+      if (step.status === 'done' && !step.versions?.length) addVersion(step, 'run', step.finishedAt ?? now());
+      Object.assign(step, { status: 'done', output, error: null, waiting: null, hold: false, finishedAt: step.finishedAt ?? now() });
+      step.basis = basisOf(run, definition, outputs(run));
+      addVersion(step, 'you', now());
+      settle(run);
+    },
+
+    /**
+     * Go back to another version of a step's output.
+     * @param {string} id
+     * @param {string} stepId
+     * @param {number} version Place in `versions`.
+     */
+    useVersion(id, stepId, version) {
+      const run = getEnded(id);
+      const { step } = getStep(run, stepId);
+      const chosen = step.versions?.[version];
+      if (!chosen) throw codedError('unknown_version', 'this version is no longer there');
+      Object.assign(step, { status: 'done', output: chosen.output, runId: chosen.runId, error: null, waiting: null, hold: false, version });
+      settle(run);
+    },
+
+    /**
+     * Let a check or approval that stopped the run count as passed, and go on.
+     * @param {string} id
+     * @param {string} stepId
+     */
+    accept(id, stepId) {
+      const run = getEnded(id);
+      const { step } = getStep(run, stepId);
+      if (!['check_failed', 'not_approved'].includes(String(step.error?.code))) {
+        throw codedError('not_failed', 'this step is not a check that did not pass');
+      }
+      Object.assign(step, { status: 'done', error: null, output: step.output ?? step.input });
+      addVersion(step, 'you', now());
+      for (const other of run.steps) if (other.hold) other.hold = false;
+      goOn(run);
+    },
+
+    /**
+     * Give an ended run the steps its pipeline has now. Results of steps that
+     * are still there stay, and `changed` says which are out of date.
+     * @param {string} id
+     * @param {Pipeline} pipeline
+     */
+    update(id, pipeline) {
+      const run = getEnded(id);
+      const input = Object.fromEntries(Object.entries(run.input).filter(([name]) => Object.hasOwn(pipeline.input, name)));
+      checkInput(pipeline, input);
+      run.steps = pipeline.steps.map((definition) => {
+        const old = run.steps.find((step) => step.id === definition.id);
+        const same = old && old.agent === definition.agent && old.kind === definition.kind && old.name === definition.name;
+        return same ? old : newStepRun(definition);
+      });
+      run.input = input;
+      run.definition = pipeline;
+      settle(run);
+    },
+
+    /**
+     * Answer the question, sign-off or approval a run is waiting for.
      * @param {string} id
      * @param {*} value
      * @param {string} questionId The `waiting.id` of the question that was shown.
      */
     answer(id, value, questionId) {
       getRun(id);
-      if (!watch || watch.run.id !== id || watch.step.status !== 'waiting') {
+      const waiting = active?.run.id === id ? active.run.steps.filter((step) => step.status === 'waiting') : [];
+      if (!active || waiting.length === 0) {
         throw codedError('not_waiting', 'the run is not waiting for an answer');
       }
-      if (!questionId || watch.step.waiting?.id !== questionId) {
+      const step = questionId && waiting.find((item) => item.waiting?.id === questionId);
+      if (!step) {
         throw codedError('stale_question', 'the run is waiting for the answer to another question');
       }
-      watch.agent.runs.answer(String(watch.step.runId), value);
+      const own = active.asked.get(questionId);
+      if (own) own(value);
+      else getAgent(step.agent).runs.answer(String(step.runId), value);
     },
 
     /**
@@ -491,7 +938,7 @@ export function createPipelineRunner({ agents, store, log }) {
 
     /** Go on with the runs that an earlier process left unfinished. */
     resume() {
-      const known = new Set([active, ...queue]);
+      const known = new Set([activeId, ...queue]);
       const left = store.unfinished().filter((run) => !known.has(run.id));
       queue.unshift(...left.map((run) => run.id));
       pump();
@@ -500,8 +947,8 @@ export function createPipelineRunner({ agents, store, log }) {
     /** Leave everything as it is; agent runs go on, but are no longer followed. */
     stop() {
       stopped = true;
-      watch = null;
-      clearTimeout(saveAgain);
+      for (const watch of active?.watches.values() ?? []) clearTimeout(watch.saveAgain);
+      active?.watches.clear();
     },
   };
 }

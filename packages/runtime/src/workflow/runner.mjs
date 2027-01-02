@@ -385,6 +385,7 @@ export async function runWorkflow(opts) {
     const contextForPrompt = shrunk.full ? call.context : shrunk.text;
     const skill = resolveSkill(call.skill);
     const system = buildSystem({
+      web: agent.meta?.web,
       identity,
       skill: skill ? { name: skill.name ?? '', body: skill.body ?? '' } : null,
       tools: [],

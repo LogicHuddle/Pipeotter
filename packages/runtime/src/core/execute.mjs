@@ -112,7 +112,7 @@ function summariseOutput(output) {
  * @returns {(run: object, ctl: import('../store/runs.mjs').RunCtl) => Promise<{ status: string, output?: *, error?: { code: string, message: string } }>}
  */
 export function createExecutor({
-  agent,
+  agent: live,
   config,
   brains,
   bench,
@@ -131,7 +131,7 @@ export function createExecutor({
     if (typeof run.schedule !== 'string') return null;
     // A workflow's own `meta.trigger.schedule` runs under the workflow's name and
     // never gets pre-approval, even if a config schedule borrows that name.
-    const ownSchedule = agent.workflows?.get?.(run.name)?.meta?.trigger?.schedule;
+    const ownSchedule = live.workflows?.get?.(run.name)?.meta?.trigger?.schedule;
     if (run.schedule === run.name && ownSchedule != null && ownSchedule !== '') return null;
     return schedules.find(
       (entry) => entry?.name === run.schedule && entry.workflow === run.name,
@@ -177,6 +177,8 @@ export function createExecutor({
    * @param {import('../store/runs.mjs').RunCtl} ctl
    */
   return async function execute(run, ctl) {
+    // Its text can be edited meanwhile; that counts from the next run.
+    const agent = { ...live };
     // The signal aborts when the runs stop. The store is closed after that.
     const emit = (event) => {
       if (ctl.signal?.aborted) return;
@@ -219,7 +221,10 @@ export function createExecutor({
       });
     }
     /** Every brain call of this run goes through here, so that its time counts. */
-    const runBrains = { ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, req)) };
+    const runBrains = {
+      // Only the agent itself goes on the web, not those who check or sum up its work.
+      ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, agent.meta.web && req.role === 'maker' ? { ...req, web: true } : req)),
+    };
     const entries = createJournal(store, run.id);
     /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
     const journal = {
@@ -338,7 +343,7 @@ export function createExecutor({
         value = await askJournaled(shared, {
           role: 'maker',
           spec: agent.meta.brains.maker,
-          system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [] }),
+          system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [], web: agent.meta.web }),
           prompt: chatPrompt({
             turns: chatId ? recall.turns(chatId) : [],
             memories: recall.search(text),

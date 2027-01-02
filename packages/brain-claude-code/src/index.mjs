@@ -93,15 +93,19 @@ export function buildArgs(req, { guardPath = DEFAULT_GUARD } = {}) {
   ];
 
   const readDirs = readDirList(req);
+  const web = req?.web === true ? ['WebSearch', 'WebFetch'] : [];
+  const tools = (/** @type {string[]} */ ...names) => [...names, ...web].join(',');
   if (req?.hands === 'files') {
-    args.push('--tools', 'Read,Write,Edit,Glob', '--permission-mode', 'acceptEdits');
+    args.push('--tools', tools('Read', 'Write', 'Edit', 'Glob'), '--permission-mode', 'acceptEdits');
     if (readDirs.length > 0) args.push('--add-dir', ...readDirs);
     args.push('--settings', settingsJson(guardPath));
   } else if (readDirs.length > 0) {
-    args.push('--tools', 'Read,Glob', '--add-dir', ...readDirs, '--settings', settingsJson(guardPath));
+    args.push('--tools', tools('Read', 'Glob'), '--add-dir', ...readDirs, '--settings', settingsJson(guardPath));
   } else {
-    args.push('--tools', '');
+    args.push('--tools', tools());
   }
+  // Nobody is there to answer a permission question.
+  if (web.length > 0) args.push('--allowedTools', web.join(','));
 
   args.push('--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands');
 

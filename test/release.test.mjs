@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isOwnPackage, setVersion } from '../scripts/set-version.mjs';
 import { checkTag } from '../scripts/check-tag.mjs';
+import { STEP_ICONS } from '../packages/runtime/src/pipeline/page/icons.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'testing'];
@@ -169,6 +170,12 @@ test('README shows the pipeline file a new project really gets', async () => {
   const readme = await readFile(path.join(root, 'README.md'), 'utf8');
   const file = 'packages/create-agent/template-project/pipelines/reel-script.yaml';
   assert.ok(readme.includes(`\`\`\`yaml\n${await readFile(path.join(root, file), 'utf8')}\`\`\``));
+});
+
+test('README lists the icons a step may use', async () => {
+  const readme = await readFile(path.join(root, 'README.md'), 'utf8');
+  const line = readme.split('\n').find((text) => text.startsWith('`icon` is one of'));
+  assert.deepEqual([...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]).slice(1), STEP_ICONS);
 });
 
 test('checkTag accepts the matching tag', async () => {

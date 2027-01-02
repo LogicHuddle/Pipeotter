@@ -1,6 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import matter from 'gray-matter';
+import { disk, versionOf } from './disk.mjs';
 
 /** @type {{ maker: string, checker: string, fast: string }} */
 export const DEFAULT_BRAINS = {
@@ -19,13 +19,14 @@ function errorText(err) {
 
 /**
  * @param {string} dir
+ * @param {import('./disk.mjs').Disk} [from]
  */
-export async function loadAgentMd(dir) {
+export async function loadAgentMd(dir, from = disk) {
   const file = path.join(dir, 'AGENT.md');
   /** @type {string} */
   let raw;
   try {
-    raw = await fs.readFile(file, 'utf8');
+    raw = await from.read(file);
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') {
       return {
@@ -73,8 +74,10 @@ export async function loadAgentMd(dir) {
         checker: brainsIn.checker ?? DEFAULT_BRAINS.checker,
         fast: brainsIn.fast ?? DEFAULT_BRAINS.fast,
       },
+      ...(data.web === true && { web: true }),
     },
     identity: String(parsed.content ?? '').trim(),
-    problems: [],
+    version: versionOf(raw),
+    problems: data.web === undefined || typeof data.web === 'boolean' ? [] : ['AGENT.md: web must be true or false'],
   };
 }

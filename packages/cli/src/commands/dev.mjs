@@ -1,21 +1,27 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProject } from '@pipeotter/runtime/internal';
+import { devProject } from './dev-project.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/pipeotter.mjs', import.meta.url));
 
 /**
- * Restart `pipeotter start` when tools, skills, workflows, or AGENT.md change; in
- * a project, its agents, pipelines or config. Never its data, which runs write.
+ * Run `pipeotter start` and keep it in step with the files.
  * @param {string} dir
  * @returns {Promise<number>}
  */
 export async function devCommand(dir) {
-  const watched = (await isProject(dir))
-    ? ['agents', 'pipelines', 'pipeotter.config.mjs'].filter((name) => existsSync(path.join(dir, name)))
-    : ['tools', 'skills', 'workflows', 'AGENT.md'];
+  return (await isProject(dir)) ? devProject(dir) : devAgent(dir);
+}
+
+/**
+ * Restart when tools, skills, workflows, or AGENT.md change.
+ * @param {string} dir
+ * @returns {Promise<number>}
+ */
+function devAgent(dir) {
+  const watched = ['tools', 'skills', 'workflows', 'AGENT.md'];
   const args = [
     ...watched.map((name) => `--watch-path=${path.join(dir, name)}`),
     bin,

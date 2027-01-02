@@ -523,3 +523,16 @@ test('maker without a session does not resume', () => {
   assert.equal(args.includes('--resume'), false);
   assert.equal(args.includes('--no-session-persistence'), false);
 });
+
+test('the web tools are there, and allowed, only when asked for', () => {
+  const value = (args, flag) => args[args.indexOf(flag) + 1];
+  const on = buildArgs(baseReq({ web: true }), { guardPath: GUARD });
+  assert.equal(value(on, '--tools'), 'WebSearch,WebFetch');
+  assert.equal(value(on, '--allowedTools'), 'WebSearch,WebFetch');
+  assert.equal(value(buildArgs(baseReq({ web: true, hands: 'files' }), { guardPath: GUARD }), '--tools'), 'Read,Write,Edit,Glob,WebSearch,WebFetch');
+  for (const web of [undefined, false, 'yes']) {
+    const off = buildArgs(baseReq({ web }), { guardPath: GUARD });
+    assert.equal(value(off, '--tools'), '');
+    assert.equal(off.includes('--allowedTools'), false);
+  }
+});

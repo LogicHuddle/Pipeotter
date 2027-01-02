@@ -127,6 +127,14 @@ output: "{{steps.video.output.file}}"
   ]);
 });
 
+test('a step may say how it looks on the page, and has nothing extra if it does not', async () => {
+  const loaded = await load(change(ASK, `${ASK}\n    stage: Write it\n    icon: pen\n    summary: Writes the script`));
+  assert.deepEqual(loaded.problems, []);
+  const [research, script] = loaded.pipelines.get('reel-script').steps;
+  assert.deepEqual([script.stage, script.icon, script.summary], ['Write it', 'pen', 'Writes the script']);
+  assert.deepEqual(Object.keys(research), ['id', 'agent', 'kind', 'name', 'input', 'files']);
+});
+
 const MISTAKES = [
   ['broken YAML', change('name: reel-script', 'name: [reel'), 'reel-script.yaml:'],
   ['wrong name', change('name: reel-script', 'name: other'), 'name must be "reel-script"'],
@@ -135,8 +143,8 @@ const MISTAKES = [
   ['unknown agent', change('agent: writer', 'agent: nobody'), 'unknown agent "nobody"'],
   ['unknown skill', change(ASK, 'skill: nope\n    task: x'), 'agent "writer" has no skill "nope"'],
   ['unknown workflow', change(ASK, 'workflow: nope'), 'agent "writer" has no workflow "nope"'],
-  ['two kinds', change(ASK, 'ask: x\n    skill: nope'), 'use exactly one of ask, skill or workflow'],
-  ['no kind', change(ASK, ''), 'use exactly one of ask, skill or workflow'],
+  ['two kinds', change(ASK, 'ask: x\n    skill: nope'), 'use exactly one of ask, skill, workflow, check or approve'],
+  ['no kind', change(ASK, ''), 'use exactly one of ask, skill, workflow, check or approve'],
   ['skill without task', change(ASK, 'skill: tidy'), 'skill needs a task'],
   ['unknown step key', change('ask: "Write', 'aks: "Write'), 'unknown key "aks"'],
   ['unknown top key', change('steps:', 'stpes:'), 'unknown key "stpes"'],
@@ -159,6 +167,9 @@ const MISTAKES = [
     'put {{...}} in quotes',
   ],
   ['task without skill', change(ASK, `${ASK}\n    task: x`), 'task only goes with skill'],
+  ['stage that is no text', change(ASK, `${ASK}\n    stage: 3`), 'step script: stage must be text'],
+  ['empty summary', change(ASK, `${ASK}\n    summary: ""`), 'step script: summary must be text'],
+  ['unknown icon', change(ASK, `${ASK}\n    icon: rocket`), 'step script: unknown icon "rocket". Use one of spark, search, pen,'],
   ['not a mapping', '- a\n', 'must be a mapping'],
 ];
 
@@ -376,3 +387,57 @@ test('a pipelines folder that cannot be listed is one problem', async () => {
   assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
   assert.match(loaded.problems[0], /^pipelines: .*ENOTDIR/);
 });
+
+const MORE = `name: reel-script
+input:
+  topic: What the reel is about
+steps:
+  - id: facts
+    agent: researcher
+    ask: "Facts about {{input.topic}}"
+    may_ask: true
+  - id: jokes
+    agent: writer
+    beside: true
+    ask: "Jokes about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Use {{steps.facts.output}} and {{steps.jokes.output}}"
+  - id: review
+    agent: researcher
+    check: "Is this short? {{steps.script.output}}"
+    back_to: script
+    tries: 2
+  - id: ok
+    approve: "{{steps.script.output}}"
+    back_to: script
+output: "{{steps.ok.output}}"
+`;
+
+test('steps can check, ask, wait for approval and run side by side', async () => {
+  const loaded = await load(MORE);
+  assert.deepEqual(loaded.problems, []);
+  const { steps } = loaded.pipelines.get('reel-script');
+  assert.deepEqual(steps.map((step) => step.kind), ['ask', 'ask', 'ask', 'check', 'approve']);
+  assert.deepEqual([steps[0].mayAsk, steps[1].beside, steps[3].backTo, steps[3].tries, steps[4].agent], [true, true, 'script', 2, '']);
+});
+
+for (const [name, from, to, problem] of [
+  ['the first step beside nothing', 'may_ask: true', 'beside: true', 'step facts: beside needs a step before it'],
+  ['a stage in the middle of a group', 'beside: true', 'beside: true\n    stage: Two', 'step jokes: a step with beside cannot start a stage'],
+  ['using a step that runs at the same time', 'Jokes about {{input.topic}}', 'Jokes about {{steps.facts.output}}', 'step jokes: "steps.facts.output" is not an earlier step'],
+  ['an id twice in a group', 'id: jokes', 'id: facts', 'step id "facts" is used twice'],
+  ['sending back to a later step', 'back_to: script\n    tries: 2', 'back_to: ok', 'step review: back_to: "ok" is not an earlier step'],
+  ['sending back to a check', 'approve: "{{steps.script.output}}"\n    back_to: script', 'approve: "x"\n    back_to: review', 'step ok: back_to: step "review" must be an ask or a skill'],
+  ['too many tries', 'tries: 2', 'tries: 4', 'step review: tries must be 1 to 3'],
+  ['tries without a target', 'back_to: script\n    tries: 2', 'tries: 2', 'step review: tries needs back_to'],
+  ['an agent that approves', 'id: ok', 'id: ok\n    agent: writer', 'step ok: approve is done by you, so it has no agent'],
+  ['a word for yes', 'may_ask: true', 'may_ask: "yes"', 'step facts: may_ask must be true or false'],
+  ['a check that asks', 'tries: 2', 'may_ask: true', 'step review: may_ask only goes with ask'],
+]) {
+  test(`reports ${name}`, async () => {
+    assert.ok(MORE.includes(from), from);
+    const { problems } = await load(MORE.replace(from, to));
+    assert.ok(problems.includes(`pipelines/reel-script.yaml: ${problem}`), JSON.stringify(problems));
+  });
+}

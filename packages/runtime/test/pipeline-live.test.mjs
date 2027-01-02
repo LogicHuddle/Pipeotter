@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { tempDir } from '@pipeotter/testing';
+import { startProject } from '../src/index.mjs';
+
+const agentFile = (name, text = `You are ${name}.`) => `---
+format: 1
+name: ${name}
+---
+${text}
+`;
+const FLOW = `name: reel # mine
+input:
+  topic: What it is about
+steps:
+  - id: research
+    agent: writer
+    ask: "Facts about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Script from {{steps.research.output}}"
+`;
+const SKILL = '---\nname: hook\ndescription: Strong openings\n---\nStart with a question.\n';
+
+async function open(t, { replies = [], files = {} } = {}) {
+  const dir = await tempDir();
+  const all = { 'agents/writer/AGENT.md': agentFile('writer'), 'agents/writer/skills/hook/SKILL.md': SKILL, 'pipelines/reel.yaml': FLOW, ...files };
+  for (const [file, text] of Object.entries(all)) await put(dir, file, text);
+  const left = [...replies];
+  const calls = [];
+  const brain = {
+    name: 'claude-code',
+    calls,
+    async ask(req) {
+      calls.push({ system: req.system, prompt: req.prompt });
+      const reply = left.shift();
+      const text = typeof reply === 'function' ? await reply() : reply;
+      return { text, session: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.001 } };
+    },
+  };
+  const project = await startProject({ dir, drivers: [brain], config: { port: 0 }, env: {} });
+  t.after(() => project.stop());
+  const call = async (url, body) => {
+    const res = await fetch(project.url + url, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() };
+  };
+  const now = async () => (await call('/api/project')).body;
+  const read = (file) => fs.readFile(path.join(dir, file), 'utf8');
+  /** Change the pipeline as the page does. */
+  const change = async (value, name = 'reel') => call(`/api/pipelines/${name}/change`, { version: (await now()).versions[name], change: value });
+  return { dir, project, brain, call, now, read, change };
+}
+async function put(dir, file, text) {
+  await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+  await fs.writeFile(path.join(dir, file), text);
+}
+const step = (id, more) => ({ id, agent: 'writer', kind: 'ask', input: 'Do it', ...more });
+async function finished(call, id) {
+  for (let i = 0; i < 200; i += 1) {
+    const { body } = await call(`/api/pipeline-runs/${id}`);
+    if (['done', 'failed'].includes(body.status)) return body;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('the run did not finish');
+}
+
+test('an edit is saved, used by the next run, and can be undone', async (t) => {
+  const { call, now, read, change, brain } = await open(t, { replies: ['one', 'two', 'three'] });
+  const made = await change({ type: 'step', id: null, step: step('title', { input: 'Title for {{steps.script.output}}' }) });
+  assert.equal(made.status, 200);
+  assert.deepEqual(made.body.project.pipelines[0].steps.map((item) => item.id), ['research', 'script', 'title']);
+  assert.ok((await read('pipelines/reel.yaml')).startsWith('name: reel # mine\n'));
+  const { body: { runId } } = await call('/api/pipelines/reel/runs', { input: { topic: 'otters' } });
+  assert.equal((await finished(call, runId)).output, 'three');
+  assert.equal(brain.calls.length, 3);
+
+  const { undo } = await now();
+  assert.equal(undo.label, 'Added title in reel');
+  assert.equal((await call(`/api/edits/${undo.id}/undo`, {})).status, 200);
+  assert.equal(await read('pipelines/reel.yaml'), FLOW);
+  assert.equal((await now()).undo, null);
+  assert.equal((await call(`/api/edits/${undo.id}/undo`, {})).body.error, 'undo_gone');
+});
+
+test('an edit that would break the pipeline is refused and changes nothing', async (t) => {
+  const { read, change, now, call } = await open(t);
+  const removed = await change({ type: 'remove-step', id: 'research' });
+  assert.equal(removed.status, 400);
+  assert.deepEqual(removed.body.problems, ['pipelines/reel.yaml: step script: "steps.research.output" is not an earlier step']);
+  for (const bad of [step('Bad Name'), step('research'), step('script', { agent: 'nobody' }), step('script', { input: '' }), step('script', { icon: 'nope' })]) {
+    assert.equal((await change({ type: 'step', id: 'script', step: bad })).body.error, 'not_valid');
+  }
+  for (const bad of [{ type: 'other' }, { type: 'step', id: 'script', step: { ...step('script'), extra: 1 } }, null]) {
+    assert.equal((await change(bad)).status, 400);
+  }
+  assert.equal(await read('pipelines/reel.yaml'), FLOW);
+  assert.equal((await now()).undo, null);
+  assert.equal((await call('/api/pipelines/nope/delete', { version: 'x' })).status, 404);
+});
+
+test('a file changed elsewhere is not overwritten', async (t) => {
+  const { dir, read, now, call } = await open(t);
+  const { versions } = await now();
+  const mine = FLOW.replace('Facts', 'Five facts');
+  await put(dir, 'pipelines/reel.yaml', mine);
+  const edit = { version: versions.reel, change: { type: 'step', id: 'script', step: step('script') } };
+  const refused = await call('/api/pipelines/reel/change', edit);
+  assert.deepEqual([refused.status, refused.body.error], [409, 'file_changed']);
+  assert.equal(await read('pipelines/reel.yaml'), mine);
+  // It was taken in, so the page can show it and save on top of it.
+  assert.equal((await now()).pipelines[0].steps[0].input, 'Five facts about {{input.topic}}');
+  assert.equal((await call('/api/pipelines/reel/change', { ...edit, version: (await now()).versions.reel })).status, 200);
+
+  const { undo } = await now();
+  await put(dir, 'pipelines/reel.yaml', mine);
+  assert.equal((await call(`/api/edits/${undo.id}/undo`, {})).body.error, 'file_changed');
+  assert.equal(await read('pipelines/reel.yaml'), mine);
+});
+
+test('pipelines are added, copied and deleted', async (t) => {
+  const { call, now, read } = await open(t);
+  assert.equal((await call('/api/pipelines', { name: 'post' })).body.name, 'post');
+  assert.equal((await call('/api/pipelines', { name: 'post' })).body.error, 'name_taken');
+  for (const name of ['../x', 'A', '', 3]) assert.equal((await call('/api/pipelines', { name })).body.error, 'not_valid');
+  assert.equal((await call('/api/pipelines', { copyOf: 'reel' })).body.name, 'reel-2');
+  assert.equal(await read('pipelines/reel-2.yaml'), FLOW.replace('name: reel', 'name: reel-2'));
+  const { versions } = await now();
+  const { body } = await call('/api/pipelines/reel/delete', { version: versions.reel });
+  assert.deepEqual(body.project.pipelines.map((item) => item.name), ['post', 'reel-2']);
+  await call(`/api/edits/${body.project.undo.id}/undo`, {});
+  assert.equal(await read('pipelines/reel.yaml'), FLOW);
+});
+
+test('agent and skill text can be edited, and only that', async (t) => {
+  const { dir, call, now, read, brain } = await open(t, { replies: ['one', 'two'] });
+  const agent = (await now()).agents[0];
+  assert.equal((await call('/api/agents/writer/text', { version: agent.version, text: 'You rhyme.' })).status, 200);
+  assert.equal(await read('agents/writer/AGENT.md'), agentFile('writer', 'You rhyme.'));
+  const skill = (await now()).agents[0].skills[0];
+  assert.equal(skill.about, 'Start with a question.');
+  assert.equal((await call('/api/agents/writer/skills/hook/text', { version: skill.version, text: 'Start with a number.' })).status, 200);
+  assert.ok((await read('agents/writer/skills/hook/SKILL.md')).endsWith('---\nStart with a number.\n'));
+  assert.equal((await call('/api/agents/writer/skills/..%2F..%2Ftools/text', { version: 'x', text: 'x' })).body.error, 'unknown_skill');
+
+  const { body: { runId } } = await call('/api/pipelines/reel/runs', { input: { topic: 'otters' } });
+  await finished(call, runId);
+  assert.ok(JSON.stringify(brain.calls[0]).includes('You rhyme.'));
+
+  const outside = path.join(await tempDir(), 'AGENT.md');
+  await fs.rename(path.join(dir, 'agents/writer/AGENT.md'), outside);
+  await fs.symlink(outside, path.join(dir, 'agents/writer/AGENT.md'));
+  const linked = (await now()).agents[0];
+  assert.equal((await call('/api/agents/writer/text', { version: linked.version, text: 'x' })).body.error, 'edit_by_hand');
+});
+
+test('a new agent works at once, and undo takes it away', async (t) => {
+  const { dir, call, now, change } = await open(t, { replies: ['one', 'two', 'three'] });
+  assert.equal((await call('/api/agents', { name: 'editor', text: 'You edit.' })).status, 200);
+  assert.equal((await call('/api/agents', { name: 'editor', text: 'You edit.' })).body.error, 'name_taken');
+  assert.equal((await change({ type: 'step', id: null, step: step('edit', { agent: 'editor' }) })).status, 200);
+  const { body: { runId } } = await call('/api/pipelines/reel/runs', { input: { topic: 'otters' } });
+  assert.equal((await finished(call, runId)).output, 'three');
+  for (let i = 0; i < 2; i += 1) assert.equal((await call(`/api/edits/${(await now()).undo.id}/undo`, {})).status, 200);
+  assert.deepEqual((await now()).agents.map((item) => item.name), ['writer']);
+  assert.equal(await fs.stat(path.join(dir, 'agents/editor')).catch(() => null), null);
+});
+
+test('files changed in an editor are taken in; broken ones leave the last good state', async (t) => {
+  const { dir, project, now } = await open(t);
+  await put(dir, 'pipelines/post.yaml', FLOW.replace('name: reel', 'name: post'));
+  await put(dir, 'agents/editor/AGENT.md', agentFile('editor'));
+  await project.reload();
+  assert.deepEqual((await now()).pipelines.map((item) => item.name), ['post', 'reel']);
+  assert.deepEqual((await now()).agents.map((item) => item.name), ['editor', 'writer']);
+
+  await put(dir, 'pipelines/post.yaml', 'name: other\n');
+  await project.reload();
+  assert.equal((await now()).pipelines.length, 2);
+  assert.ok((await now()).problems[0].startsWith('pipelines/post.yaml: '));
+  await fs.rm(path.join(dir, 'pipelines/post.yaml'));
+  await project.reload();
+  assert.deepEqual([(await now()).pipelines.length, (await now()).problems], [1, []]);
+});
+
+test('a run in progress keeps its steps and goes on while files change', async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { call, change, now } = await open(t, { replies: [async () => { await held; return 'one'; }, 'two'] });
+  const { body: { runId } } = await call('/api/pipelines/reel/runs', { input: { topic: 'otters' } });
+  assert.equal((await change({ type: 'step', id: null, step: step('title') })).status, 200);
+  const { body } = await call('/api/pipelines/reel/delete', { version: (await now()).versions.reel });
+  assert.equal(body.project.pipelines.length, 0);
+  release();
+  const run = await finished(call, runId);
+  assert.deepEqual([run.status, run.output, run.steps.length], ['done', 'two', 2]);
+});
+
+test('a read-only file is reported, and edits at the same time do not mix', async (t) => {
+  const { dir, call, now, change } = await open(t);
+  const { versions } = await now();
+  const edits = ['a', 'b'].map((id) => call('/api/pipelines/reel/change', { version: versions.reel, change: { type: 'step', id: null, step: step(id) } }));
+  assert.deepEqual((await Promise.all(edits)).map((res) => res.status).sort(), [200, 409]);
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  await fs.chmod(path.join(dir, 'pipelines'), 0o555);
+  try {
+    assert.equal((await change({ type: 'copy-step', id: 'script' })).body.error, 'not_writable');
+  } finally {
+    await fs.chmod(path.join(dir, 'pipelines'), 0o755);
+  }
+});

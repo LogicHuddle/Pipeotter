@@ -52,16 +52,18 @@
    tools it needs, and read what you sign off.
 
 9. A pipeline never pre-approves anything. The gates above apply inside every
-   step, and a step that needs sign-off makes the pipeline wait.
+   step, and a step that needs sign-off makes the pipeline wait. An `approve`
+   step is only a stop in the pipeline: a yes there signs off no tool.
 
-   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`
+   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`, `with two questions open, an answer only counts for its own`
 
 10. Limits are per step, not per pipeline. Each step may cost up to its
     agent's `caps.maxCostUsd` (default $5), so three steps could reach about
     $15. `caps.maxTokens` (default 500,000) and `caps.maxIterations` (default
     25 main calls to Claude) stop a step that goes on for too long. Limits are
     checked after each call to Claude, so a step can end a little above them. A
-    retry starts them again.
+    retry starts them again, and so does each time a check or a person sends
+    work back. A check sends back at most 3 times by itself.
 
     There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
     for your sign-off or answer does not count towards it, and neither does a
@@ -78,6 +80,20 @@
 
     Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
 
+12. An agent can use the web only with `web: true` in its `AGENT.md`, and it is
+    off unless you turn it on. It then searches and opens pages without asking
+    you each time. What it asks for can contain anything it was given, and a
+    page it opens can try to steer it. Do not turn it on for an agent that gets
+    private text or works with private files.
+
+    Tests: `an agent goes on the web only when it is switched on`, `the web tools are there, and allowed, only when asked for`
+
+13. A pipeline drafted by Claude is only a proposal. Nothing is written before
+    you save it. It can hold no code and name no tool, skill or workflow, and it
+    cannot change an agent you have. Read which new agents may use the web.
+
+    Tests: `a draft writes nothing until it is saved, and one undo takes all of it back`, `a draft cannot write anywhere else or hold anything else`
+
 ## Before you sign off
 
 - **After a restart, check before you sign again.** If Pipeotter stops while an
@@ -91,7 +107,13 @@
   after such a restart with no question. So does any tool marked
   `reversible: true`. Only pre-approve or allow a tool that is safe to run
   twice.
-- **Retry starts the step from its beginning.** Tools that already ran in the
+- **Stop cannot take back a tool that is already working.** No new tool starts
+  after it, but the one that runs may still finish its work. Check the real
+  result before you continue the run.
+- **Do not rely on a check alone.** A check is Claude reading text, and that
+  text can be written to make it pass. Use `approve` or a tool with
+  `reversible: false` before anything that matters.
+- **Retry and running a step again start it from its beginning.** Tools that already ran in the
   failed try can run again. Irreversible ones ask first, unless their policy
   is `allow`. Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
@@ -103,7 +125,8 @@
 
 - The page and its API, and the MCP address of a single agent, have no login.
   Anyone who can reach them can start runs that cost money, read results and
-  files, and sign off actions.
+  files, and sign off actions. In a project they can also change pipelines and
+  the texts of agents and skills, but not tools, workflows or settings.
 - By default they listen on `127.0.0.1`, which only this computer can reach.
   Any program or user on this computer can still use them.
 - Two settings change that address: `host` in `pipeotter.config.mjs` (in

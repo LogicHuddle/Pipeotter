@@ -49,11 +49,13 @@ npx pipeotter dev
 
 1. Open the address it prints, usually <http://127.0.0.1:3000>.
 2. Type a topic, such as `Why octopuses have three hearts`, and press **Run**.
-3. Watch the two steps. The finished script appears under **Result**.
+3. Watch the two cards work, one after the other. Then press **Read the result**.
+
+Click a card to see what the agent wrote, what it was asked and what it was given.
 
 Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
 
-The starter researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use a script.
+The starter researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. To let it look things up, click its card, then **Edit**, **Edit this agent** and **May search the web and open pages**. Check the facts before you use a script either way.
 
 ### If something goes wrong
 
@@ -68,6 +70,18 @@ The starter researcher has no web access. It works from what the AI model alread
 - **A step failed:** select it on the page to see why. **Retry from this step** runs it again. Steps that are done are not run or paid for again.
 - **"This project is already open":** only one Pipeotter can open a project at a time. Press Ctrl+C and use the one that is open, or stop that one first.
 
+## Make a new pipeline
+
+Press **New pipeline** on the page. There are three ways to start:
+
+- **Describe the job.** Claude drafts the steps and the agents. This uses your Claude account, and the page shows what it cost. Read the draft, change its name, ask for another one, or discard it.
+- **Use an example:** `reel-content` goes from a niche to a script, a shot list and posts to paste. `reel-review` learns from the numbers of a reel. `ai-news-article` finds a story and writes about it.
+- **Build it yourself,** starting with one step.
+
+Nothing is saved until you press **Save pipeline**, and saving runs nothing. **Undo** takes back the pipeline with the agents that came with it. Agents you already have are used as they are.
+
+A draft can only think, write, check and use the web. For posting, making a video or anything else outside, an agent needs a tool or a workflow, which is code that you add.
+
 ## Change your project
 
 ```text
@@ -80,7 +94,9 @@ my-project/
   data/                     your runs and their files, made on the first start
 ```
 
-Edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
+**On the page:** click a card to change that step, or use **Add step**, **Settings** and **New pipeline**. Every change is checked before it is saved to these files, your comments in them stay, and **Undo** takes back the last changes until Pipeotter stops. **Edit this agent** changes an agent for every pipeline that uses it, and turns its web access on or off. In the file that is the line `web: true`. The page never changes code.
+
+**In an editor:** edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
 
 ```sh
 npx pipeotter new agent editor
@@ -93,7 +109,19 @@ Each command makes a file with example text and prints where it is. Open the fil
 npx pipeotter validate
 ```
 
-`validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it starts again by itself when you save a change. Save between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
+`validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it takes in changed pipelines, `AGENT.md` and `SKILL.md` files by itself. A run that has started keeps its steps. If a file has a mistake, the page says so and goes on with the last version that worked.
+
+After a change to code or settings, `dev` starts again. Save those between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
+
+### Change a run
+
+On the page, **Stop** ends a run where it is, and **Continue** goes on from there. In a run that has ended, open a step to:
+
+- run only this step again, or everything from here on,
+- edit its output, or write it yourself,
+- go back to an older version of its output. The last 10 are kept.
+
+Steps that used something you changed are marked as out of date. **Run them again** runs those and the steps that use them, and leaves the rest. If you changed the pipeline since, **Use the new steps here** brings the new steps into the old run.
 
 ### The pipeline file
 
@@ -120,15 +148,29 @@ output: "{{steps.script.output}}"
 - `{{input.topic}}` puts in what you typed. `{{steps.research.output}}` puts in the result of an earlier step. Keep text with `{{ }}` in quotes.
 - `output` is the final result. Without it, you get the result of the last step.
 
+Three more lines are only for how a step looks on the page. You can leave them out:
+
+```yaml
+  - id: script
+    agent: writer
+    stage: Write it              # starts a new group of cards with this title
+    icon: pen
+    summary: Writes the script   # shown on the card instead of the agent's name
+```
+
+`icon` is one of `spark`, `search`, `pen`, `shield`, `tap`, `flag`, `map`, `quote`, `film`, `image`, `mic`, `chat`, `eye`, `chart`, `globe`, `play`, `book`, `list`, `heart`, `bug`, `refresh` or `check`.
+
 Names and step ids use small letters, digits and `-`, and start with a letter.
 
 Each step does exactly one kind of work:
 
 | In the step | What the agent does |
 |---|---|
-| `ask: "..."` | Answers directly. It has no tools, so it cannot open web pages or files. |
+| `ask: "..."` | Answers directly. It has no tools. It can use the web only if that is on for the agent. |
 | `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
 | `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
+| `check: "..."` | Looks at the work of earlier steps and lets it pass, or not. It too can use the web only if that is on for the agent. |
+| `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. |
 
 To give an agent a skill, a tool or a workflow, name its folder:
 
@@ -138,6 +180,35 @@ npx pipeotter new skill fact-check --dir agents/researcher
 
 This too makes a file for you to fill in.
 
+### Checks, approvals and steps side by side
+
+```yaml
+  - id: facts
+    agent: researcher
+    ask: "Find facts about {{input.topic}}"
+    may_ask: true          # may stop and ask you for something that is missing
+  - id: jokes
+    agent: writer
+    beside: true           # runs at the same time as the step before it
+    ask: "Write jokes about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Write a script from {{steps.facts.output}} and {{steps.jokes.output}}"
+  - id: review
+    agent: researcher
+    check: "Is every fact in this script right? {{steps.script.output}}"
+    back_to: script        # if not, script does its work again with the notes
+    tries: 2               # at most this often, 1 to 3
+  - id: ok
+    approve: "{{steps.script.output}}"
+    back_to: script        # your notes go there when you say no
+```
+
+- Without `back_to`, a check that does not pass, or your no, stops the run. You can then retry the step, or accept the work anyway.
+- `back_to` names an earlier step with `ask` or `skill`. The steps between the two that use its work run again too.
+- Steps side by side cannot use each other's results. If one fails, the others still finish.
+- `may_ask` goes with `ask` only.
+
 A step can also use files that earlier steps made. Add `files: [research]` to copy the files of the step `research` into this step's folder first.
 
 - A step's folder includes the files that were copied into it. After a step with `files: [research]`, the files of `research` come along with that step's own.
@@ -146,7 +217,7 @@ A step can also use files that earlier steps made. Add `files: [research]` to co
 
 ### Spending limits
 
-Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
+Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
 
 ```js
 export default { caps: { maxCostUsd: 1 } };
@@ -167,6 +238,7 @@ npx pipeotter run reel-script --input topic.json
 
 The result is printed as one line of JSON.
 
+- A run that needs your approval or an answer stops there and is left unfinished. `--yes` never approves it.
 - If you press Ctrl+C, the run is left unfinished. `npx pipeotter start` continues it.
 - `run` does not start while an earlier run is unfinished. Open it with `npx pipeotter start` first.
 - The history is on the page. `pipeotter runs` is only for single agents.

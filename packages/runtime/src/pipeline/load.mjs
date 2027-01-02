@@ -2,26 +2,40 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isCollection, parseDocument, visit } from 'yaml';
-import { loadAgent } from '../loader/index.mjs';
+import { disk, versionOf } from '../loader/disk.mjs';
+import { loadAgent, rereadAgent } from '../loader/index.mjs';
 import { validateAgent } from '../loader/validate.mjs';
+import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
-const NAME = /^[a-z][a-z0-9-]{0,63}$/;
+export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
 const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
-const STEP_KEYS = ['id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'files'];
-const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
+export const LOOK_KEYS = ['stage', 'icon', 'summary'];
+const STEP_KEYS = [
+  'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
+  'beside', 'may_ask', 'back_to', 'tries', ...LOOK_KEYS,
+];
+export const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow', 'check', 'approve']);
+export const MAX_TRIES = 3;
 
 /** @typedef {import('../loader/index.mjs').Agent} Agent */
 
 /**
  * @typedef {Object} Step
  * @property {string} id
- * @property {string} agent
- * @property {'ask' | 'skill' | 'workflow'} kind
+ * @property {string} agent Empty for `approve`, which a person does.
+ * @property {typeof KINDS[number]} kind
  * @property {string | null} name The skill or workflow.
- * @property {unknown} input Unfilled `ask` text, `task` text or workflow input.
+ * @property {unknown} input Unfilled `ask` or `check` text, `task` text, workflow input, or what to approve.
  * @property {string[]} files
+ * @property {boolean} [beside] Runs together with the step before it.
+ * @property {boolean} [mayAsk] The agent may ask the person for what is missing.
+ * @property {string} [backTo] The step that does its work again when this one does not pass.
+ * @property {number} [tries] How often a check may send back by itself.
+ * @property {string} [stage] Name of the stage that starts here on the page.
+ * @property {string} [icon] One of `STEP_ICONS`.
+ * @property {string} [summary] A few words for its card.
  */
 
 /**
@@ -40,6 +54,8 @@ const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
  * @property {{ host: string, port: number }} config
  * @property {Map<string, Agent>} agents
  * @property {Map<string, Pipeline>} pipelines Only those without problems.
+ * @property {Map<string, { file: string, version: string }>} sources The file of each
+ *   pipeline, from the project folder, and the state in which it was read.
  * @property {string[]} problems
  * @property {string[]} warnings
  */
@@ -66,11 +82,11 @@ function isText(value) {
 /**
  * @param {Project} project
  * @param {'agents' | 'pipelines'} folder
- * @returns {Promise<import('node:fs').Dirent[]>}
+ * @param {import('../loader/disk.mjs').Disk} from
  */
-async function entries(project, folder) {
+async function entries(project, folder, from) {
   try {
-    const found = await fs.readdir(path.join(project.dir, folder), { withFileTypes: true });
+    const found = await from.list(path.join(project.dir, folder));
     return found.sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
@@ -174,14 +190,19 @@ function hasSchedules(agent) {
 
 /**
  * @param {Project} project
+ * @param {import('../loader/disk.mjs').Disk} from
+ * @param {Map<string, Agent>} [running]
  */
-async function loadAgents(project) {
-  for (const entry of await entries(project, 'agents')) {
+async function loadAgents(project, from, running) {
+  for (const entry of await entries(project, 'agents', from)) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const prefix = `agents/${entry.name}: `;
     if (!NAME.test(entry.name)) project.problems.push(`${prefix}name must match ${NAME}`);
     try {
-      const agent = await loadAgent(path.join(project.dir, 'agents', entry.name));
+      const known = running?.get(entry.name);
+      const agent = known
+        ? await rereadAgent(known, from)
+        : await loadAgent(path.join(project.dir, 'agents', entry.name), from);
       project.agents.set(entry.name, agent);
       // Without a readable AGENT.md, validation would only repeat that in other words.
       const unread = agent.problems.some((problem) => problem.startsWith('AGENT.md'));
@@ -202,6 +223,7 @@ async function loadAgents(project) {
  * @property {Record<string, string> | null} input Null when `input` itself is wrong.
  * @property {Map<string, Step['kind'] | undefined>} earlier The steps that have run by
  *   then: id to kind, undefined when the step's kind is itself wrong.
+ * @property {Map<string, Step['kind'] | undefined>} [beside] Those that run together with it.
  */
 
 /**
@@ -220,7 +242,7 @@ function checkRefs(value, known, report) {
     } else if (root === 'steps' && name) {
       if (!known.earlier.has(name)) report(`"${ref}" is not an earlier step`);
       else if (field !== 'output') report(`"${ref}" must be steps.${name}.output`);
-      else if (deeper.length > 0 && ['ask', 'skill'].includes(String(known.earlier.get(name)))) {
+      else if (deeper.length > 0 && ['ask', 'skill', 'check'].includes(String(known.earlier.get(name)))) {
         report(`"${ref}" reads inside text: step "${name}" is not a workflow`);
       }
     } else {
@@ -251,16 +273,16 @@ function checkKeys(value, allowed, report) {
 function readWork(raw, misspelled, project, report) {
   const kinds = KINDS.filter((kind) => Object.hasOwn(raw, kind));
   if (kinds.length !== 1) {
-    if (!(misspelled && kinds.length === 0)) report('use exactly one of ask, skill or workflow');
+    if (!(misspelled && kinds.length === 0)) report('use exactly one of ask, skill, workflow, check or approve');
     return null;
   }
   const [kind] = kinds;
   if (kind !== 'skill' && Object.hasOwn(raw, 'task')) report('task only goes with skill');
   if (kind !== 'workflow' && Object.hasOwn(raw, 'input')) report('input only goes with workflow');
 
-  if (kind === 'ask') {
-    if (!isText(raw.ask)) report('ask must be text');
-    return { kind, name: null, input: raw.ask };
+  if (kind === 'ask' || kind === 'check' || kind === 'approve') {
+    if (!isText(raw[kind])) report(`${kind} must be text`);
+    return { kind, name: null, input: raw[kind] };
   }
 
   const name = String(raw[kind]);
@@ -285,6 +307,66 @@ function readWork(raw, misspelled, project, report) {
 }
 
 /**
+ * How the step looks on the page; a key that is not there is left out.
+ * @param {Record<string, unknown>} raw
+ * @param {(problem: string) => void} report
+ * @returns {Pick<Step, 'stage' | 'icon' | 'summary'>}
+ */
+function readLook(raw, report) {
+  /** @type {Record<string, string>} */
+  const look = {};
+  for (const key of LOOK_KEYS) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const value = raw[key];
+    if (!isText(value)) report(`${key} must be text`);
+    else if (key === 'icon' && !STEP_ICONS.includes(String(value))) {
+      report(`unknown icon "${value}". Use one of ${STEP_ICONS.join(', ')}`);
+    } else look[key] = String(value);
+  }
+  return look;
+}
+
+/**
+ * How the step runs; a key that is not there is left out.
+ * @param {Record<string, unknown>} raw
+ * @param {Step['kind'] | undefined} kind
+ * @param {Known} known
+ * @param {(problem: string) => void} report
+ * @returns {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>}
+ */
+function readFlow(raw, kind, known, report) {
+  /** @type {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>} */
+  const flow = {};
+  for (const key of ['beside', 'may_ask']) {
+    if (Object.hasOwn(raw, key) && typeof raw[key] !== 'boolean') report(`${key} must be true or false`);
+  }
+  if (raw.beside === true) {
+    if (known.earlier.size + (known.beside?.size ?? 0) === 0) report('beside needs a step before it');
+    if (Object.hasOwn(raw, 'stage')) report('a step with beside cannot start a stage');
+    flow.beside = true;
+  }
+  if (raw.may_ask === true) {
+    if (kind && kind !== 'ask') report('may_ask only goes with ask');
+    flow.mayAsk = true;
+  }
+  const judges = kind === 'check' || kind === 'approve';
+  if (Object.hasOwn(raw, 'back_to')) {
+    const target = String(raw.back_to);
+    if (kind && !judges) report('back_to only goes with check or approve');
+    else if (!known.earlier.has(target)) report(`back_to: "${target}" is not an earlier step`);
+    else if (!['ask', 'skill', undefined].includes(known.earlier.get(target))) report(`back_to: step "${target}" must be an ask or a skill`);
+    flow.backTo = target;
+  }
+  if (Object.hasOwn(raw, 'tries')) {
+    if (kind && kind !== 'check') report('tries only goes with check');
+    else if (!Object.hasOwn(raw, 'back_to')) report('tries needs back_to');
+    if (!Number.isInteger(raw.tries) || Number(raw.tries) < 1 || Number(raw.tries) > MAX_TRIES) report(`tries must be 1 to ${MAX_TRIES}`);
+    flow.tries = Number(raw.tries);
+  }
+  return flow;
+}
+
+/**
  * @param {unknown} raw
  * @param {number} index
  * @param {Known} known
@@ -305,11 +387,14 @@ function readStep(raw, index, known, project, report) {
     if (!misspelled) report(`step ${index + 1} needs an id`);
   } else if (!NAME.test(id)) {
     report(`step id "${id}" must match ${NAME}`);
-  } else if (known.earlier.has(id)) {
+  } else if (known.earlier.has(id) || known.beside?.has(id)) {
     report(`step id "${id}" is used twice`);
   }
 
-  if (!isText(raw.agent)) {
+  const byPerson = Object.hasOwn(raw, 'approve');
+  if (byPerson) {
+    if (Object.hasOwn(raw, 'agent')) at('approve is done by you, so it has no agent');
+  } else if (!isText(raw.agent)) {
     if (!misspelled) at('needs an agent');
   } else if (
     !project.agents.has(String(raw.agent)) &&
@@ -320,7 +405,7 @@ function readStep(raw, index, known, project, report) {
   }
 
   const work = readWork(raw, misspelled, project, at);
-  for (const value of [raw.ask, raw.task, raw.input]) checkRefs(value, known, at);
+  for (const value of [raw.ask, raw.task, raw.input, raw.check, raw.approve]) checkRefs(value, known, at);
 
   const files = raw.files ?? [];
   if (!Array.isArray(files)) {
@@ -331,7 +416,9 @@ function readStep(raw, index, known, project, report) {
     }
   }
 
-  return work && { id, agent: String(raw.agent), ...work, files: /** @type {string[]} */ (files) };
+  const flow = readFlow(raw, work?.kind, known, at);
+  if (byPerson && Object.hasOwn(raw, 'files')) at('approve has no files');
+  return work && { id, agent: byPerson ? '' : String(raw.agent), ...work, files: /** @type {string[]} */ (files), ...flow, ...readLook(raw, at) };
 }
 
 /**
@@ -379,14 +466,21 @@ function readPipeline(doc, name, project, report) {
   if (list.length === 0 && expected('steps')) report('needs at least one step');
 
   /** @type {Known} */
-  const known = { input, earlier: new Map() };
+  const known = { input, earlier: new Map(), beside: new Map() };
+  /** Steps that run together are done only for the steps after them. */
+  const join = () => {
+    for (const [id, kind] of known.beside) known.earlier.set(id, kind);
+    known.beside.clear();
+  };
   /** @type {Step[]} */
   const steps = [];
   for (const [index, raw] of list.entries()) {
+    if (!isMapping(raw) || raw.beside !== true) join();
     const step = readStep(raw, index, known, project, report);
     if (step) steps.push(step);
-    if (isMapping(raw) && typeof raw.id === 'string') known.earlier.set(raw.id, step?.kind);
+    if (isMapping(raw) && typeof raw.id === 'string') known.beside.set(raw.id, step?.kind);
   }
+  join();
 
   const output = doc.output ?? `{{steps.${steps.at(-1)?.id}.output}}`;
   if (typeof output !== 'string') report('output must be text');
@@ -417,11 +511,12 @@ function parseYaml(text, report) {
 
 /**
  * @param {Project} project
+ * @param {import('../loader/disk.mjs').Disk} from
  */
-async function loadPipelines(project) {
+async function loadPipelines(project, from) {
   /** @type {Set<string>} */
   const seen = new Set();
-  for (const entry of await entries(project, 'pipelines')) {
+  for (const entry of await entries(project, 'pipelines', from)) {
     const match = /^(.+)\.ya?ml$/.exec(entry.name);
     if (!match || entry.isDirectory() || entry.name.startsWith('.')) continue;
     const [, name] = match;
@@ -437,7 +532,8 @@ async function loadPipelines(project) {
     /** @type {Pipeline | null} */
     let pipeline = null;
     try {
-      const text = await fs.readFile(path.join(project.dir, 'pipelines', entry.name), 'utf8');
+      const text = await from.read(path.join(project.dir, 'pipelines', entry.name));
+      project.sources.set(name, { file: `pipelines/${entry.name}`, version: versionOf(text) });
       const parsed = parseYaml(text, report);
       if (parsed) pipeline = readPipeline(parsed.value, name, project, report);
     } catch (err) {
@@ -453,10 +549,11 @@ async function loadPipelines(project) {
 /**
  * Load a project folder. Content problems are collected on `problems` and do not throw.
  * @param {string} dir
- * @param {{ env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, from?: import('../loader/disk.mjs').Disk, running?: Map<string, Agent> }} [options]
+ *   `running` agents keep their code: only their text is read again.
  * @returns {Promise<Project>}
  */
-export async function loadProject(dir, { env = process.env } = {}) {
+export async function loadProject(dir, { env = process.env, from = disk, running } = {}) {
   const resolved = path.resolve(dir);
   /** @type {string[]} */
   const problems = [];
@@ -467,6 +564,7 @@ export async function loadProject(dir, { env = process.env } = {}) {
     config: await loadProjectConfig(resolved, problems, env),
     agents: new Map(),
     pipelines: new Map(),
+    sources: new Map(),
     problems,
     warnings: [],
   };
@@ -476,7 +574,7 @@ export async function loadProject(dir, { env = process.env } = {}) {
         + 'a single agent (remove pipelines/) or a project (move the agent into agents/<name>/)',
     );
   }
-  await loadAgents(project);
-  await loadPipelines(project);
+  await loadAgents(project, from, running);
+  await loadPipelines(project, from);
   return project;
 }

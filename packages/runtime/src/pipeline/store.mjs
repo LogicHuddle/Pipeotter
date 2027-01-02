@@ -8,9 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
  * @typedef {Object} StepRun
  * @property {string} id
  * @property {string} agent
- * @property {'ask' | 'skill' | 'workflow'} kind
+ * @property {import('./load.mjs').Step['kind']} kind
  * @property {string | null} name The skill or workflow.
- * @property {'pending' | 'running' | 'waiting' | 'done' | 'failed'} status
+ * @property {'pending' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'} status
  * @property {string | null} runId The agent run of the current attempt.
  * @property {string[]} attempts Every run id used for this step, the current one last.
  * @property {*} input The step's input with all references filled in.
@@ -20,6 +20,14 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {Usage} usage Of all attempts together.
  * @property {string | null} startedAt
  * @property {string | null} finishedAt
+ * @property {Array<{ at: string, by: 'run' | 'you', output: *, runId: string | null }>} [versions] Oldest first.
+ * @property {number} [version] Place of the current output in `versions`.
+ * @property {string | null} [basis] Stands for what the output was made from.
+ * @property {boolean} [changed] Whether that is different now.
+ * @property {boolean} [hold] Left out of what the run does now.
+ * @property {{ text: string, previous: *, from: string } | null} [note] Why the step was sent back.
+ * @property {number} [sentBack] How often this step has sent work back.
+ * @property {Array<{ question: string, answer: string }>} [talk] What the agent asked and was told.
  */
 
 /**
@@ -28,7 +36,7 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {string} pipeline
  * @property {import('./load.mjs').Pipeline} definition The pipeline as it was when submitted.
  * @property {Record<string, string>} input
- * @property {'queued' | 'running' | 'waiting' | 'done' | 'failed'} status
+ * @property {'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'} status
  * @property {StepRun[]} steps
  * @property {*} output
  * @property {{ code: string, message: string } | null} error
@@ -39,7 +47,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 /** @typedef {ReturnType<typeof openPipelineStore>} PipelineStore */
 
-const VERSION = 1;
+const VERSION = 2; // 2: runs can be stopped, and have steps that version 1 does not know.
 const TABLE = `
 CREATE TABLE IF NOT EXISTS pipeline_runs (
   id          TEXT PRIMARY KEY,
@@ -47,7 +55,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
   pipeline    TEXT NOT NULL,               -- name
   definition  TEXT NOT NULL,               -- JSON
   input       TEXT NOT NULL,               -- JSON
-  status      TEXT NOT NULL,               -- queued | running | waiting | done | failed
+  status      TEXT NOT NULL,               -- queued | running | waiting | done | failed | stopped
   steps       TEXT NOT NULL,               -- JSON
   output      TEXT,                        -- JSON or NULL
   error       TEXT,                        -- JSON { code, message } or NULL
@@ -140,12 +148,12 @@ export function openPipelineStore(dbPath) {
     ) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM pipeline_runs), ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const saveRun = db.prepare(
-    'UPDATE pipeline_runs SET status = ?, steps = ?, output = ?, error = ?, updated_at = ? WHERE id = ?',
+    'UPDATE pipeline_runs SET definition = ?, input = ?, status = ?, steps = ?, output = ?, error = ?, updated_at = ? WHERE id = ?',
   );
   const byId = db.prepare('SELECT * FROM pipeline_runs WHERE id = ?');
   const newest = db.prepare('SELECT * FROM pipeline_runs ORDER BY seq DESC LIMIT ?');
   const unfinishedRuns = db.prepare(
-    "SELECT * FROM pipeline_runs WHERE status NOT IN ('done', 'failed') ORDER BY status = 'queued', seq",
+    "SELECT * FROM pipeline_runs WHERE status NOT IN ('done', 'failed', 'stopped') ORDER BY status = 'queued', seq",
   );
 
   return {
@@ -171,6 +179,8 @@ export function openPipelineStore(dbPath) {
      */
     save(run) {
       saveRun.run(
+        JSON.stringify(run.definition),
+        JSON.stringify(run.input),
         run.status,
         JSON.stringify(run.steps),
         toJson(run.output),

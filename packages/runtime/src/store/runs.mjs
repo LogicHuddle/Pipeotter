@@ -58,6 +58,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * @typedef {object} Runs
  * @property {(req: { kind: string, name?: string | null, input?: object, chatId?: string | null, source: RunSource, schedule?: string | null, id?: string }) => { id: string }} submit
  * @property {(id: string, value: *) => void} answer
+ * @property {(id: string) => void} cancel End a run that is not over. It fails with the code `stopped`.
  * @property {(id: string) => Run | null} get
  * @property {(opts?: { limit?: number, source?: RunSource | 'jobs' }) => Run[]} list
  * @property {(type: string, fn: (payload: *) => void) => void} on
@@ -313,7 +314,7 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
     return {
       waitFor({ kind, question, payload = null }) {
         // Never answered: the run goes no further.
-        if (stopped) return new Promise(() => {});
+        if (stopped || controller.signal.aborted) return new Promise(() => {});
         return new Promise((resolve) => {
           waiters.set(runId, resolve);
           markWaiting.run(JSON.stringify({ kind, question, payload }), iso(), runId);
@@ -322,12 +323,12 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
         });
       },
       setSession(sessionId) {
-        if (stopped) return;
+        if (stopped || controller.signal.aborted) return;
         saveSession.run(sessionId, iso(), runId);
         notify(runId);
       },
       saveCaps(snapshot) {
-        if (stopped) return;
+        if (stopped || controller.signal.aborted) return;
         saveCapsStmt.run(JSON.stringify(snapshot), iso(), runId);
         notify(runId);
       },
@@ -351,8 +352,8 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
     try {
       const result = execute(run, ctl);
       Promise.resolve(result).then(
-        (value) => finish(queued.id, value),
-        (err) => failInternal(queued.id, err),
+        (value) => { if (!ctl.signal.aborted) finish(queued.id, value); },
+        (err) => { if (!ctl.signal.aborted) failInternal(queued.id, err); },
       );
     } catch (err) {
       failInternal(queued.id, err);
@@ -410,6 +411,13 @@ export function createRuns({ store, concurrency, maxQueue, execute, log }) {
       waiters.delete(id);
       notify(id);
       resolve(value);
+    },
+
+    cancel(id) {
+      const current = row(id);
+      if (!current || !['queued', 'running', 'waiting'].includes(current.status)) return;
+      controllers.get(id)?.abort();
+      finish(id, { status: 'failed', output: null, error: { code: 'stopped', message: 'stopped by a person' } });
     },
 
     get(id) {

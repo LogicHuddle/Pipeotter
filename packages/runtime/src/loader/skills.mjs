@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import matter from 'gray-matter';
+import { disk, versionOf } from './disk.mjs';
 
 const HANDS = new Set(['none', 'files']);
 const STRATEGIES = new Set(['plan-and-act', 'freeform']);
@@ -16,6 +17,7 @@ const STRATEGIES = new Set(['plan-and-act', 'freeform']);
  * @property {{ maker?: string, checker?: string }} brains
  * @property {'plan-and-act' | 'freeform'} strategy
  * @property {string[]} scripts
+ * @property {string} version Changes with the text of SKILL.md.
  */
 
 /**
@@ -102,9 +104,10 @@ async function listScripts(skillDir) {
 
 /**
  * @param {string} dir
+ * @param {import('./disk.mjs').Disk} [from]
  * @returns {Promise<{ skills: Map<string, Skill>, problems: string[] }>}
  */
-export async function loadSkills(dir) {
+export async function loadSkills(dir, from = disk) {
   /** @type {Map<string, Skill>} */
   const skills = new Map();
   /** @type {string[]} */
@@ -117,7 +120,7 @@ export async function loadSkills(dir) {
     /** @type {string} */
     let raw;
     try {
-      raw = await fs.readFile(file, 'utf8');
+      raw = await from.read(file);
     } catch (err) {
       if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') continue;
       throw err;
@@ -203,6 +206,7 @@ export async function loadSkills(dir) {
       brains,
       strategy,
       scripts: await listScripts(skillDir),
+      version: versionOf(raw),
     });
   }
 

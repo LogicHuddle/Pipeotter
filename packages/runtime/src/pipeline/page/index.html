@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Pipeotter</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30' fill='none' stroke='%230b0b0a' stroke-width='2.6'%3E%3Ccircle cx='15' cy='15' r='15' fill='%23F7931E' stroke='none'/%3E%3Ccircle cx='12' cy='15' r='5.5'/%3E%3Cpath d='M17.5 8v13' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/page/page.css">
+<script type="module" src="/page/page.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" id="side" aria-label="Pipelines and runs">
+    <div class="side-head">
+      <div class="brand" id="brand"><h1>Pipeotter</h1></div>
+      <button type="button" class="btn side-toggle" id="side-toggle" aria-expanded="false" aria-controls="side-body">Menu</button>
+    </div>
+    <div class="side-body" id="side-body">
+      <nav aria-labelledby="pipelines-label">
+        <h2 class="side-label" id="pipelines-label">Pipelines</h2>
+        <div class="list" id="pipelines"></div>
+        <p class="hint" id="no-pipelines" hidden>None yet</p>
+        <button type="button" class="btn wide" id="open-draft" hidden></button>
+        <button type="button" class="btn wide" id="add-pipeline" aria-expanded="false" aria-controls="new-pipeline">New pipeline</button>
+        <form id="new-pipeline" class="edit" hidden>
+          <div class="field">
+            <label for="new-job">What should it do?</label>
+            <textarea id="new-job" rows="4" aria-describedby="new-job-hint" placeholder="Take a topic, find facts about it and write a 30-second reel script"></textarea>
+            <p class="hint" id="new-job-hint">Claude drafts the steps and agents, which uses your Claude account. Nothing is saved until you have read it.</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn sand" id="new-draft">Draft it with Claude</button>
+            <button type="button" class="btn" id="new-stop" hidden>Stop</button>
+          </div>
+          <p class="hint" id="new-status" role="status"></p>
+          <div class="field" role="group" aria-labelledby="examples-label">
+            <p class="field-title" id="examples-label">Or start from an example</p>
+            <div class="chips" id="examples"></div>
+          </div>
+          <div class="field">
+            <label for="new-name">Or build it yourself. Its name</label>
+            <input type="text" id="new-name" autocomplete="off" placeholder="my-reel" aria-describedby="new-error">
+          </div>
+          <p class="error" id="new-error" role="alert"></p>
+          <div class="actions">
+            <button type="submit" class="btn" id="new-create">Create</button>
+            <button type="button" class="btn" id="new-cancel">Cancel</button>
+          </div>
+        </form>
+      </nav>
+      <nav aria-labelledby="runs-label">
+        <h2 class="side-label" id="runs-label">Recent runs</h2>
+        <div class="list" id="runs"></div>
+        <p class="hint" id="no-runs" hidden>Runs will show here.</p>
+      </nav>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="strip calm" id="offline" role="status" hidden>Connection lost. Trying to reconnect…</div>
+    <div class="strip" id="notice" hidden>
+      <span id="notice-text" role="alert"></span>
+      <button type="button" class="btn" id="notice-close">Close</button>
+    </div>
+    <div class="strip" id="broken" role="status" hidden></div>
+    <div class="strip calm" id="saved" hidden>
+      <span id="saved-text" role="status"></span>
+      <span class="actions">
+        <button type="button" class="btn" id="undo">Undo</button>
+        <button type="button" class="btn" id="saved-close">Close</button>
+      </span>
+    </div>
+    <p class="hint away" id="loading">Loading…</p>
+    <div class="empty" id="empty" hidden>
+      <p>No pipelines yet. Press <strong>New pipeline</strong> to make the first one.</p>
+    </div>
+    <div class="content" id="content" hidden>
+      <header class="top">
+        <div class="top-text">
+          <h2 id="title" tabindex="-1"></h2>
+          <p class="hint" id="about"></p>
+        </div>
+        <div class="totals" id="totals">
+          <span class="status" id="run-status"></span>
+          <span class="figure">Time<strong id="total-time"></strong></span>
+          <span class="figure">Cost<strong id="total-cost"></strong></span>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn sand" id="read-draft">Read and save</button>
+          <button type="button" class="btn" id="stop">Stop</button>
+          <button type="button" class="btn" id="edit-pipeline">Edit</button>
+          <button type="button" class="btn" id="add-step">Add step</button>
+          <button type="button" class="btn" id="open-settings">Settings</button>
+          <button type="button" class="btn sand" id="open-input">New run</button>
+        </div>
+      </header>
+      <div class="strip calm" id="outdated" hidden>
+        <span>The pipeline was changed after this run.</span>
+        <button type="button" class="btn" id="update-run">Use the new steps here</button>
+      </div>
+      <div class="stage">
+        <div class="view" id="view">
+          <div class="sizer" id="sizer"><div class="world" id="steps" role="group" aria-label="Steps, in the order they run"></div></div>
+        </div>
+        <div class="dock" id="dock" hidden></div>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" id="zoom-fit" aria-label="Fit to width">Fit</button>
+          <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <aside class="insp" id="insp" aria-labelledby="insp-title" hidden>
+    <header class="insp-top">
+      <span class="node-icon" id="insp-icon"></span>
+      <div class="insp-words">
+        <h3 id="insp-title" tabindex="-1"></h3>
+        <p class="hint" id="insp-about"></p>
+      </div>
+      <button type="button" class="close" id="insp-close" aria-label="Close"></button>
+    </header>
+    <div class="insp-body" id="insp-body">
+      <form id="form" aria-label="Start a run">
+        <div id="inputs"></div>
+        <p class="hint" id="run-hint"></p>
+        <button type="submit" class="btn sand wide" id="run">Run</button>
+      </form>
+      <div id="given" hidden></div>
+      <div id="ask" hidden></div>
+      <section id="editor" aria-label="Edit" hidden></section>
+      <section id="step" aria-label="Selected step" hidden></section>
+      <div class="problem" id="trouble" role="group" aria-label="The run failed" hidden></div>
+      <section id="result" aria-label="Result" hidden></section>
+    </div>
+  </aside>
+</div>
+<div class="sr" id="news" role="status"></div>
+</body>
+</html>
