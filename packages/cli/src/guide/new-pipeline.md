@@ -167,6 +167,7 @@ A tool is `agents/<agent>/tools/<name>/tool.mjs`: code that reaches a file, a we
 
 - A string argument of a tool is refused if it is an absolute path, starts with `~/` or leads out of the step's folder, even a message such as `/standup`. `validate` cannot see this; the run fails. Take a location outside the folder from an environment variable read inside `run`, as `read-notes` does, or fix it in the code.
 - A tool result over 4,000 characters reaches a skill only as a short summary. When the full text matters, use a `workflow` step that returns the tool's result, and put its output into a later `ask`.
+- The same pipeline can run several times at once. A tool that writes outside its step's folder must pick a name no other run uses, and create it so that it fails, or picks another, when the name exists, as with `flag: 'wx'`.
 - Prefer what Node has built in. Ask before installing a package in the project folder.
 
 ```js file=agents/collector/tools/read-notes/tool.mjs

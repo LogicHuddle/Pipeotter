@@ -131,6 +131,18 @@ On the page, **Stop** ends a run where it is, and **Continue** goes on from ther
 
 Steps that used something you changed are marked as out of date. **Run them again** runs those and the steps that use them, and leaves the rest. If you changed the pipeline since, **Use the new steps here** brings the new steps into the old run.
 
+### Several runs at once
+
+Up to three runs work at the same time, also several of one pipeline. The rest wait in line. A run that only waits for you does not count, and goes on as soon as you answer, even if three others are working. Money is then spent faster: three runs at once spend about three times as fast as one.
+
+To change the number, from 1 to 20, put `maxActive` in `pipeotter.config.mjs` in your project:
+
+```js
+export default { maxActive: 1 };
+```
+
+Each agent then works on as many steps at once as that number, and at least on two. An agent that sets `runs.concurrency` in its `agent.config.mjs` keeps to its own number, and a step that has to wait for its agent shows **In line**.
+
 ### The pipeline file
 
 This is `pipelines/reel-script.yaml`:

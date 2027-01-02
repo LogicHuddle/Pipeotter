@@ -275,7 +275,7 @@ test('name and config come from the project files', async () => {
     delete process.env.PIPEOTTER_HOST;
     const loaded = await loadProject(dir);
     assert.equal(loaded.name, 'my-project');
-    assert.deepEqual(loaded.config, { host: '0.0.0.0', port: 4100 });
+    assert.deepEqual(loaded.config, { host: '0.0.0.0', port: 4100, maxActive: 3 });
     process.env.PIPEOTTER_HOST = '10.0.0.1';
     assert.equal((await loadProject(dir)).config.host, '10.0.0.1');
   } finally {
@@ -355,6 +355,26 @@ output: "{{steps.a.output.file}}"
   });
   assert.deepEqual((await loadProject(dir)).problems, []);
 });
+
+test('maxActive is 3 unless pipeotter.config.mjs says otherwise', async () => {
+  assert.equal((await loadProject(await project())).config.maxActive, 3);
+  for (const maxActive of [1, 20]) {
+    const loaded = await loadProject(
+      await project({ 'pipeotter.config.mjs': `export default { maxActive: ${maxActive} };\n` }),
+    );
+    assert.deepEqual(loaded.problems, []);
+    assert.equal(loaded.config.maxActive, maxActive);
+  }
+});
+
+for (const value of ['0', '21', '2.5', '"3"']) {
+  test(`maxActive: ${value} is a problem`, async () => {
+    const loaded = await loadProject(
+      await project({ 'pipeotter.config.mjs': `export default { maxActive: ${value} };\n` }),
+    );
+    assert.deepEqual(loaded.problems, ['pipeotter.config.mjs: maxActive must be a whole number from 1 to 20']);
+  });
+}
 
 test('a config that reads a missing file is a problem, not silently dropped', async () => {
   const loaded = await loadProject(

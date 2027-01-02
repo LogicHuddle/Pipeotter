@@ -44,3 +44,9 @@ test('the guide names every key of a step', async () => {
   const guide = await readGuide();
   for (const key of STEP_KEYS) assert.ok(guide.includes(`\`${key}\``), key);
 });
+
+test('the guide warns that runs of a pipeline can write at the same time', async () => {
+  const guide = await readGuide();
+  assert.match(guide, /can run several times at once/);
+  assert.match(guide, /no other run uses/);
+});

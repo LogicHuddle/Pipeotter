@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { describeEvents, parseProse } from '../src/pipeline/page/text.js';
+import { describeEvents, parseProse, stepAtWork, stepNews, stepStatus, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -108,4 +108,31 @@ test('joins the pieces of one thought', () => {
 test('steps that run together share a column, which counts as one', () => {
   const list = [{ id: 'a' }, { id: 'b', beside: true }, { id: 'c' }, { id: 'd' }];
   assert.deepEqual(makeLanes(list, 5), [{ title: '', columns: [[INPUT], ['a', 'b'], ['c'], ['d'], [RESULT]] }]);
+});
+
+test('a step waiting for its agent shows In line, not Running', () => {
+  const run = { status: 'running' };
+  assert.equal(WORDS[stepStatus(run, { status: 'running', inLine: true })], 'In line');
+  assert.equal(WORDS[stepStatus(run, { status: 'running', inLine: false })], 'Running');
+  assert.equal(stepStatus(run, { status: 'running' }), 'running');
+  assert.equal(stepStatus(run, { status: 'done', changed: true }), 'changed');
+  assert.equal(stepStatus({ status: 'failed' }, { status: 'running', inLine: true }), 'stopped');
+});
+
+test('the step at work is one that works, before one in line', () => {
+  const inLine = { status: 'running', inLine: true };
+  assert.equal(stepAtWork([{ status: 'done' }, inLine, { status: 'running' }]), 2);
+  assert.equal(stepAtWork([{ status: 'done' }, inLine]), 1);
+  assert.equal(stepAtWork([{ status: 'done' }]), -1);
+});
+
+test('the news about steps says In line for a step that waits for its agent', () => {
+  const run = (...list) => ({ status: 'running', steps: list });
+  const pending = { id: 'a', status: 'pending' };
+  const inLine = { id: 'a', status: 'running', inLine: true };
+  const working = { id: 'a', status: 'running', inLine: false };
+  assert.deepEqual(stepNews(run(pending), run(inLine)), [['a', 'Step 1, a: In line']]);
+  assert.deepEqual(stepNews(run(inLine), run(working)), [['a', 'Step 1, a: Running']]);
+  assert.deepEqual(stepNews(run(working), run(working)), []);
+  assert.deepEqual(stepNews(run(working), run(pending)), []);
 });

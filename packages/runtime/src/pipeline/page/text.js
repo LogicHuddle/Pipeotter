@@ -11,6 +11,29 @@ export const WORDS = {
   changed: 'Out of date',
 };
 
+/** What to show for a step. A run that could not be saved fails with its step still marked as running. */
+export function stepStatus(run, step) {
+  if (step.status === 'done' && step.changed) return 'changed';
+  if (run.status === 'failed' && (step.status === 'running' || step.status === 'waiting')) return 'stopped';
+  return step.status === 'running' && step.inLine ? 'queued' : step.status;
+}
+
+/** The place of the running step to tell about: one that works, before one in line. */
+export function stepAtWork(steps) {
+  const working = steps.findIndex((step) => step.status === 'running' && !step.inLine);
+  return working >= 0 ? working : steps.findIndex((step) => step.status === 'running');
+}
+
+/** What changed about the steps, to be read out: each as its id and the words. */
+export function stepNews(before, after) {
+  return after.steps.flatMap((step, i) => {
+    const was = before.steps[i];
+    const now = stepStatus(after, step);
+    if (!was || now === 'pending' || now === stepStatus(before, was)) return [];
+    return [[step.id, 'Step ' + (i + 1) + ', ' + step.id + ': ' + WORDS[now]]];
+  });
+}
+
 export function money(usd) {
   if (!(usd > 0)) return '$0.00';
   return usd < 0.01 ? '<$0.01' : '$' + usd.toFixed(2);

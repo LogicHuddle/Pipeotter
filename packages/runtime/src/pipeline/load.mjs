@@ -18,6 +18,8 @@ export const STEP_KEYS = [
 ];
 export const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow', 'check', 'approve']);
 export const MAX_TRIES = 3;
+/** How many pipeline runs work at the same time, unless the project says otherwise. */
+const MAX_ACTIVE = { default: 3, highest: 20 };
 
 /** @typedef {import('../loader/index.mjs').Agent} Agent */
 
@@ -51,7 +53,7 @@ export const MAX_TRIES = 3;
  * @typedef {Object} Project
  * @property {string} dir
  * @property {string} name
- * @property {{ host: string, port: number }} config
+ * @property {{ host: string, port: number, maxActive: number }} config
  * @property {Map<string, Agent>} agents
  * @property {Map<string, Pipeline>} pipelines Only those without problems.
  * @property {Map<string, { file: string, version: string }>} sources The file of each
@@ -153,7 +155,7 @@ async function loadName(dir, problems) {
  */
 async function loadProjectConfig(dir, problems, env) {
   const file = path.join(dir, 'pipeotter.config.mjs');
-  let config = { host: '127.0.0.1', port: 3000 };
+  let config = { host: '127.0.0.1', port: 3000, maxActive: MAX_ACTIVE.default };
   const report = (/** @type {unknown} */ err) => {
     problems.push(`pipeotter.config.mjs: ${errorText(err)}`);
   };
@@ -172,6 +174,11 @@ async function loadProjectConfig(dir, problems, env) {
     } catch (err) {
       report(err);
     }
+  }
+  const { maxActive } = config;
+  if (!Number.isInteger(maxActive) || maxActive < 1 || maxActive > MAX_ACTIVE.highest) {
+    report(`maxActive must be a whole number from 1 to ${MAX_ACTIVE.highest}`);
+    config.maxActive = MAX_ACTIVE.default;
   }
   if (env.PIPEOTTER_HOST) config.host = env.PIPEOTTER_HOST;
   return config;

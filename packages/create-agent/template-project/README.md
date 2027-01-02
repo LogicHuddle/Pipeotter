@@ -20,6 +20,8 @@ npx pipeotter dev
 
 `dev` prints an address, usually http://127.0.0.1:3000. Open it in your browser, type a topic and press **Run**. Press Ctrl+C in the terminal to stop.
 
+Up to three runs work at the same time, which spends money faster; to change the number, make a file `pipeotter.config.mjs` with the line `export default { maxActive: 1 };`.
+
 The researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use the script.
 
 ## What is in here
