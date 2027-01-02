@@ -133,7 +133,8 @@ overlap too, so that one pipeline can work on several inputs together.
   in line in the order they were started. This limits how fast money is spent. `maxActive` in
   `pipeotter.config.mjs` changes it.
 - A run in which every open step waits for the owner doesn't count toward the three. When
-  answered it goes on at once, even if that briefly makes four.
+  answered it does not wait for a place again, even if that briefly makes four. Its next step may
+  still wait for its agent.
 - An agent does as many steps at once as `maxActive` allows, and never fewer than its default of
   two. An agent whose own `agent.config.mjs` sets `runs.concurrency` keeps that number.
 - A step waiting for its agent shows as in line, not as working.

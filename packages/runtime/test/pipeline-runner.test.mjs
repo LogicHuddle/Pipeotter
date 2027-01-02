@@ -1376,6 +1376,70 @@ test('a step waiting for its agent is marked as in line', async (t) => {
   assert.deepEqual(inLine(), [false, false, false]);
 });
 
+const ONE_BY_ONE = { researcher: { runs: { concurrency: 1 } } };
+
+test('the time of a step starts when its agent works on it, not while it is in line', async (t) => {
+  const { replies, give } = byHand();
+  const { runner, brain } = await boot(t, { replies, configs: ONE_BY_ONE });
+  const ids = askAbout(runner, 'one', 'two', 'three');
+  const startedAt = () => ids.map((id) => runner.get(id).steps[0].startedAt);
+  await eventually(() => brain.calls.length === 1);
+  const [first, ...inLine] = startedAt();
+  assert.ok(first);
+  assert.deepEqual(inLine, [null, null]);
+
+  runner.cancel(ids[2]);
+  await until(runner, ids[2], is('stopped'));
+  const before = new Date().toISOString();
+  await give('about one', 'first');
+  await eventually(() => brain.calls.length === 2);
+  const [same, second, stopped] = startedAt();
+  assert.equal(same, first);
+  assert.ok(second >= before, `${second} is before ${before}`);
+  assert.equal(stopped, null);
+  await give('about two', 'second');
+  assert.equal((await until(runner, ids[1], is('done'))).steps[0].startedAt, second);
+});
+
+test('a new attempt after an answer has no time while it is in line', async (t) => {
+  const { replies, give } = byHand();
+  const { runner, brain } = await boot(t, { replies, configs: ONE_BY_ONE });
+  const { id } = runner.submit(pipeline([step({ id: 'write', agent: 'researcher', input: 'Write', mayAsk: true })]), {});
+  await give('Write', 'NEEDS INPUT Which otter?');
+  assert.ok((await until(runner, id, is('waiting'))).steps[0].startedAt);
+  askAbout(runner, 'other');
+  await eventually(() => brain.calls.length === 2);
+  answerShown(runner, id, 'The sea otter');
+
+  const { steps } = await until(runner, id, (run) => run.steps[0].inLine);
+  assert.equal(steps[0].startedAt, null);
+  await give('about other', 'facts');
+  await give('The sea otter', 'done');
+  assert.ok((await until(runner, id, is('done'))).steps[0].startedAt);
+});
+
+test('an approval and a step at work keep their time over a restart', async (t) => {
+  const before = await boot(t, { replies: () => NEVER, configs: ONE_BY_ONE });
+  const { id: asked } = before.runner.submit(pipeline([approve()]), {});
+  const ids = [asked, ...askAbout(before.runner, 'one', 'two')];
+  const startedAt = (runner) => ids.map((id) => runner.get(id).steps[0].startedAt);
+  await eventually(() => before.brain.calls.length === 1);
+  const known = startedAt(before.runner);
+  assert.deepEqual(known.map(Boolean), [true, true, false]);
+  await before.stop();
+
+  const { replies, give } = byHand();
+  const { runner, brain } = await boot(t, { dir: before.dir, replies, configs: ONE_BY_ONE });
+  runner.resume();
+  await eventually(() => brain.calls.length === 1);
+  assert.deepEqual(startedAt(runner), known);
+  answerShown(runner, asked, APPROVED);
+  await give('about one', 'facts');
+  await give('about two', 'facts');
+  for (const id of ids) await until(runner, id, is('done'));
+  assert.deepEqual(startedAt(runner).slice(0, 2), known.slice(0, 2));
+});
+
 test('after a restart every started run goes on at once, and queued ones stay in line', async (t) => {
   const hand = byHand();
   const before = await boot(t, { replies: hand.replies, maxActive: 2 });

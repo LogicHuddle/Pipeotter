@@ -629,6 +629,50 @@ test('an agent that says how many runs it works on keeps to that', async (t) => 
   await app.finish(ids);
 });
 
+for (const [title, files, atOnce] of [
+  ['with default settings', {}, 3],
+  ['that sets only its own concurrency', { 'agents/maker/agent.config.mjs': ONE_AT_A_TIME }, 1],
+]) {
+  test(`many steps handed at once to an agent ${title} wait in line, and none fails`, async (t) => {
+    const app = await bootSlow(t, 3, {
+      ...files,
+      'pipelines/signed.yaml': 'name: signed\nsteps:\n  - id: ok\n    approve: Good?\n  - id: work\n    agent: maker\n    workflow: slow\n',
+    });
+    const ids = [];
+    for (let i = 0; i < 30; i += 1) ids.push(await app.submit('signed', {}));
+    const runs = () => ids.map((id) => app.runner.get(id));
+    await eventually(() => runs().every((run) => run.status === 'waiting'));
+    for (const run of runs()) app.runner.answer(run.id, { decision: 'approved' }, run.steps[0].waiting.id);
+
+    await eventually(() => app.calls.length === atOnce && runs().every((run) => run.steps[1].status !== 'pending'));
+    assert.deepEqual(runs().map((run) => run.error).filter(Boolean), []);
+    assert.equal(runs().filter((run) => run.steps[1].inLine).length, 30 - atOnce);
+    await app.finish(ids);
+  });
+}
+
+test('an agent that says how many steps may wait in line keeps to that', async (t) => {
+  const app = await bootSlow(t, 3, {
+    'agents/maker/agent.config.mjs': ONE_AT_A_TIME.replace('concurrency: 1', 'concurrency: 1, maxQueue: 1'),
+  });
+  const [first, second, third] = await app.three();
+
+  assert.equal((await app.until(third, 'failed')).error.message, 'step "one": queue is full');
+  await app.finish([first, second]);
+});
+
+test('two steps side by side on one agent both work, also with room for one run', async (t) => {
+  const app = await bootSlow(t, 1, {
+    'pipelines/pair.yaml': `${flow('pair', 'slow')}  - id: two\n    agent: maker\n    beside: true\n    workflow: slow\n`,
+  });
+  const id = await app.submit('pair', {});
+
+  await eventually(() => app.calls.length === 2);
+  const { steps } = app.runner.get(id);
+  assert.deepEqual(steps.map((step) => [step.status, step.inLine]), [['running', false], ['running', false]]);
+  await app.finish([id]);
+});
+
 for (const [title, config, atOnce] of [
   ['gets the limit of the project', null, 3],
   ['keeps its own limit', ONE_AT_A_TIME, 1],

@@ -11,7 +11,7 @@ Help the person create one pipeline in the Pipeotter project in the current fold
 5. A tool that posts, sends, pays or deletes has `reversible: false`, so a run asks for sign-off.
 6. Never ask for a password or key in the chat, and never write one in a file. Name the environment variable to set before starting Pipeotter.
 7. Write in this order, so that an open `pipeotter dev` never restarts into a broken project: for each agent `AGENT.md`, then its tools, then the skills and workflows that use them; the pipeline file last. Write each code file complete, in one go. Ask before changing an existing agent, because other pipelines may use it.
-8. Before writing code (a tool, a workflow or `agent.config.mjs`), say that an open `pipeotter dev` restarts for it, and that a step working at that moment is paid for again.
+8. Before writing code (a tool, a workflow or `agent.config.mjs`), say that an open `pipeotter dev` restarts for it, and that the steps working at that moment are paid for again.
 9. Run `npx pipeotter validate` and fix what it reports.
 10. Finish by saying what was made, that it is on the page of `npx pipeotter dev`, and that **Run** uses their Claude account. Name the environment variables to set: an open `dev` must be stopped and started again from a terminal that has them. Pipeotter does not read `.env` files. Never use `pipeotter run`, `start` or `dev` yourself. Tell them to close Claude with `/exit`.
 11. Never touch `data/`, which holds their runs.

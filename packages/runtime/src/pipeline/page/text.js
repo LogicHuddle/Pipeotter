@@ -24,6 +24,21 @@ export function stepAtWork(steps) {
   return working >= 0 ? working : steps.findIndex((step) => step.status === 'running');
 }
 
+/**
+ * The run that the list of pipelines shows for each pipeline: the newest one
+ * that waits for a person, so that its question is not missed, or else the newest.
+ */
+export function shownRuns(runs) {
+  const shown = new Map();
+  for (const run of runs) {
+    const known = shown.get(run.pipeline);
+    const waits = run.status === 'waiting';
+    const knownWaits = Boolean(known) && known.status === 'waiting';
+    if (!known || (waits === knownWaits ? known.createdAt < run.createdAt : waits)) shown.set(run.pipeline, run);
+  }
+  return shown;
+}
+
 /** What changed about the steps, to be read out: each as its id and the words. */
 export function stepNews(before, after) {
   return after.steps.flatMap((step, i) => {

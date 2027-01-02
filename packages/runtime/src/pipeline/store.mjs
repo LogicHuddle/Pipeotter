@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {{ code: string, message: string } | null} error
  * @property {(NonNullable<import('../store/runs.mjs').Run['waiting']> & { id: string }) | null} waiting The open question; `id` is new for each.
  * @property {Usage} usage Of all attempts together.
- * @property {string | null} startedAt
+ * @property {string | null} startedAt When the agent first worked on the current attempt, or the approval was asked for. Null while a new attempt is in line.
  * @property {string | null} finishedAt
  * @property {Array<{ at: string, by: 'run' | 'you', output: *, runId: string | null }>} [versions] Oldest first.
  * @property {number} [version] Place of the current output in `versions`.

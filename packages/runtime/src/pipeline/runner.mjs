@@ -369,6 +369,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
       return;
     }
     step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
+    if (!step.inLine) step.startedAt ??= now();
     step.waiting = withId(agentRun.waiting, step.waiting);
     run.status = statusOf(run);
     pumpSoon(); // It may have given up its place.
@@ -419,7 +420,6 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
    */
   async function runAgent(going, step, definition) {
     const { run } = going;
-    step.startedAt ??= now();
     const agent = getAgent(step.agent);
     if (!step.runId) {
       const scope = outputs(run);
@@ -429,6 +429,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
       step.runId = randomUUID();
       step.attempts.push(step.runId);
       step.status = 'running';
+      step.startedAt = null; // Until the agent works on this attempt.
       run.status = statusOf(run);
       save(run);
     }
@@ -592,6 +593,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     step.waiting = null;
     step.inLine = false;
     step.finishedAt = now();
+    step.startedAt ??= step.finishedAt; // It failed before its agent worked, or nobody saw it work.
     step.output = result.output ?? null;
     if ('error' in result && result.error) {
       step.status = 'failed';

@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { describeEvents, parseProse, stepAtWork, stepNews, stepStatus, WORDS } from '../src/pipeline/page/text.js';
+import { describeEvents, parseProse, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -135,4 +135,16 @@ test('the news about steps says In line for a step that waits for its agent', ()
   assert.deepEqual(stepNews(run(inLine), run(working)), [['a', 'Step 1, a: Running']]);
   assert.deepEqual(stepNews(run(working), run(working)), []);
   assert.deepEqual(stepNews(run(working), run(pending)), []);
+});
+
+test('the list of pipelines shows a run that waits for you before a newer one', () => {
+  const run = (pipeline, day, status) => ({ pipeline, createdAt: `2027-01-0${day}T00:00:00.000Z`, status });
+  const waiting = run('reel', 2, 'waiting');
+  const runs = [run('reel', 1, 'waiting'), run('reel', 4, 'done'), waiting, run('reel', 3, 'running'), run('news', 1, 'done'), run('news', 2, 'failed')];
+  for (const list of [runs, runs.toReversed()]) {
+    const shown = shownRuns(list);
+    assert.deepEqual([...shown.keys()].sort(), ['news', 'reel']);
+    assert.equal(shown.get('reel'), waiting);
+    assert.equal(shown.get('news').status, 'failed');
+  }
 });

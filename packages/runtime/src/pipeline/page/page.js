@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeEvents, duration, money, stepAtWork, stepNews, stepStatus, WORDS } from './text.js';
+import { asText, bytes, clock, describeEvents, duration, money, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -104,6 +104,9 @@ function stepTime(run, step) {
   const end = step.finishedAt || (isOver(run) ? run.updatedAt : '');
   return Math.max(0, (end ? Date.parse(end) : Date.now()) - Date.parse(step.startedAt));
 }
+
+/** Whether to show a cost. A new try that is in line has no time yet, but its earlier ones were paid for. */
+function hasCost(step) { return Boolean(step.startedAt) || step.usage.costUsd > 0; }
 
 // ---------- requests ----------
 /** Never rejects; status 0 means that nobody answered. */
@@ -402,11 +405,7 @@ function draw() {
 const pipelineItems = new Map();
 function drawPipelines() {
   const list = project ? project.pipelines : [];
-  const newest = new Map();
-  for (const run of runs.values()) {
-    const known = newest.get(run.pipeline);
-    if (!known || known.createdAt < run.createdAt) newest.set(run.pipeline, run);
-  }
+  const shown = shownRuns(runs.values());
   place($('pipelines'), list.map((pipeline) => {
     let item = pipelineItems.get(pipeline.name);
     if (!item) {
@@ -415,7 +414,7 @@ function drawPipelines() {
       item.node.append(el('span', 'item-name', pipeline.name), item.note, item.dots);
       pipelineItems.set(pipeline.name, item);
     }
-    const run = newest.get(pipeline.name);
+    const run = shown.get(pipeline.name);
     const count = pipeline.steps.length + (pipeline.steps.length === 1 ? ' step' : ' steps');
     setText(item.note, run ? LAST_RUN[run.status] : count + ', not run yet');
     item.note.classList.toggle('need', Boolean(run && (run.status === 'waiting' || run.status === 'failed')));
@@ -601,7 +600,7 @@ function drawCards(run, pipeline) {
       title: definition.id,
       text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent || 'Waits for your yes',
       status: run ? stepStatus(run, step) : 'pending',
-      figures: step.startedAt ? duration(stepTime(run, step)) + '  ' + money(step.usage.costUsd) : '',
+      figures: [step.startedAt && duration(stepTime(run, step)), hasCost(step) && money(step.usage.costUsd)].filter(Boolean).join('  '),
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
     });
   });
@@ -1284,7 +1283,8 @@ function makePanel(runId, definition) {
     update(current, step) {
       const state = current ? stepStatus(current, step) : 'pending';
       tabs.paint();
-      timeBox.hidden = costBox.hidden = !step.startedAt;
+      timeBox.hidden = !step.startedAt;
+      costBox.hidden = !hasCost(step);
       setStatus(status, state);
       setText(time, step.startedAt ? duration(stepTime(current, step)) : '');
       setText(cost, money(step.usage.costUsd));

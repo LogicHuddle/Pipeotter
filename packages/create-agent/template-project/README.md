@@ -38,7 +38,7 @@ Run this in a second terminal, while `dev` is open or not:
 npx pipeotter new pipeline
 ```
 
-Claude Code opens, discusses the pipeline with you and builds it. It can also write the tools a step needs to reach a website, a file or another program. It uses your Claude account. Type `/exit` when you are done. `dev` restarts when code is added, so a step that is working at that moment is paid for again.
+Claude Code opens, discusses the pipeline with you and builds it. It can also write the tools a step needs to reach a website, a file or another program. It uses your Claude account. Type `/exit` when you are done. `dev` restarts when code is added, so the steps that are working at that moment are paid for again.
 
 ## Change it
 

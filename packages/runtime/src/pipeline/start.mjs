@@ -16,6 +16,9 @@ import { createPipelineRunner } from './runner.mjs';
 import { createProjectServer } from './server.mjs';
 import { openPipelineStore } from './store.mjs';
 
+/** How many steps may wait in line for one agent, unless the agent says so itself. */
+const MAX_QUEUE = 10_000;
+
 /**
  * Boot a project in one process: every agent, the pipeline runner and one HTTP
  * server. All history is kept under `<project>/data/`. Only one process at a time
@@ -118,7 +121,7 @@ export async function startProject({
       const dir = path.join(project.dir, 'agents', name);
       // As the file says it, before the defaults: only then is it the agent's own choice.
       const { rawConfig } = await loadAgent(dir);
-      const ownLimit = /** @type {{ concurrency?: number } | undefined} */ (rawConfig.runs)?.concurrency;
+      const own = /** @type {{ concurrency?: number, maxQueue?: number } | undefined} */ (rawConfig.runs);
       const agent = await start({
         dir,
         drivers: driverList,
@@ -126,8 +129,12 @@ export async function startProject({
           // Both: a loaded agent config already names a database inside the agent folder.
           benchDir: path.join(home, 'bench'),
           storePath: path.join(home, 'pipeotter.db'),
-          // So that runs of the pipeline do not wait for each other at an agent.
-          ...(ownLimit === undefined && { runs: { concurrency: Math.max(2, project.config.maxActive) } }),
+          runs: {
+            // So that runs of the pipeline do not wait for each other at an agent.
+            ...(own?.concurrency === undefined && { concurrency: Math.max(2, project.config.maxActive) }),
+            // A step that cannot get in line fails, so there is room for every run.
+            ...(own?.maxQueue === undefined && { maxQueue: MAX_QUEUE }),
+          },
         },
         listen: false,
         env,
