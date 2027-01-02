@@ -49,7 +49,9 @@ npx pipeotter dev
 
 1. Open the address it prints, usually <http://127.0.0.1:3000>.
 2. Type a topic, such as `Why octopuses have three hearts`, and press **Run**.
-3. Watch the two steps. The finished script appears under **Result**.
+3. Watch the two cards work, one after the other. Then press **Read the result**.
+
+Click a card to see what the agent wrote, what it was asked and what it was given.
 
 Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
 
@@ -119,6 +121,18 @@ output: "{{steps.script.output}}"
 - `steps` run from top to bottom. Each has its own `id`, and `agent` is a folder name in `agents/`.
 - `{{input.topic}}` puts in what you typed. `{{steps.research.output}}` puts in the result of an earlier step. Keep text with `{{ }}` in quotes.
 - `output` is the final result. Without it, you get the result of the last step.
+
+Three more lines are only for how a step looks on the page. You can leave them out:
+
+```yaml
+  - id: script
+    agent: writer
+    stage: Write it              # starts a new group of cards with this title
+    icon: pen
+    summary: Writes the script   # shown on the card instead of the agent's name
+```
+
+`icon` is one of `spark`, `search`, `pen`, `shield`, `tap`, `flag`, `map`, `quote`, `film`, `image`, `mic`, `chat`, `eye`, `chart`, `globe`, `play`, `book`, `list`, `heart`, `bug`, `refresh` or `check`.
 
 Names and step ids use small letters, digits and `-`, and start with a letter.
 

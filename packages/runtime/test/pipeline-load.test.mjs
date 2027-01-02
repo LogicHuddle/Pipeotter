@@ -127,6 +127,14 @@ output: "{{steps.video.output.file}}"
   ]);
 });
 
+test('a step may say how it looks on the page, and has nothing extra if it does not', async () => {
+  const loaded = await load(change(ASK, `${ASK}\n    stage: Write it\n    icon: pen\n    summary: Writes the script`));
+  assert.deepEqual(loaded.problems, []);
+  const [research, script] = loaded.pipelines.get('reel-script').steps;
+  assert.deepEqual([script.stage, script.icon, script.summary], ['Write it', 'pen', 'Writes the script']);
+  assert.deepEqual(Object.keys(research), ['id', 'agent', 'kind', 'name', 'input', 'files']);
+});
+
 const MISTAKES = [
   ['broken YAML', change('name: reel-script', 'name: [reel'), 'reel-script.yaml:'],
   ['wrong name', change('name: reel-script', 'name: other'), 'name must be "reel-script"'],
@@ -159,6 +167,9 @@ const MISTAKES = [
     'put {{...}} in quotes',
   ],
   ['task without skill', change(ASK, `${ASK}\n    task: x`), 'task only goes with skill'],
+  ['stage that is no text', change(ASK, `${ASK}\n    stage: 3`), 'step script: stage must be text'],
+  ['empty summary', change(ASK, `${ASK}\n    summary: ""`), 'step script: summary must be text'],
+  ['unknown icon', change(ASK, `${ASK}\n    icon: rocket`), 'step script: unknown icon "rocket". Use one of spark, search, pen,'],
   ['not a mapping', '- a\n', 'must be a mapping'],
 ];
 

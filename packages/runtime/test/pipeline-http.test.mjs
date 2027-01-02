@@ -180,17 +180,44 @@ test('serves the page and describes the project', async (t) => {
 
   const { body } = await app.json('/api/project');
   assert.equal(body.name, 'demo');
-  assert.deepEqual(body.agents, ['maker', 'writer']);
+  assert.deepEqual(body.agents.map((agent) => agent.name), ['maker', 'writer']);
+  assert.deepEqual(body.agents[1], {
+    name: 'writer',
+    about: '# Who you are\nYou are writer.',
+    model: 'claude-code/sonnet',
+    skills: [],
+    workflows: [],
+  });
+  assert.deepEqual(body.agents[0].workflows[0], { name: 'files', description: 'Test workflow.' });
   assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish-twice', 'publish', 'slow', 'title', 'write']);
   assert.deepEqual(body.pipelines[5], {
     name: 'write',
     description: 'Writes about a topic',
     input: { topic: 'What it is about' },
     steps: [
-      { id: 'research', agent: 'writer', kind: 'ask', name: null },
-      { id: 'script', agent: 'writer', kind: 'ask', name: null },
+      { id: 'research', agent: 'writer', kind: 'ask', name: null, input: 'Facts about {{input.topic}}', files: [] },
+      { id: 'script', agent: 'writer', kind: 'ask', name: null, input: 'Script from {{steps.research.output}}', files: [] },
     ],
+    output: '{{steps.script.output}}',
   });
+});
+
+test('everything the page loads comes from here, so it works offline', async (t) => {
+  const app = await boot(t);
+  const html = await (await app.get('/')).text();
+  const css = await (await app.get('/page/page.css')).text();
+  const linked = [...html.matchAll(/(?:href|src)="(?!data:|#)([^"]+)"/g)].map((match) => match[1]);
+  const fonts = [...css.matchAll(/url\(["']?([^"')]+)/g)].map((match) => `/page/${match[1]}`);
+  assert.ok(linked.length >= 2 && fonts.length === 3, JSON.stringify([linked, fonts]));
+  for (const route of [...linked, ...fonts]) {
+    assert.match(route, /^\/page\//);
+    assert.equal((await app.get(route)).status, 200, route);
+  }
+  const script = await app.get('/page/page.js');
+  assert.match(script.headers.get('content-type'), /^text\/javascript/);
+  assert.equal(script.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await app.get('/page/../server.mjs')).status, 404);
+  assert.equal((await app.get('/page/%2e%2e/server.mjs')).status, 404);
 });
 
 test('runs a pipeline, lists runs and shows a step', async (t) => {

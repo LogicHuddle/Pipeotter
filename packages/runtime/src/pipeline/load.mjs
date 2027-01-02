@@ -4,12 +4,14 @@ import { pathToFileURL } from 'node:url';
 import { isCollection, parseDocument, visit } from 'yaml';
 import { loadAgent } from '../loader/index.mjs';
 import { validateAgent } from '../loader/validate.mjs';
+import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
 const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
-const STEP_KEYS = ['id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'files'];
+const LOOK_KEYS = ['stage', 'icon', 'summary'];
+const STEP_KEYS = ['id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'files', ...LOOK_KEYS];
 const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
 
 /** @typedef {import('../loader/index.mjs').Agent} Agent */
@@ -22,6 +24,9 @@ const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
  * @property {string | null} name The skill or workflow.
  * @property {unknown} input Unfilled `ask` text, `task` text or workflow input.
  * @property {string[]} files
+ * @property {string} [stage] Name of the stage that starts here on the page.
+ * @property {string} [icon] One of `STEP_ICONS`.
+ * @property {string} [summary] A few words for its card.
  */
 
 /**
@@ -285,6 +290,26 @@ function readWork(raw, misspelled, project, report) {
 }
 
 /**
+ * How the step looks on the page; a key that is not there is left out.
+ * @param {Record<string, unknown>} raw
+ * @param {(problem: string) => void} report
+ * @returns {Pick<Step, 'stage' | 'icon' | 'summary'>}
+ */
+function readLook(raw, report) {
+  /** @type {Record<string, string>} */
+  const look = {};
+  for (const key of LOOK_KEYS) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const value = raw[key];
+    if (!isText(value)) report(`${key} must be text`);
+    else if (key === 'icon' && !STEP_ICONS.includes(String(value))) {
+      report(`unknown icon "${value}". Use one of ${STEP_ICONS.join(', ')}`);
+    } else look[key] = String(value);
+  }
+  return look;
+}
+
+/**
  * @param {unknown} raw
  * @param {number} index
  * @param {Known} known
@@ -331,7 +356,7 @@ function readStep(raw, index, known, project, report) {
     }
   }
 
-  return work && { id, agent: String(raw.agent), ...work, files: /** @type {string[]} */ (files) };
+  return work && { id, agent: String(raw.agent), ...work, files: /** @type {string[]} */ (files), ...readLook(raw, at) };
 }
 
 /**

@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
 
-const pageHtml = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
+const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
+const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
 
 /** Files safe to open in the browser; anything else a step wrote only downloads. */
 const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.wav', '.m4a']);
@@ -22,13 +24,14 @@ function isObject(value) {
 function describe(project) {
   return {
     name: project.name,
-    agents: [...project.agents.keys()],
-    pipelines: [...project.pipelines.values()].map(({ name, description, input, steps }) => ({
+    agents: [...project.agents].map(([name, agent]) => ({
       name,
-      description,
-      input,
-      steps: steps.map((step) => ({ id: step.id, agent: step.agent, kind: step.kind, name: step.name })),
+      about: agent.identity,
+      model: String(agent.meta.brains.maker),
+      skills: [...agent.skills.values()].map((skill) => ({ name: skill.name, description: skill.description })),
+      workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
+    pipelines: [...project.pipelines.values()],
   };
 }
 
@@ -114,6 +117,8 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
   app.get('/', (_req, res) => {
     res.status(200).type('html').send(pageHtml);
   });
+
+  app.use('/page', express.static(PAGE_DIR, { index: false, redirect: false }));
 
   app.get('/api/project', (_req, res) => {
     res.status(200).json(describe(project));

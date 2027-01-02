@@ -1,0 +1,250 @@
+// Draws the cards of a pipeline and the lines between them.
+import { button, el, icon, setText, svg } from './dom.js';
+import { makeLanes, usedBy } from './layout.js';
+import { WORDS } from './text.js';
+
+const PER_LANE = 4;
+const MIN_FIT = 0.63;
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 1.5;
+const HOT = '#ec9a3c';
+const COLD = '#4b4842';
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+/**
+ * @param {{ view: HTMLElement, sizer: HTMLElement, world: HTMLElement, onPick: (id: string) => void, onLayout: () => void }} options
+ *   `view` scrolls, `sizer` has the size after zooming, and `world` holds the cards.
+ *   `onLayout` has to draw again: the window became narrow or wide.
+ */
+export function createCanvas({ view, sizer, world, onPick, onLayout }) {
+  const narrow = matchMedia('(max-width: 700px)');
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const lines = svg('svg', { class: 'lines', 'aria-hidden': 'true' });
+  let builtKey = '';
+  let linesKey = '';
+  /** The cards by id, in the order they run. */
+  let cards = new Map();
+  let steps = [];
+  let picked = '';
+  /** The zoom a person chose; 0 fits the width. */
+  let chosen = 0;
+  let zoom = 1;
+
+  function makeCard(id, info) {
+    const node = button('node', null, () => onPick(id));
+    const box = el('span', 'node-icon');
+    box.append(icon(info.icon));
+    const words = el('span', 'node-words');
+    const text = el('span', 'node-text');
+    const figures = el('span', 'node-figures');
+    words.append(el('span', 'node-title', info.title), text, figures);
+    const badge = el('span', 'badge');
+    badge.setAttribute('aria-hidden', 'true');
+    const state = el('span', 'sr');
+    node.append(box, words, badge, state);
+    node.dataset.id = id;
+    const wrap = el('div', 'spot');
+    wrap.append(node);
+    if (info.tool) {
+      const tool = el('div', 'tool');
+      const round = el('span', 'tool-icon');
+      round.append(icon(info.tool.icon));
+      tool.append(round, el('span', '', info.tool.name));
+      wrap.append(tool);
+    }
+    return { wrap: wrap, node: node, text: text, figures: figures, badge: badge, state: state, status: '', lane: 0, tool: wrap.querySelector('.tool-icon') };
+  }
+
+  function build(infos) {
+    cards = new Map();
+    const lanes = makeLanes(steps, narrow.matches ? Infinity : PER_LANE);
+    const nodes = lanes.map(({ title, ids }, index) => {
+      const lane = el('section', 'lane' + (index % 2 && !narrow.matches ? ' back' : ''));
+      if (title) lane.append(el('h3', '', title));
+      const row = el('div', 'row');
+      for (const id of ids) {
+        const card = makeCard(id, infos.get(id));
+        card.lane = index;
+        cards.set(id, card);
+        row.append(card.wrap);
+      }
+      lane.append(row);
+      return lane;
+    });
+    world.classList.toggle('tall', narrow.matches);
+    world.replaceChildren(...nodes, lines);
+    linesKey = '';
+  }
+
+  const BADGES = { done: () => icon('check'), failed: () => icon('x'), waiting: () => 'You', stopped: () => '!', queued: () => '…' };
+
+  function update(card, info) {
+    setText(card.text, info.text || '');
+    setText(card.figures, info.figures || '');
+    card.figures.hidden = !info.figures;
+    if (card.status !== info.status) {
+      card.status = info.status;
+      card.node.className = 'node ' + info.status;
+      card.badge.className = 'badge ' + info.status;
+      const make = BADGES[info.status];
+      card.badge.replaceChildren(...(make ? [make()] : []));
+      card.badge.hidden = !make && info.status !== 'running';
+    }
+    setText(card.state, info.say || WORDS[info.status] || '');
+  }
+
+  /** Place of a node in the world, before zooming. */
+  function box(node) {
+    let x = 0;
+    let y = 0;
+    for (let at = node; at && at !== world; at = at.offsetParent) { x += at.offsetLeft; y += at.offsetTop; }
+    return { l: x, t: y, r: x + node.offsetWidth, b: y + node.offsetHeight, cx: x + node.offsetWidth / 2, cy: y + node.offsetHeight / 2 };
+  }
+
+  /** The line from one card to the next one. */
+  function nextPath(a, b, laneA, laneB) {
+    if (narrow.matches) return `M${a.cx} ${a.b}V${b.t - 5}`;
+    const way = laneA % 2 ? -1 : 1;
+    const from = way > 0 ? a.r : a.l;
+    if (laneA === laneB) {
+      const to = (way > 0 ? b.l : b.r) - way * 5;
+      // Cards differ in height, and a line that is only slightly crooked looks like a mistake.
+      return `M${from} ${(a.cy + b.cy) / 2}H${to}`;
+    }
+    // Out of the row, down, and into the next one, which runs the other way.
+    const to = (way > 0 ? b.r : b.l) + way * 5;
+    const edge = way > 0 ? Math.max(a.r, b.r) + 34 : Math.min(a.l, b.l) - 34;
+    const turn = 14 * way;
+    return `M${from} ${a.cy}H${edge - turn}Q${edge} ${a.cy} ${edge} ${a.cy + 14}V${b.cy - 14}Q${edge} ${b.cy} ${edge - turn} ${b.cy}H${to}`;
+  }
+
+  /** The line from a card to one further on that uses it. */
+  function usePath(a, b) {
+    if (narrow.matches) return `M${a.r} ${a.cy}C${a.r + 44} ${a.cy} ${b.r + 44} ${b.cy} ${b.r + 5} ${b.cy}`;
+    const from = b.t > a.b ? { y: a.b, bend: a.b + 56 } : { y: a.t, bend: a.t - 56 };
+    return `M${a.cx} ${from.y}C${a.cx} ${from.bend} ${b.cx} ${b.t - 56} ${b.cx} ${b.t - 5}`;
+  }
+
+  function marker(id, color) {
+    return svg('marker', { id: id, viewBox: '0 0 8 8', refX: 6.5, refY: 4, markerWidth: 6, markerHeight: 6, orient: 'auto' },
+      svg('path', { d: 'M1 1l5.5 3L1 7', fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  }
+
+  function drawLines() {
+    const ids = [...cards.keys()];
+    const places = new Map(ids.map((id) => [id, box(cards.get(id).node)]));
+    const key = JSON.stringify([picked, still.matches, ids.map((id) => [cards.get(id).status, places.get(id)])]);
+    if (key === linesKey) return;
+    linesKey = key;
+    const drawn = [svg('defs', {}, marker('to-hot', HOT), marker('to-cold', COLD))];
+    const line = (d, hot, dashes) => drawn.push(svg('path', {
+      d: d, fill: 'none', stroke: hot ? HOT : COLD, 'stroke-width': 2.2, 'stroke-linecap': 'round',
+      'marker-end': `url(#${hot ? 'to-hot' : 'to-cold'})`, ...(dashes ? { 'stroke-dasharray': '2 6' } : {}),
+    }));
+    ids.forEach((id, i) => {
+      const card = cards.get(id);
+      if (i > 0) {
+        const before = cards.get(ids[i - 1]);
+        const hot = before.status === 'done' && card.status !== 'pending';
+        const d = nextPath(places.get(ids[i - 1]), places.get(id), before.lane, card.lane);
+        line(d, hot);
+        if (card.status === 'running' && !still.matches) {
+          drawn.push(svg('circle', { r: 5, fill: '#f4f0e8' }, svg('animateMotion', { dur: '1.1s', repeatCount: 'indefinite', path: d })));
+        }
+      }
+      if (card.tool) {
+        const a = places.get(id);
+        const b = box(card.tool);
+        drawn.push(svg('path', { d: `M${a.cx} ${a.b}V${b.t}`, stroke: card.status === 'done' || card.status === 'running' ? HOT : COLD, 'stroke-width': 1.8 }));
+      }
+    });
+    // What the chosen card uses, or is used by, beyond the card next to it.
+    for (const step of steps) {
+      for (const used of usedBy(step)) {
+        if (!places.has(used) || (picked !== step.id && picked !== used)) continue;
+        if (ids.indexOf(step.id) - ids.indexOf(used) === 1) continue;
+        line(usePath(places.get(used), places.get(step.id)), cards.get(used).status === 'done' && cards.get(step.id).status !== 'pending', true);
+      }
+    }
+    lines.replaceChildren(...drawn);
+  }
+
+  function resize() {
+    const width = world.offsetWidth;
+    if (!width) return;
+    zoom = chosen || clamp(view.clientWidth / width, MIN_FIT, 1);
+    world.style.transform = `scale(${zoom})`;
+    sizer.style.width = width * zoom + 'px';
+    sizer.style.height = world.offsetHeight * zoom + 'px';
+    drawLines();
+  }
+
+  narrow.addEventListener('change', onLayout);
+  const watch = new ResizeObserver(resize);
+  watch.observe(view);
+  watch.observe(world);
+
+  // Dragging the background moves the view; a finger scrolls it anyway.
+  view.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType !== 'mouse' || ev.button || ev.target.closest('button')) return;
+    const from = { x: ev.clientX + view.scrollLeft, y: ev.clientY + view.scrollTop };
+    const move = (at) => view.scrollTo(from.x - at.clientX, from.y - at.clientY);
+    const end = () => {
+      view.classList.remove('dragging');
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', end);
+      removeEventListener('pointercancel', end);
+    };
+    view.classList.add('dragging');
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+  });
+
+  return {
+    /**
+     * @param {string} key Changes with what is shown.
+     * @param {Array<{ id: string, stage?: string, input: unknown, files?: string[] }>} newSteps
+     * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, tool?: { icon: string, name: string } }>} infos
+     * @param {string} newPicked
+     */
+    draw(key, newSteps, infos, newPicked) {
+      steps = newSteps;
+      picked = newPicked;
+      const shape = key + narrow.matches + JSON.stringify([...infos].map(([id, info]) => [id, info.icon, info.title, info.tool]))
+        + JSON.stringify(steps.map((step) => step.stage));
+      if (shape !== builtKey) {
+        builtKey = shape;
+        build(infos);
+      }
+      for (const [id, card] of cards) {
+        update(card, infos.get(id));
+        card.node.setAttribute('aria-pressed', String(id === picked));
+      }
+      resize();
+    },
+    /** @param {string} id */
+    reveal(id) {
+      const card = cards.get(id);
+      if (card) card.wrap.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    },
+    /** @param {string} id */
+    focus(id) {
+      const card = cards.get(id);
+      if (card) card.node.focus({ preventScroll: true });
+      return Boolean(card);
+    },
+    /** @param {number} change 0 fits the width again. */
+    zoomBy(change) {
+      if (change) chosen = clamp(zoom + change, MIN_ZOOM, MAX_ZOOM);
+      else chosen = clamp(view.clientWidth / world.offsetWidth, MIN_ZOOM, 1);
+      resize();
+    },
+    /** A new pipeline starts at the top, fitting the width. */
+    reset() {
+      chosen = 0;
+      view.scrollTo(0, 0);
+    },
+  };
+}
