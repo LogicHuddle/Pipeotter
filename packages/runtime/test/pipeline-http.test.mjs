@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mockBrain, tempDir } from '@pipeotter/testing';
 import { startProject } from '../src/index.mjs';
+import { fakeTime } from './fixtures/fake-time.mjs';
 
 const NODE_MODULES = fileURLToPath(new URL('../../../node_modules', import.meta.url));
 const MISSING = '00000000-0000-0000-0000-000000000000';
@@ -144,11 +145,11 @@ async function writeFiles(dir, files) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ dir?: string, script?: object }} [options]
+ * @param {{ dir?: string, script?: object, time?: object, schedules?: boolean }} [options]
  */
-async function boot(t, { dir, script } = {}) {
+async function boot(t, { dir, script, ...more } = {}) {
   const root = dir ?? (await makeProject());
-  const app = await startProject({ dir: root, drivers: [mockBrain(script)], config: { port: 0 }, env: {} });
+  const app = await startProject({ dir: root, drivers: [mockBrain(script)], config: { port: 0 }, env: {}, ...more });
   t.after(() => app.stop());
 
   const get = (route, options) => fetch(app.url + route, options);
@@ -201,6 +202,7 @@ test('serves the page and describes the project', async (t) => {
     about: '# Who you are\nYou are writer.',
     version: body.agents[1].version,
     model: 'claude-code/sonnet',
+    reviewer: 'claude-code/opus',
     web: false,
     skills: [],
     workflows: [],
@@ -216,6 +218,8 @@ test('serves the page and describes the project', async (t) => {
       { id: 'script', agent: 'writer', kind: 'ask', name: null, input: 'Script from {{steps.research.output}}', files: [] },
     ],
     output: '{{steps.script.output}}',
+    allow: [],
+    schedule: null,
   });
 });
 
@@ -446,6 +450,20 @@ test('lists and serves the files of a step', async (t) => {
   await fs.rm(path.join(app.dir, 'data/agents/maker/bench/jobs', run.steps[0].runId), { recursive: true });
   assert.deepEqual(code(await app.json(`${step}/files`)), [410, 'files_expired']);
   assert.deepEqual(code(await app.json(`${step}/file?path=page.html`)), [410, 'files_expired']);
+});
+
+test('the events of a step have those of each round and review, once each', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, { 'pipelines/reviewed.yaml': 'name: reviewed\nsteps:\n  - id: one\n    agent: writer\n    ask: Write\n    review: true\n' });
+  const app = await boot(t, { dir, script: { maker: ['long', 'FAIL\nToo long', 'short', 'PASS', 'plain'] } });
+  const id = await app.submit('reviewed', {});
+  const [step] = (await app.until(id, 'done')).steps;
+  const { events } = (await app.json(`/api/pipeline-runs/${id}/steps/one/events`)).body;
+  const answers = events.filter((event) => event.type === 'answer').map((event) => [event.runId, event.text]);
+  assert.deepEqual(answers.sort(), [
+    [step.attempts[0], 'long'], [step.reviewRuns[0], 'FAIL\nToo long'], [step.attempts[1], 'short'], [step.reviewRuns[1], 'PASS'],
+  ].sort());
+  assert.equal(new Set(events.map((event) => event.runId + ' ' + event.seq)).size, events.length);
 });
 
 test('a step that has not run yet has no events and no files', async (t) => {
@@ -950,4 +968,187 @@ test('requireIdle refuses an unfinished run before any agent starts', async (t) 
   await app.stop();
   const idle = await startProject({ ...options, requireIdle: true });
   await idle.stop();
+});
+
+// ---------- tools a pipeline may use without asking ----------
+const PUBLISH_TOOL = MAKER_FILES['tools/publish/tool.mjs'].replace('async run() {', 'async run() { await globalThis.publishTool?.();');
+const allow = (file, tools) => ({ [`pipelines/${file}.yaml`]: `${PIPELINES[`${file}.yaml`]}allow: [${tools}]\n` });
+/** What the agents recorded about sign-offs of a step. */
+const signoffs = async (app, id, step = 'one') =>
+  (await app.json(`/api/pipeline-runs/${id}/steps/${step}/events`)).body.events.filter((e) => e.type === 'signoff').map((e) => e.preapproved === true);
+
+test('a pipeline uses the tools in allow without asking, and nothing sent can add to them', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, allow('publish', 'publish'));
+  const app = await boot(t, { dir });
+  const id = await app.submit('publish', {});
+  assert.deepEqual((await app.until(id, 'done')).output, { published: true });
+  assert.deepEqual(await signoffs(app, id), [true]);
+
+  // The same agent and tool, from a pipeline that does not allow it.
+  const more = { allow: ['publish'], definition: { allow: ['publish'] } };
+  const res = await app.post('/api/pipelines/publish-twice/runs', { input: {}, ...more });
+  const other = res.body.runId;
+  await app.until(other, 'waiting');
+  assert.deepEqual(await signoffs(app, other), [false]);
+  assert.deepEqual(code(await app.post('/api/pipelines/publish-twice/runs', { input: more })), [400, 'invalid_input']);
+});
+
+test('allow covers the tools of that name of every agent in the pipeline', async (t) => {
+  const dir = await makeProject();
+  const ofWriter = (kind, file) => ({ [`agents/writer/${kind}/publish/${file}`]: MAKER_FILES[`${kind}/publish/${file}`] });
+  const both = `${PIPELINES['publish.yaml'].replace('name: publish', 'name: both')}  - id: two
+    agent: writer
+    workflow: publish
+`;
+  await writeFiles(dir, { ...ofWriter('tools', 'tool.mjs'), ...ofWriter('workflows', 'workflow.mjs'), 'pipelines/both.yaml': `${both}allow: [publish]\n` });
+  const app = await boot(t, { dir });
+  const id = await app.submit('both', {});
+  await app.until(id, 'done');
+  assert.deepEqual([await signoffs(app, id, 'one'), await signoffs(app, id, 'two')], [[true], [true]]);
+});
+
+test('after a restart an allowed tool goes on without asking, before the runner is there', async (t) => {
+  const calls = [];
+  globalThis.publishTool = () => new Promise((resolve) => calls.push(resolve));
+  t.after(() => delete globalThis.publishTool);
+  const dir = await makeProject();
+  await writeFiles(dir, { ...allow('publish', 'publish'), 'agents/maker/tools/publish/tool.mjs': PUBLISH_TOOL });
+  const first = await boot(t, { dir });
+  const id = await first.submit('publish', {});
+  await eventually(() => calls.length === 1);
+  await first.stop();
+
+  // `writer` starts after `maker` and before the runner.
+  const release = holdAgent(t, 'writer');
+  const starting = boot(t, { dir });
+  await eventually(() => calls.length === 2);
+  release();
+  const app = await starting;
+  calls[1]();
+  await app.until(id, 'done');
+  assert.deepEqual(await signoffs(app, id), [true, true]);
+});
+
+test('a run keeps the allow list it started with, also over a restart', async (t) => {
+  const calls = holdSlowTool(t);
+  const dir = await makeProject();
+  const steps = `name: later
+steps:
+  - id: wait
+    agent: maker
+    workflow: slow
+  - id: one
+    agent: maker
+    workflow: publish
+`;
+  const write = (tools) => writeFiles(dir, { 'pipelines/later.yaml': `${steps}allow: [${tools}]\n` });
+  await write('publish');
+  const first = await boot(t, { dir });
+  const old = await first.submit('later', {});
+  await eventually(() => calls.length === 1);
+
+  await write('');
+  await first.reload();
+  calls[0]();
+  await first.until(old, 'done');
+  assert.deepEqual(await signoffs(first, old), [true]);
+
+  const next = await first.submit('later', {});
+  await eventually(() => calls.length === 2);
+  calls[1]();
+  await first.until(next, 'waiting');
+  await first.stop();
+
+  // Nor does a longer list reach a run that already waits for a person.
+  await write('publish');
+  const app = await boot(t, { dir });
+  await eventually(async () => (await signoffs(app, next)).length === 2);
+  assert.deepEqual(await signoffs(app, next), [false, false]);
+  assert.equal((await app.until(next, 'waiting')).steps[1].status, 'waiting');
+});
+
+test('an ended run takes over a shorter allow list when nothing else changed', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, allow('publish', 'publish'));
+  const app = await boot(t, { dir });
+  const id = await app.submit('publish', {});
+  await app.until(id, 'done');
+  const route = `/api/pipeline-runs/${id}`;
+
+  await writeFiles(dir, allow('publish', ''));
+  await app.reload();
+  await eventually(async () => (await app.post(`${route}/update`, {})).status === 200);
+  const { body } = await app.json(route);
+  assert.deepEqual([body.definition.allow, body.status, body.output], [[], 'done', { published: true }]);
+
+  assert.equal((await app.post(`${route}/rerun`, { mode: 'only', step: 'one' })).status, 202);
+  await app.until(id, 'waiting');
+  assert.deepEqual(await signoffs(app, id), [false]);
+});
+
+// ---------- schedules ----------
+const NEXT = '2027-01-04T09:00:00.000Z';
+const MORNING = '2027-01-04T08:00:00.000Z';
+const WRITE_DAILY = { 'pipelines/write.yaml': `${PIPELINES['write.yaml']}schedule: [{ cron: "0 9 * * *", timezone: UTC, input: { topic: otters } }]\n` };
+const scheduleOf = (body, name = 'write') => body.pipelines.find((item) => item.name === name).schedule;
+
+test('a schedule starts runs, and can be paused and resumed, also over a restart', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const { time, until, waiting } = fakeTime(MORNING);
+  const first = await boot(t, { dir, time, script: ASKS });
+  assert.equal(waiting().length, 1);
+  const { body } = await first.json('/api/project');
+  assert.deepEqual([scheduleOf(body), scheduleOf(body, 'files')], [{ next: NEXT, paused: false, skipped: null }, null]);
+
+  until(NEXT);
+  const [run] = (await first.json('/api/pipeline-runs')).body;
+  assert.deepEqual([run.pipeline, run.startedBy, run.input], ['write', 'schedule', { topic: 'otters' }]);
+  assert.equal((await first.until(run.id, 'done')).output, 'the script');
+  const byHand = (await first.post('/api/pipelines/files/runs', { input: {}, startedBy: 'schedule' })).body.runId;
+  assert.equal((await first.until(byHand, 'done')).startedBy, 'person');
+
+  const paused = await first.post('/api/pipelines/write/schedule', { paused: true });
+  assert.deepEqual([paused.status, scheduleOf(paused.body.project)], [200, { next: null, paused: true, skipped: null }]);
+  assert.equal(waiting().length, 0);
+  await first.stop();
+
+  const app = await boot(t, { dir, time });
+  assert.equal(scheduleOf((await app.json('/api/project')).body).paused, true);
+  assert.equal(waiting().length, 0);
+  const resumed = await app.post('/api/pipelines/write/schedule', { paused: false });
+  assert.deepEqual(scheduleOf(resumed.body.project), { next: '2027-01-05T09:00:00.000Z', paused: false, skipped: null });
+  assert.equal(waiting().length, 1);
+  await app.stop();
+  assert.equal(waiting().length, 0);
+});
+
+test('only a pipeline with a schedule can be paused, and only as JSON that says so', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const app = await boot(t, { dir, time: fakeTime(MORNING).time });
+  const url = (name) => `/api/pipelines/${name}/schedule`;
+  assert.deepEqual(code(await app.post(url('nope'), { paused: true })), [404, 'unknown_pipeline']);
+  assert.deepEqual(code(await app.post(url('files'), { paused: true })), [409, 'no_schedule']);
+  for (const body of [{}, { paused: 'true' }, { paused: null }, []]) {
+    assert.deepEqual(code(await app.post(url('write'), body)), [400, 'invalid_body']);
+  }
+  assert.deepEqual(code(await app.post(url('write'), '{"paused":true}', 'text/plain')), [415, 'json_only']);
+  const res = await app.get(url('write'), {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{"paused":true}',
+  });
+  assert.equal(res.status, 403);
+  assert.equal(scheduleOf((await app.json('/api/project')).body).paused, false);
+});
+
+test('without schedules no timer starts, not even by resuming one', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, WRITE_DAILY);
+  const { time, waiting } = fakeTime(MORNING);
+  const app = await boot(t, { dir, time, schedules: false });
+  await app.post('/api/pipelines/write/schedule', { paused: true });
+  await app.post('/api/pipelines/write/schedule', { paused: false });
+  await app.reload();
+  assert.equal(waiting().length, 0);
 });

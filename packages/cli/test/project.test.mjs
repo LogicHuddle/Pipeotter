@@ -274,6 +274,25 @@ test('run prints the output as one JSON line, and progress on stderr', async (t)
   assert.match(result.stderr, /^step script \(writer\) running$/m);
 });
 
+test('run says when the reviewer starts and when the doer works again', async (t) => {
+  const review = 'name: reviewed\nsteps:\n  - id: script\n    agent: writer\n    ask: Write\n    review: true\n';
+  const dir = await project({ 'pipelines/reviewed.yaml': review });
+  const result = await runPipeline(t, dir, 'reviewed', {
+    replies: ['first', 'FAIL Too long', 'second', 'FAIL Too short', 'third', 'PASS Good'],
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, '"third"\n');
+  assert.deepEqual(result.stderr.match(/^step .*$/gm), [
+    'step script (writer) running',
+    'step script (writer) reviewer starts',
+    'step script (writer) doer works again',
+    'step script (writer) reviewer starts',
+    'step script (writer) doer works again',
+    'step script (writer) reviewer starts',
+    'step script (writer) done',
+  ]);
+});
+
 test('a failed step exits 1', async (t) => {
   const dir = await project();
   const result = await runPipeline(t, dir, 'reel-script', {
@@ -343,7 +362,7 @@ test('an agent with a schedule is refused in a project', async (t) => {
     'agents/writer/agent.config.mjs':
       "export default { schedules: [{ name: 'daily', workflow: 'publish', cron: '0 9 * * *', preapprove: 'all' }] };\n",
   });
-  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project. Give the pipeline a schedule instead';
   const validate = await cli(t, ['validate', '--dir', dir]);
   assert.equal(validate.code, 1);
   assert.equal(validate.stdout, `✗ my-project has problems:\n${problem}\n`);
@@ -411,6 +430,8 @@ test('new agent and new pipeline add files that validate', async (t) => {
   const agent = await cli(t, ['new', 'agent', 'editor', '--dir', dir]);
   assert.equal(agent.code, 0, agent.stderr);
   assert.equal(agent.stdout, 'Created agents/editor/AGENT.md\n');
+  const text = await fs.readFile(path.join(dir, 'agents/editor/AGENT.md'), 'utf8');
+  assert.match(text, /\n  maker: claude-code\/opus\n  checker: claude-code\/opus\n  fast: claude-code\/haiku\n/);
   const pipeline = await cli(t, ['new', 'pipeline', 'shorts', '--blank', '--dir', dir]);
   assert.equal(pipeline.code, 0, pipeline.stderr);
   assert.equal(pipeline.stdout, 'Created pipelines/shorts.yaml\n');
@@ -650,4 +671,24 @@ test('a single agent takes Ctrl+C at the prompt for no, as before', async (t) =>
   assert.equal(run.out.code, 1, run.out.stderr);
   assert.match(run.out.stderr, /signoff_denied/);
   assert.equal(await published(dir), 0);
+});
+
+test('start has the schedules on, run does not', async (t) => {
+  // Says so for every timer of a schedule.
+  const spy = `const { setTimeout } = globalThis;
+globalThis.setTimeout = (...args) => {
+  if (new Error().stack.includes('pipeline/clock.mjs')) console.error('schedule is on');
+  return setTimeout(...args);
+};
+export default { port: 0 };
+`;
+  const dir = await project({
+    'pipelines/careless.yaml': `${flow('careless', 'careless')}schedule: [{ cron: "0 9 * * *" }]\n`,
+    'pipeotter.config.mjs': spy,
+  });
+  const run = await runPipeline(t, dir, 'careless');
+  assert.equal(run.code, 0, run.stderr);
+  assert.doesNotMatch(run.stderr, /schedule is on/);
+  const app = await launch(t, ['start', '--dir', dir]);
+  await app.saw('schedule is on');
 });

@@ -40,6 +40,21 @@ test('the guide shows each kind of step and file', async () => {
   }
 });
 
+test('the agents in the guide work and review with Opus', async () => {
+  const { agents } = await loadExamples();
+  assert.ok(agents.size > 0);
+  for (const [name, { meta }] of agents) {
+    assert.deepEqual(meta.brains, { maker: 'claude-code/opus', checker: 'claude-code/opus', fast: 'claude-code/haiku' }, name);
+  }
+  // Without these lines an agent works with Sonnet, so they must really be there.
+  assert.equal((await readGuide()).match(/^ {2}maker: claude-code\/opus$/gm)?.length, agents.size);
+});
+
+test('the guide stays short enough to read in one go', async () => {
+  const lines = (await readGuide()).trimEnd().split('\n').length;
+  assert.ok(lines < 250, `${lines} lines`);
+});
+
 test('the guide names every key of a step', async () => {
   const guide = await readGuide();
   for (const key of STEP_KEYS) assert.ok(guide.includes(`\`${key}\``), key);
@@ -49,4 +64,17 @@ test('the guide warns that runs of a pipeline can write at the same time', async
   const guide = await readGuide();
   assert.match(guide, /can run several times at once/);
   assert.match(guide, /no other run uses/);
+});
+
+test('the guide shows a pipeline that runs by itself, with every key it can have', async () => {
+  const { pipelines } = await loadExamples();
+  const found = [...pipelines.values()].filter((pipeline) => pipeline.schedule.length > 0);
+  assert.equal(found.length, 1);
+  assert.ok(found[0].allow.length > 0);
+  assert.ok(Object.keys(found[0].schedule[0].input).length > 0);
+  assert.ok(found[0].schedule[0].timezone);
+  const guide = await readGuide();
+  assert.match(guide, /only while Pipeotter is open and the computer is awake/);
+  assert.match(guide, /Add an `approve` step only when the person asks for one/);
+  assert.match(guide, /Never add `allow` by yourself/);
 });

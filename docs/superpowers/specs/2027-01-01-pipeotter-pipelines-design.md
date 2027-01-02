@@ -136,7 +136,8 @@ input -> pipeline runner -> researcher -> writer -> output
   that step and reuses earlier outputs. It uses the pipeline definition saved with the run, so
   later file edits affect only new runs.
 - If a step asks for sign-off or an answer, the pipeline shows as waiting. The reply goes to
-  that agent run. Nothing is pre-approved.
+  that agent run. Nothing is pre-approved, except the tools that the pipeline names under
+  `allow` (added later, see `2027-01-02-schedules-design.md`).
 - Cost limits stay per agent run (default $5), so three steps could reach about $15. The screen
   shows the total. A whole-pipeline limit can come later.
 

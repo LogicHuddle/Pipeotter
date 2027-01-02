@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { changeBody, changePipeline, copyName, renamePipeline } from '../src/pipeline/edit-text.mjs';
+import { changeBody, changePipeline, copyName, copyPipeline, newAgent } from '../src/pipeline/edit-text.mjs';
 
 const FLOW = `# My reel maker
 name: reel
@@ -110,7 +110,79 @@ test('a copy gets a free name', () => {
   assert.equal(copyName('reel', ['reel', 'reel-2']), 'reel-3');
   assert.equal(copyName('reel-2', ['reel-2']), 'reel-3');
   assert.equal(copyName('a'.repeat(64), []).length, 64);
-  assert.ok(renamePipeline(FLOW, 'other').startsWith('# My reel maker\nname: other\n'));
+  assert.ok(copyPipeline(FLOW, 'other').startsWith('# My reel maker\nname: other\n'));
+});
+
+test('a copy may use no tool without asking and has no schedule; all else stays', () => {
+  const schedule = `schedule:
+  - cron: "0 9 * * *" # every day
+    input:
+      topic: |
+        Otters
+        and more
+`;
+  const end = '\n# That is all\n';
+  const own = FLOW.replace('name: reel', 'name: other');
+  for (const allow of ['allow: [send] # it is safe\n', 'allow:\n  - send\n  - post # both\n', 'allow:\n- send\n']) {
+    assert.equal(copyPipeline(allow + FLOW + schedule + end, 'other'), own + end);
+    assert.equal(copyPipeline(FLOW + schedule + allow + end, 'other'), own + end);
+  }
+  assert.equal(copyPipeline(`# Mine\nallow: [send]\n${FLOW}`, 'other'), `# Mine\n${own}`);
+  assert.equal(copyPipeline((FLOW + schedule).replaceAll('\n', '\r\n'), 'other'), own.replaceAll('\n', '\r\n'));
+  assert.deepEqual(parse(copyPipeline('{ name: reel, allow: [send], steps: [], schedule: [] }', 'other')), { name: 'other', steps: [] });
+});
+
+const BY_ITSELF = `${FLOW}# Only what is safe to do twice
+allow: [send] # it is safe
+# Times
+schedule:
+  - cron: "0 9 * * 1-5" # before work
+    timezone: Asia/Kolkata
+    input:
+      topic: Otters # the usual
+      tone: Warm
+  # And once a week
+  - cron: "0 9 * * 6"
+    input: { topic: Seals, tone: Calm }
+`;
+
+test('edits keep allow, the schedule and their comments', () => {
+  const [, kept] = BY_ITSELF.split('# Only what');
+  const changes = [
+    { type: 'info', description: 'New', output: '{{steps.script.output}}' },
+    { type: 'step', id: 'title', step: step('title', { input: 'A new title' }) },
+    { type: 'step', id: 'script', step: step('text') },
+    { type: 'step', id: null, step: step('last') },
+    { type: 'copy-step', id: 'title' },
+    { type: 'remove-step', id: 'research' },
+  ];
+  for (const change of changes) assert.ok(changePipeline(BY_ITSELF, change).includes(`# Only what${kept}`), change.type);
+});
+
+test('the schedule follows when an input is renamed or removed', () => {
+  const change = (...input) => changePipeline(BY_ITSELF, { type: 'info', input });
+  const topic = { name: 'topic', label: 'Topic', was: 'topic' };
+  const tone = { name: 'tone', label: 'Tone', was: 'tone' };
+  const scheduled = (text) => parse(text).schedule.map((entry) => entry.input);
+
+  const renamed = change({ ...topic, name: 'animal' }, tone);
+  assert.deepEqual(scheduled(renamed), [{ animal: 'Otters', tone: 'Warm' }, { animal: 'Seals', tone: 'Calm' }]);
+  for (const line of ['allow: [send] # it is safe', '# before work', '      animal: Otters # the usual', '  # And once a week']) assert.ok(renamed.includes(line), line);
+  assert.deepEqual(scheduled(change({ ...topic, name: 'tone' }, { ...tone, name: 'topic' }))[0], { tone: 'Otters', topic: 'Warm' });
+
+  assert.deepEqual(scheduled(change(tone)), [{ tone: 'Warm' }, { tone: 'Calm' }]);
+  assert.deepEqual(scheduled(change()), [undefined, undefined]);
+  // Taken out and added again under the same name.
+  assert.deepEqual(scheduled(change({ name: 'topic', label: 'Topic' }, tone))[0], { topic: 'Otters', tone: 'Warm' });
+});
+
+test('a new input that the schedule has no text for is refused in plain words', () => {
+  const input = [...['topic', 'tone'].map((name) => ({ name, label: name, was: name })), { name: 'length', label: 'How long' }];
+  assert.throws(() => changePipeline(BY_ITSELF, { type: 'info', input }), {
+    code: 'not_valid',
+    message: 'the schedule has no text for the new input "length". Add the input in the pipeline file instead, with its text for every time of the schedule',
+  });
+  assert.equal(parse(changePipeline(FLOW, { type: 'info', input })).input.length, 'How long');
 });
 
 test('agent text changes below the settings only', () => {
@@ -154,4 +226,21 @@ test('checks and approvals are written, renamed and turned back into other steps
   assert.deepEqual(parse(approve).steps[2], { id: 'c', approve: 'Good?', back_to: 'a' });
   const ask = changePipeline(approve, { type: 'step', id: 'c', step: step('c', { mayAsk: true, backTo: 'a' }) });
   assert.deepEqual(parse(ask).steps[2], { id: 'c', agent: 'writer', ask: 'Do c', may_ask: true });
+});
+
+test('a review is switched on and off, and everything else stays', () => {
+  const ask = { agent: 'researcher', input: 'Facts about {{input.topic}}', stage: 'Find' };
+  const on = changePipeline(FLOW, { type: 'step', id: 'research', step: step('research', { ...ask, review: true }) });
+  assert.equal(parse(on).steps[0].review, true);
+  assert.deepEqual(on.split('\n').filter((line) => !/review/.test(line)), FLOW.split('\n'));
+  assert.equal(changePipeline(on, { type: 'step', id: 'research', step: step('research', ask) }), on, 'not named, it stays');
+  assert.equal(changePipeline(on, { type: 'step', id: 'research', step: step('research', { ...ask, review: false }) }), FLOW);
+  const shape = (more) => parse(changePipeline(on, { type: 'step', id: 'research', step: step('research', { ...ask, review: true, ...more }) })).steps[0].review;
+  assert.equal(shape({ kind: 'skill', name: 'hook' }), true);
+  for (const kind of ['check', 'approve', 'workflow']) assert.equal(shape({ kind, name: 'x' }), undefined, kind);
+});
+
+test('a new agent does and reviews its work with Opus', () => {
+  const [, settings] = newAgent('editor', 'You edit.').split('---\n');
+  assert.deepEqual(parse(settings).brains, { maker: 'claude-code/opus', checker: 'claude-code/opus', fast: 'claude-code/haiku' });
 });

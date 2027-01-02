@@ -218,7 +218,7 @@ test('agent problems carry the agent folder', async () => {
 test('an agent with schedules is a problem in a project', async () => {
   const workflow = (schedule) =>
     `export default { meta: { name: 'post', trigger: { schedule: ${schedule} } }, run: async () => ({}) };\n`;
-  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project. Give the pipeline a schedule instead';
   const inConfig = await loadProject(
     await project({
       'agents/writer/workflows/post/workflow.mjs': workflow('null'),
@@ -454,6 +454,9 @@ for (const [name, from, to, problem] of [
   ['an agent that approves', 'id: ok', 'id: ok\n    agent: writer', 'step ok: approve is done by you, so it has no agent'],
   ['a word for yes', 'may_ask: true', 'may_ask: "yes"', 'step facts: may_ask must be true or false'],
   ['a check that asks', 'tries: 2', 'may_ask: true', 'step review: may_ask only goes with ask'],
+  ['a word for a review', 'may_ask: true', 'review: "yes"', 'step facts: review must be true or false'],
+  ['a review of a check', 'tries: 2', 'review: true', 'step review: review only goes with ask or skill'],
+  ['a review of an approval', 'id: ok', 'id: ok\n    review: true', 'step ok: review only goes with ask or skill'],
 ]) {
   test(`reports ${name}`, async () => {
     assert.ok(MORE.includes(from), from);
@@ -461,3 +464,271 @@ for (const [name, from, to, problem] of [
     assert.ok(problems.includes(`pipelines/reel-script.yaml: ${problem}`), JSON.stringify(problems));
   });
 }
+
+/** A project whose last step is a reviewed skill with one tool. @param {boolean} reversible */
+const withReviewedSkill = async (reversible) =>
+  loadProject(
+    await project({
+      'agents/writer/skills/post/SKILL.md': '---\nname: post\ndescription: Posts\ntools: [send]\n---\nPost.\n',
+      'agents/writer/tools/send/tool.mjs':
+        `export default { name: 'send', description: 'Sends.', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: ${reversible}, run: async () => ({}) };\n`,
+      'pipelines/reel-script.yaml': change(ASK, 'skill: post\n    task: "Post {{steps.research.output}}"\n    review: true'),
+    }),
+  );
+
+test('an ask and a skill can have a review', async () => {
+  const asked = await load(change(ASK, `${ASK}\n    review: true`));
+  assert.deepEqual(asked.problems, []);
+  const [research, script] = asked.pipelines.get('reel-script').steps;
+  assert.equal(script.review, true);
+  assert.equal('review' in research, false);
+
+  const skilled = await withReviewedSkill(true);
+  assert.deepEqual(skilled.problems, []);
+  assert.equal(skilled.pipelines.get('reel-script').steps[1].review, true);
+});
+
+test('a skill with a tool that cannot be undone has no review', async () => {
+  const { problems, pipelines } = await withReviewedSkill(false);
+  assert.deepEqual(problems, [
+    'pipelines/reel-script.yaml: step script: review does not go with a skill that uses "send", because doing the work again would use it again',
+  ]);
+  assert.equal(pipelines.size, 0);
+});
+
+// ---------- tools a pipeline may use without asking ----------
+/** @param {string} name @param {{ reversible?: boolean, run?: string }} [over] */
+const tool = (name, { reversible = false, run = 'async () => ({})' } = {}) =>
+  `export default { name: '${name}', description: 'A tool.', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: ${reversible}, run: ${run} };\n`;
+
+const POSTER = {
+  'agents/writer/skills/post/SKILL.md': '---\nname: post\ndescription: Posts\ntools: [send, look]\n---\nPost.\n',
+  'agents/writer/workflows/pay/workflow.mjs': "export default { meta: { name: 'pay', tools: ['pay'] }, run: async () => ({}) };\n",
+  'agents/writer/tools/send/tool.mjs': tool('send'),
+  'agents/writer/tools/look/tool.mjs': tool('look', { reversible: true }),
+  'agents/writer/tools/pay/tool.mjs': tool('pay'),
+  'agents/writer/tools/spare/tool.mjs': tool('spare'),
+};
+
+/**
+ * A pipeline that uses the tools `send`, `look` and `pay` of `writer`, with this `allow`.
+ * @param {string} allow @param {Record<string, string | null>} [files]
+ */
+const allowing = async (allow, files = {}) =>
+  loadProject(
+    await project({
+      ...POSTER,
+      'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: pay
+    agent: writer
+    workflow: pay
+  - id: last
+    agent: researcher
+    ask: Sum up
+${allow}
+`,
+      ...files,
+    }),
+  );
+const IN_REEL = 'pipelines/reel-script.yaml: ';
+const COMMANDS = (/** @type {string} */ name) => `${IN_REEL}tool "${name}" is pre-approved and runs commands; make sure it never runs files from the bench`;
+
+test('a pipeline may name tools of its skills and workflows that run without asking', async () => {
+  const loaded = await allowing('allow: [send, pay]');
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], []]);
+  assert.deepEqual(loaded.pipelines.get('reel-script').allow, ['send', 'pay']);
+  for (const none of ['', 'allow: []']) {
+    assert.deepEqual((await allowing(none)).pipelines.get('reel-script').allow, [], none);
+  }
+});
+
+for (const [name, allow, problem] of [
+  ['one word', 'allow: send', 'allow must be a list of tool names'],
+  ['the word all', 'allow: all', 'allow must be a list of tool names'],
+  ['a mapping', 'allow: { send: true }', 'allow must be a list of tool names'],
+  ['a number in the list', 'allow: [send, 3]', 'allow must be a list of tool names'],
+  ['all in the list', 'allow: [all]', 'allow: no step can use the tool "all"'],
+  ['a tool nobody has', 'allow: [sned]', 'allow: no step can use the tool "sned"'],
+  ['a tool of the agent that its steps do not use', 'allow: [spare]', 'allow: no step can use the tool "spare"'],
+  ['a tool that never asks', 'allow: [look]', 'allow: the tool "look" never asks'],
+]) {
+  test(`one problem: allow with ${name}`, async () => {
+    const loaded = await allowing(allow);
+    assert.deepEqual(loaded.problems, [IN_REEL + problem]);
+    assert.equal(loaded.pipelines.size, 0);
+  });
+}
+
+test('whether an allowed tool asks also depends on the policies of its agent', async () => {
+  const policies = (/** @type {string} */ text) => ({ 'agents/writer/agent.config.mjs': `export default { gates: { policies: { ${text} } } };\n` });
+  assert.deepEqual((await allowing('allow: [look]', policies("look: 'signoff'"))).problems, []);
+  for (const policy of ['allow', 'deny']) {
+    const { problems } = await allowing('allow: [send]', policies(`send: '${policy}'`));
+    assert.deepEqual(problems, [`${IN_REEL}allow: the tool "send" never asks`], policy);
+  }
+});
+
+test('an allowed tool that runs commands warns', async () => {
+  const sends = { 'agents/writer/tools/send/tool.mjs': tool('send', { run: "async ({ sh }) => sh('send')" }) };
+  const loaded = await allowing('allow: [send, pay]', sends);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], [COMMANDS('send')]]);
+  assert.deepEqual((await allowing('allow: [pay]', sends)).warnings, []);
+});
+
+test('a tool name that several agents have counts for the agents that steps use', async () => {
+  // `researcher` only has an `ask` step here, so its tools are never used.
+  const other = (/** @type {string} */ name, /** @type {object} */ over) => ({ [`agents/researcher/tools/${name}/tool.mjs`]: tool(name, over) });
+  const run = "async ({ sh }) => sh('send')";
+  assert.deepEqual((await allowing('allow: [send]', other('send', { run }))).warnings, []);
+  assert.deepEqual((await allowing('allow: [look]', other('look', {}))).problems, [`${IN_REEL}allow: the tool "look" never asks`]);
+
+  // Now it has a step that uses its own `look`, which does ask.
+  const uses = {
+    ...other('look', { run }),
+    'agents/researcher/skills/find/SKILL.md': '---\nname: find\ndescription: Finds\ntools: [look]\n---\nFind.\n',
+    'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: find
+    agent: researcher
+    skill: find
+    task: Find it
+allow: [look]
+`,
+  };
+  const loaded = await allowing('', uses);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], [COMMANDS('look')]]);
+});
+
+test('a step or a tool that is wrong itself is not also reported for allow', async () => {
+  const unknown = await allowing('allow: [send]', {
+    'pipelines/reel-script.yaml': change(ASK, 'skill: nope\n    task: x') + 'allow: [send]\n',
+  });
+  assert.deepEqual(unknown.problems, [`${IN_REEL}step script: agent "writer" has no skill "nope"`]);
+
+  const noTool = await allowing('allow: [send]', { 'agents/writer/tools/send/tool.mjs': null });
+  assert.deepEqual(noTool.problems, ['agents/writer: skill "post" uses missing tool "send"']);
+});
+
+// ---------- schedules ----------
+/** The example with this `schedule`, which begins on the same line. @param {string} schedule @param {string} [yaml] */
+const scheduled = (schedule, yaml = REEL) => load(`${yaml}schedule:${schedule}\n`);
+const TIME = 'cron: "0 9 * * 1-5"';
+const INPUT = 'input: { topic: octopuses }';
+
+test('a pipeline may have times at which it starts by itself', async () => {
+  const loaded = await scheduled(`
+  - ${TIME}
+    timezone: Asia/Kolkata
+    ${INPUT}
+  - { cron: "30 18 1 * *", ${INPUT} }`);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], []]);
+  assert.deepEqual(loaded.pipelines.get('reel-script').schedule, [
+    { cron: '0 9 * * 1-5', timezone: 'Asia/Kolkata', input: { topic: 'octopuses' } },
+    { cron: '30 18 1 * *', input: { topic: 'octopuses' } },
+  ]);
+  for (const none of [REEL, `${REEL}schedule: []\n`]) {
+    assert.deepEqual((await load(none)).pipelines.get('reel-script').schedule, []);
+  }
+  const noInput = REEL.replace('input:\n  topic: What the reel is about\n', '').replace('{{input.topic}}', 'otters');
+  assert.deepEqual((await scheduled(` [{ ${TIME} }]`, noInput)).pipelines.get('reel-script').schedule, [{ cron: '0 9 * * 1-5', input: {} }]);
+});
+
+const FIVE = 'must have five parts: minute, hour, day, month and weekday';
+const ZONE = 'is not a known time zone. Use a name such as Asia/Kolkata';
+for (const [name, schedule, problem] of [
+  ['text', ' "0 9 * * *"', 'schedule must be a list of times'],
+  ['one time without a list', ` { ${TIME}, ${INPUT} }`, 'schedule must be a list of times'],
+  ['an entry that is text', ' ["0 9 * * *"]', 'schedule 1 must be a mapping'],
+  ['an unknown key', ` [{ ${TIME}, ${INPUT}, preapprove: all }]`, 'schedule 1: unknown key "preapprove"'],
+  ['a misspelled cron', ` [{ corn: "0 9 * * *", ${INPUT} }]`, 'schedule 1: unknown key "corn"'],
+  ['no cron', ` [{ ${TIME}, ${INPUT} }, { ${INPUT} }]`, 'schedule 2: needs a cron time, such as "0 9 * * 1-5"'],
+  ['a number as cron', ` [{ cron: 9, ${INPUT} }]`, 'schedule 1: needs a cron time, such as "0 9 * * 1-5"'],
+  ['seconds', ` [{ cron: "0 0 9 * * *", ${INPUT} }]`, `schedule 1: cron "0 0 9 * * *" ${FIVE}`],
+  ['a nickname', ` [{ cron: "@daily", ${INPUT} }]`, `schedule 1: cron "@daily" ${FIVE}`],
+  ['a wrong cron', ` [{ cron: "0 25 * * *", ${INPUT} }]`, 'schedule 1: cron "0 25 * * *" is not a valid time'],
+  ['a day that never comes', ` [{ cron: "0 9 30 2 *", ${INPUT} }]`, 'schedule 1: cron "0 9 30 2 *" never comes'],
+  ['days that never come', ` [{ cron: "0 9 31 2,4,6 *", ${INPUT} }]`, 'schedule 1: cron "0 9 31 2,4,6 *" never comes'],
+  ['a question mark', ` [{ cron: "0 9 ? * 1", ${INPUT} }]`, 'schedule 1: cron "0 9 ? * 1" is not a valid time'],
+  ...['Asia/Nowhere', '+05:30', 'IST', '', '5'].map((zone) =>
+    /** @type {const} */ ([`the time zone "${zone}"`, ` [{ ${TIME}, timezone: "${zone}", ${INPUT} }]`, `schedule 1: timezone "${zone}" ${ZONE}`])),
+  ['no input', ` [{ ${TIME} }]`, 'schedule 1: input "topic" must be text'],
+  ['blank input', ` [{ ${TIME}, input: { topic: " " } }]`, 'schedule 1: input "topic" must be text'],
+  ['a number as input', ` [{ ${TIME}, input: { topic: 3 } }]`, 'schedule 1: input "topic" must be text'],
+  ['input that is not declared', ` [{ ${TIME}, input: { topic: x, tone: y } }]`, 'schedule 1: unknown input "tone"'],
+  ['input that is text', ` [{ ${TIME}, input: x }]`, 'schedule 1: input must be a mapping'],
+]) {
+  test(`one problem: a schedule with ${name}`, async () => {
+    const loaded = await scheduled(schedule);
+    assert.deepEqual(loaded.problems, [IN_REEL + problem]);
+    assert.equal(loaded.pipelines.size, 0);
+  });
+}
+
+test('time zones have their real names, also older and short ones', async () => {
+  for (const zone of ['UTC', 'Asia/Calcutta', 'America/Argentina/Buenos_Aires', 'CET', 'Japan']) {
+    assert.deepEqual((await scheduled(` [{ ${TIME}, timezone: ${zone}, ${INPUT} }]`)).problems, [], zone);
+  }
+});
+
+test('a scheduled pipeline that will wait for a person warns', async () => {
+  const waits = `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: pay
+    agent: writer
+    workflow: pay
+  - id: last
+    agent: researcher
+    ask: Sum up
+    may_ask: true
+  - id: ok
+    approve: Look at it
+`;
+  const warningsOf = async (/** @type {string} */ rest) => {
+    const loaded = await allowing('', { 'pipelines/reel-script.yaml': waits + rest });
+    assert.deepEqual(loaded.problems, []);
+    return loaded.warnings;
+  };
+  const schedule = `schedule: [{ ${TIME} }]\n`;
+  const at = (/** @type {string} */ step, /** @type {string} */ what) => `${IN_REEL}step ${step}: a scheduled run ${what}`;
+  const sends = at('post', 'waits here for your sign-off of the tool "send"');
+  const pays = at('pay', 'waits here for your sign-off of the tool "pay"');
+  const others = [at('last', 'waits here when the agent asks you something'), at('ok', 'waits here for your approval')];
+  assert.deepEqual(await warningsOf(schedule), [sends, pays, ...others]);
+  assert.deepEqual(await warningsOf(`${schedule}allow: [send]\n`), [pays, ...others]);
+  assert.deepEqual(await warningsOf(`${schedule}allow: [send, pay]\n`), others);
+  assert.deepEqual(await warningsOf(''), []);
+});
+
+test('two entries of a schedule with the same times warn, as only one of them starts a run', async () => {
+  const entry = (/** @type {string} */ cron, /** @type {string} */ zone = '') => `  - cron: "${cron}"\n${zone && `    timezone: ${zone}\n`}    input: { topic: x }\n`;
+  const warningsOf = async (/** @type {string[]} */ ...entries) => {
+    const loaded = await allowing('', { 'pipelines/reel-script.yaml': `name: reel-script
+input:
+  topic: Topic
+steps:
+  - id: one
+    agent: writer
+    ask: Write
+schedule:
+${entries.join('')}` });
+    assert.deepEqual(loaded.problems, []);
+    return loaded.warnings;
+  };
+  const same = (/** @type {number} */ later, /** @type {number} */ first) => `${IN_REEL}schedule ${later} has the same times as schedule ${first}, so only one of them starts a run`;
+  assert.deepEqual(await warningsOf(entry('0 9 * * *'), entry('30 9 * * *'), entry('0  9 * * *')), [same(3, 1)]);
+  assert.deepEqual(await warningsOf(entry('0 9 * * *', 'Asia/Kolkata'), entry('0 9 * * *', 'Asia/Kolkata')), [same(2, 1)]);
+  assert.deepEqual(await warningsOf(entry('0 9 * * *', 'Asia/Kolkata'), entry('0 9 * * *'), entry('0 9 * * *', 'UTC')), []);
+});

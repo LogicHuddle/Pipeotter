@@ -2,6 +2,7 @@
 import { button, el, icon, setText, svg } from './dom.js';
 import { makeLanes, usedBy } from './layout.js';
 import { WORDS } from './text.js';
+import { keepPoint, wheelAction } from './zoom.js';
 
 const PER_LANE = 4;
 const MIN_FIT = 0.63;
@@ -10,7 +11,12 @@ const MAX_ZOOM = 1.5;
 const HOT = '#ec9a3c';
 const COLD = '#4b4842';
 
+/** How the state of a doer or reviewer stands out; the others are quiet. */
+const ROLE_LOOKS = { Reviewing: 'now', 'Waiting for you': 'now', Passed: 'good', 'Sent it back': 'bad', 'Did not pass': 'bad', Failed: 'bad' };
+
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y });
+const pointer = (ev) => ({ x: ev.clientX, y: ev.clientY });
 
 /**
  * @param {{ view: HTMLElement, sizer: HTMLElement, world: HTMLElement, onPick: (id: string) => void, onLayout: () => void }} options
@@ -32,6 +38,10 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   /** The zoom a person chose; 0 fits the width. */
   let chosen = 0;
   let zoom = 1;
+  /** Where the view was last told to scroll to. Browsers round it, and many small steps would add up. */
+  let exact = { x: 0, y: 0 };
+  /** While the mouse drags the background: its last place, and what it holds, from the start of what scrolls. */
+  let held = null;
 
   function makeCard(id, info) {
     const node = button('node', null, () => onPick(id));
@@ -44,7 +54,8 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     const badge = el('span', 'badge');
     badge.setAttribute('aria-hidden', 'true');
     const state = el('span', 'sr');
-    node.append(box, words, badge, state);
+    const roles = el('span', 'roles');
+    node.append(box, words, roles, badge, state);
     node.dataset.id = id;
     const wrap = el('div', 'spot');
     wrap.append(node);
@@ -55,7 +66,17 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
       tool.append(round, el('span', '', info.tool.name));
       wrap.append(tool);
     }
-    return { wrap: wrap, node: node, text: text, figures: figures, badge: badge, state: state, status: '', lane: 0, tool: wrap.querySelector('.tool-icon') };
+    return { wrap: wrap, node: node, text: text, figures: figures, badge: badge, state: state, roles: roles, rolesKey: '', status: '', lane: 0, tool: wrap.querySelector('.tool-icon') };
+  }
+
+  /** One line for the doer or the reviewer: who, with which model, and how far. */
+  function makeRole({ who, model, state }) {
+    const look = state.startsWith('Working') ? 'now' : ROLE_LOOKS[state] || '';
+    const line = el('span', 'role');
+    const name = el('span', 'role-who', who + ' ');
+    if (model) name.append(el('span', 'role-model', model));
+    line.append(name, ' ', el('span', 'role-state ' + look, state));
+    return line;
   }
 
   function build(infos) {
@@ -91,6 +112,12 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     setText(card.text, info.text || '');
     setText(card.figures, info.figures || '');
     card.figures.hidden = !info.figures;
+    const key = JSON.stringify(info.roles || []);
+    card.roles.hidden = !info.roles;
+    if (card.rolesKey !== key) {
+      card.rolesKey = key;
+      card.roles.replaceChildren(...(info.roles || []).map(makeRole));
+    }
     if (card.status !== info.status) {
       card.status = info.status;
       card.node.className = 'node ' + info.status;
@@ -193,14 +220,68 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     lines.replaceChildren(...drawn);
   }
 
-  function resize() {
+  function scale() {
     const width = world.offsetWidth;
-    if (!width) return;
     zoom = chosen || clamp(view.clientWidth / width, MIN_FIT, 1);
     world.style.transform = `scale(${zoom})`;
     sizer.style.width = width * zoom + 'px';
     sizer.style.height = world.offsetHeight * zoom + 'px';
+  }
+
+  function resize() {
+    if (!world.offsetWidth) return;
+    scale();
     drawLines();
+  }
+
+  /** How far the view is scrolled, before the browser rounded it. */
+  function scrolled() {
+    const now = { x: view.scrollLeft, y: view.scrollTop };
+    return { x: Math.abs(exact.x - now.x) < 1 ? exact.x : now.x, y: Math.abs(exact.y - now.y) < 1 ? exact.y : now.y };
+  }
+
+  /** Scroll, and let a mouse that drags hold what is under it then. */
+  function scrollTo(place) {
+    exact = place;
+    view.scrollTo(place.x, place.y);
+    if (held) held.grip = add(held.mouse, scrolled());
+  }
+
+  /** Where the view is on the screen, and where the pipeline starts in what it scrolls. */
+  function measure() {
+    const frame = view.getBoundingClientRect();
+    const inner = sizer.getBoundingClientRect();
+    return { frame: frame, offset: { x: inner.x - frame.x + view.scrollLeft, y: inner.y - frame.y + view.scrollTop } };
+  }
+
+  /**
+   * Zoom, and keep what was at `before` on the screen at `at`, as far as the edges allow.
+   * The lines are part of what is scaled, so nothing is drawn again.
+   * @param {number} wanted
+   * @param {{ x: number, y: number }} at
+   * @param {{ x: number, y: number }} [before]
+   */
+  function zoomTo(wanted, at, before = at) {
+    if (!world.offsetWidth) return;
+    const from = zoom;
+    chosen = clamp(wanted, MIN_ZOOM, MAX_ZOOM);
+    if (chosen === from && before === at) return;
+    const old = measure();
+    const scroll = scrolled();
+    scale();
+    const now = measure();
+    const place = (axis) => {
+      const kept = keepPoint({ scroll: scroll[axis], point: before[axis] - old.frame[axis], offset: old.offset[axis], from: from, to: zoom });
+      // A pipeline that is narrower than the view is centred, so it starts somewhere else now.
+      return kept + now.offset[axis] - old.offset[axis] + before[axis] - at[axis];
+    };
+    scrollTo({ x: place('x'), y: place('y') });
+  }
+
+  /** Zoom around the middle of the view. */
+  function zoomMiddle(wanted) {
+    const frame = view.getBoundingClientRect();
+    zoomTo(wanted, { x: frame.x + view.clientWidth / 2, y: frame.y + view.clientHeight / 2 });
   }
 
   narrow.addEventListener('change', onLayout);
@@ -211,9 +292,14 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   // Dragging the background moves the view; a finger scrolls it anyway.
   view.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType !== 'mouse' || ev.button || ev.target.closest('button')) return;
-    const from = { x: ev.clientX + view.scrollLeft, y: ev.clientY + view.scrollTop };
-    const move = (at) => view.scrollTo(from.x - at.clientX, from.y - at.clientY);
+    held = { mouse: pointer(ev), grip: add(pointer(ev), scrolled()) };
+    const move = (at) => {
+      held.mouse = pointer(at);
+      exact = { x: held.grip.x - at.clientX, y: held.grip.y - at.clientY };
+      view.scrollTo(exact.x, exact.y);
+    };
     const end = () => {
+      held = null;
       view.classList.remove('dragging');
       removeEventListener('pointermove', move);
       removeEventListener('pointerup', end);
@@ -225,11 +311,78 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     addEventListener('pointercancel', end);
   });
 
+  // Pinches count in all of the stage: the buttons and the box of what goes on now lie over the pipeline.
+  const stage = view.parentElement;
+  /** A page that is zoomed in itself keeps its pinches, or nobody could zoom it out again. */
+  const isPageZoomed = () => visualViewport.scale > 1.01;
+  const markZoomed = () => stage.classList.toggle('page-zoomed', isPageZoomed());
+  markZoomed();
+  visualViewport.addEventListener('resize', markZoomed);
+  // After a reload the page can be zoomed in already, without a resize.
+  addEventListener('load', markZoomed);
+
+  // Safari tells of a pinch on a trackpad with events of its own, where others send a wheel event with Ctrl.
+  let gestureScale = 0;
+  stage.addEventListener('wheel', (ev) => {
+    if (!ev.cancelable || (ev.ctrlKey ? isPageZoomed() : !view.contains(ev.target))) return;
+    // Once the browser may scroll by itself, it does not let the page have the rest of that scroll.
+    ev.preventDefault();
+    const { factor, sideways } = wheelAction(ev);
+    if (sideways) {
+      const now = scrolled();
+      scrollTo({ x: now.x + sideways, y: now.y });
+    } else if (factor !== 1 && !(ev.ctrlKey && gestureScale)) zoomTo(zoom * factor, pointer(ev));
+  }, { passive: false });
+
+  // One finger scrolls, which the browser does. Two fingers zoom, and move what is between them.
+  let fingers = null;
+  let pinched = false;
+  const findFingers = (ev) => {
+    const [a, b] = [...ev.touches].filter((touch) => stage.contains(touch.target));
+    if (!b || isPageZoomed()) return null;
+    return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, apart: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) };
+  };
+  stage.addEventListener('touchstart', (ev) => {
+    fingers = findFingers(ev);
+    pinched = Boolean(fingers);
+    if (fingers && ev.cancelable) ev.preventDefault();
+  }, { passive: false });
+  stage.addEventListener('touchmove', (ev) => {
+    const now = findFingers(ev);
+    if (!now || !fingers) return;
+    // When one finger was scrolling already, the browser goes on with that and moves the view itself.
+    if (ev.cancelable) ev.preventDefault();
+    zoomTo(zoom * now.apart / fingers.apart, now, ev.cancelable ? fingers : now);
+    fingers = now;
+  }, { passive: false });
+  for (const name of ['touchend', 'touchcancel']) {
+    stage.addEventListener(name, (ev) => {
+      fingers = findFingers(ev);
+      // The last finger of a pinch does not press what is under it.
+      if (pinched && ev.cancelable) ev.preventDefault();
+    });
+  }
+
+  stage.addEventListener('gesturestart', (ev) => {
+    if (isPageZoomed()) return;
+    ev.preventDefault();
+    gestureScale = ev.scale;
+  });
+  stage.addEventListener('gesturechange', (ev) => {
+    if (isPageZoomed()) return;
+    ev.preventDefault();
+    // On a phone Safari sends these as well, for the fingers handled above.
+    if (!gestureScale || fingers) return;
+    zoomTo(zoom * ev.scale / gestureScale, pointer(ev));
+    gestureScale = ev.scale;
+  });
+  stage.addEventListener('gestureend', () => { gestureScale = 0; });
+
   return {
     /**
      * @param {string} key Changes with what is shown.
      * @param {Array<{ id: string, stage?: string, beside?: boolean, backTo?: string, input: unknown, files?: string[] }>} newSteps
-     * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, tool?: { icon: string, name: string } }>} infos
+     * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, roles?: Array<{ who: string, model: string, state: string }> | null, tool?: { icon: string, name: string } }>} infos
      * @param {string} newPicked
      */
     draw(key, newSteps, infos, newPicked) {
@@ -260,9 +413,7 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     },
     /** @param {number} change 0 fits the width again. */
     zoomBy(change) {
-      if (change) chosen = clamp(zoom + change, MIN_ZOOM, MAX_ZOOM);
-      else chosen = clamp(view.clientWidth / world.offsetWidth, MIN_ZOOM, 1);
-      resize();
+      zoomMiddle(change ? zoom + change : Math.min(1, view.clientWidth / world.offsetWidth));
     },
     /** Fit what is there now, such as after the details opened. */
     resize: resize,

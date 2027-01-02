@@ -8,11 +8,12 @@ import { createLogger } from '../log.mjs';
 import { boundAddress, closeServer, listen, resolveDrivers, start } from '../start.mjs';
 import { createBrains } from '../brains/registry.mjs';
 import { loadAgent } from '../loader/index.mjs';
+import { createProjectClock } from './clock.mjs';
 import { createDrafter } from './draft.mjs';
 import { createLiveProject } from './live.mjs';
 import { loadProject } from './load.mjs';
 import { lockProject } from './lock.mjs';
-import { createPipelineRunner } from './runner.mjs';
+import { allowedTools, createPipelineRunner } from './runner.mjs';
 import { createProjectServer } from './server.mjs';
 import { openPipelineStore } from './store.mjs';
 
@@ -33,6 +34,8 @@ const MAX_QUEUE = 10_000;
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {boolean} [options.requireIdle] Refuse a project with unfinished pipeline
  *   runs, which would otherwise be taken up again.
+ * @param {boolean} [options.schedules] False starts no run by itself, whatever the pipelines say.
+ * @param {import('./clock.mjs').Time} [options.time] The time for the schedules; tests pass one that they move by hand.
  * @returns {Promise<{ url: string | null, app: import('express').Express, project: import('./load.mjs').Project, runner: ReturnType<typeof createPipelineRunner>, reload: () => Promise<void>, stop: () => Promise<void> }>}
  */
 export async function startProject({
@@ -42,6 +45,8 @@ export async function startProject({
   listen: shouldListen = true,
   env = process.env,
   requireIdle = false,
+  schedules = true,
+  time,
 } = {}) {
   const project = await loadProject(dir, { env });
   if (project.problems.length > 0) throw new AgentInvalid(project.problems);
@@ -58,6 +63,8 @@ export async function startProject({
   let store = null;
   /** @type {ReturnType<typeof createPipelineRunner> | null} */
   let runner = null;
+  /** @type {ReturnType<typeof createProjectClock> | null} */
+  let clock = null;
   /** @type {ReturnType<typeof createLiveProject> | null} */
   let live = null;
   /** @type {ReturnType<typeof createDrafter> | null} */
@@ -68,6 +75,7 @@ export async function startProject({
   /** Attempt every close, then report the first that failed. */
   async function shutDown() {
     const closers = [
+      () => clock?.stop(),
       () => drafter?.stop(),
       () => live?.close(),
       () => server && closeServer(server),
@@ -107,7 +115,8 @@ export async function startProject({
     unlock = lockProject(path.join(data, 'lock.db'));
     // Before any agent, so that a port that is taken starts no agent and no work.
     if (shouldListen) server = await listen(app, port, host);
-    store = openPipelineStore(path.join(data, 'pipeotter.db'));
+    const pipelineStore = openPipelineStore(path.join(data, 'pipeotter.db'));
+    store = pipelineStore;
     if (requireIdle && store.unfinished().length > 0) {
       throw Object.assign(
         new Error('an earlier run is not finished. Open it with: pipeotter start'),
@@ -138,6 +147,7 @@ export async function startProject({
         },
         listen: false,
         env,
+        allowed: (runId) => allowedTools(pipelineStore, name, runId),
       });
       agents.set(name, agent);
       runner?.follow(agent);
@@ -151,11 +161,21 @@ export async function startProject({
     runner.on('update', (run) => pulse.send({ type: 'pipeline', runId: run.id, run }));
     runner.on('event', (event) => pulse.send({ type: 'step', ...event }));
 
-    live = createLiveProject({ project, agents, startAgent, env, onChange: () => pulse.send({ type: 'project' }) });
+    const tellPage = () => pulse.send({ type: 'project' });
+    const projectClock = createProjectClock({ project, runner, store, onChange: tellPage, log, time });
+    clock = projectClock;
+    const onChange = () => {
+      projectClock.update();
+      tellPage();
+    };
+    live = createLiveProject({ project, agents, startAgent, env, onChange });
     drafter = createDrafter({ project, brains: createBrains({ drivers: /** @type {*} */ (driverList), log }), check: live.checkDraft, cwd: data });
-    app.use(createProjectServer({ project, live, drafter, agents, runner, pulse, log }));
+    app.use(createProjectServer({ project, live, drafter, agents, runner, clock: projectClock, pulse, log }));
     ready = true;
     runner.resume();
+    // After it, so that the runs from before are in line first.
+    if (schedules) projectClock.update();
+    else projectClock.stop();
 
     const address = server?.address();
     const url = address && typeof address === 'object' ? `http://${host}:${address.port}` : null;

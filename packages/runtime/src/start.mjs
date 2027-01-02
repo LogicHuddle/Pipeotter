@@ -146,6 +146,7 @@ export function closeServer(server) {
  * @param {boolean} [options.listen]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {typeof import('croner').Cron} [options.Cron] Cron class for the clock; tests pass a fake to fire ticks by hand.
+ * @param {(runId: string) => string[]} [options.allowed] The tools that a run with `source: 'pipeline'` may use without asking.
  * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, events: import('./store/events.mjs').EventLog, benchRoot: string, stop: () => Promise<void> }>}
  */
 export async function start({
@@ -155,6 +156,7 @@ export async function start({
   listen: shouldListen = true,
   env = process.env,
   Cron,
+  allowed,
 } = {}) {
   const agent = await loadAgent(dir);
   const config = /** @type {PlainObject} */ (
@@ -201,6 +203,7 @@ export async function start({
       recall,
       events,
       log,
+      allowed,
     });
     const runsConfig = /** @type {{ concurrency: number, maxQueue: number }} */ (config.runs);
     runs = createRuns({

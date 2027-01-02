@@ -21,6 +21,7 @@ export const DRAFT = z.strictObject({
     tries: z.number().optional(),
     beside: z.boolean().optional(),
     mayAsk: z.boolean().optional(),
+    review: z.boolean().optional(),
     stage: text.optional(),
     icon: text.optional(),
     summary: text.optional(),
@@ -37,17 +38,18 @@ const SYSTEM = `You design pipelines for Pipeotter. A pipeline takes a few texts
 # Steps
 Steps run from top to bottom. Each has an id, a kind and a text.
 - "ask": an agent answers the text. It can only think and write. It cannot open files, post, send or buy anything.
-- "check": an agent looks at earlier work and passes it or not. Use it when a mistake would matter. backTo names an earlier "ask" step that does its work again with the notes, tries says how often (1 to ${MAX_TRIES}).
-- "approve": the person looks at the text and says yes or no. It has no agent. backTo works as above, without tries. Use it before anything that will be published or sent.
+- "check": an agent looks at earlier work and passes it or not. Use it only to judge something other than the one step before it, such as several results together, or when another agent has to judge, such as one that can look up facts. For the quality of one step, use review instead. backTo names an earlier "ask" step that does its work again with the notes, tries says how often (1 to ${MAX_TRIES}).
+- "approve": the person looks at the text and says yes or no. It has no agent. backTo works as above, without tries. Add one only when the person asks to look at something, or to decide, before the run goes on.
 In a text, {{input.NAME}} puts in what the person typed, and {{steps.ID.output}} the result of an earlier step. A step knows nothing else, so put in everything it needs.
 - beside: true runs a step at the same time as the one before it. Such steps cannot use each other's results.
 - mayAsk: true lets an "ask" step stop and ask the person for something that is missing.
+- review: true on an "ask" step has a reviewer judge the work before the run goes on. The reviewer is the same agent in a second role. Work that does not pass is done again with the notes, at most twice. Use it where quality matters, such as the text a person will use, and not on every step: each review is one more paid call, and a step that is sent back twice costs six calls instead of one.
 - stage starts a group of steps with this title; only on the first step of a group, never with beside. Use it for 5 steps or more.
 - icon is one of: ${STEP_ICONS.join(', ')}.
 - summary is at most 5 words for the card of the step.
 
 # Agents
-An agent has a name and an "about": who it is, how it works and its rules, as Markdown that starts with "# Who you are". Use an existing agent when it fits, by its name, and list only new ones under agents. Give each job that needs its own view its own agent; a checker should not be the one who wrote the work.
+An agent has a name and an "about": who it is, how it works and its rules, as Markdown that starts with "# Who you are". Use an existing agent when it fits, by its name, and list only new ones under agents. Give each job that needs its own view its own agent; the agent of a "check" should not be the one who wrote the work.
 - web: true lets a new agent search the web and open pages. Only for an agent that needs current facts, sources or a page the person gives.
 
 # Rules
@@ -55,6 +57,7 @@ An agent has a name and an "about": who it is, how it works and its rules, as Ma
 - As few steps as the job needs, usually 2 to 7.
 - Tell agents to say what they do not know and never to make up facts, numbers or sources.
 - If the job needs something no step can do, such as posting or making a video file, end with the text a person needs to do it by hand, and say so in the description.
+- A draft cannot start by itself at set times. If the job asks for that, say in the description that the times still have to be added to the file.
 - description is one plain sentence. input lists what the person types, each with a short label. output is the final result; leave it out for that of the last step.
 - Write in the language of the person.`;
 
@@ -90,7 +93,7 @@ export function draftFiles(draft) {
   for (const name of [draft.name, ...draft.agents.map((agent) => agent.name)]) {
     if (!NAME.test(name)) throw editError('not_valid', `"${name}" is not a name. Use small letters, digits and -, starting with a letter`);
   }
-  const steps = draft.steps.map(({ id, agent, kind, text: work, backTo, tries, beside, mayAsk, stage, icon, summary }) => ({
+  const steps = draft.steps.map(({ id, agent, kind, text: work, backTo, tries, beside, mayAsk, review, stage, icon, summary }) => ({
     id,
     ...(kind !== 'approve' && { agent }),
     ...(stage && { stage }),
@@ -99,6 +102,7 @@ export function draftFiles(draft) {
     ...(beside && { beside }),
     [kind]: work,
     ...(mayAsk && { may_ask: mayAsk }),
+    ...(review && { review }),
     ...(backTo && { back_to: backTo }),
     ...(tries && { tries }),
   }));

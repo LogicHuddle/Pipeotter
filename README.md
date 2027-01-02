@@ -51,7 +51,7 @@ npx pipeotter dev
 2. Type a topic, such as `Why octopuses have three hearts`, and press **Run**.
 3. Watch the two cards work, one after the other. Then press **Read the result**.
 
-Click a card to see what the agent wrote, what it was asked and what it was given.
+Click a card to see what the agent wrote, what it was asked and what it was given. Scroll or pinch over the pipeline to zoom in and out, and drag the background to move around.
 
 Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
 
@@ -189,8 +189,8 @@ Each step does exactly one kind of work:
 | `ask: "..."` | Answers directly. It has no tools. It can use the web only if that is on for the agent. |
 | `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
 | `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
-| `check: "..."` | Looks at the work of earlier steps and lets it pass, or not. It too can use the web only if that is on for the agent. |
-| `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. |
+| `check: "..."` | Looks at the work of earlier steps as the reviewer and lets it pass, or not. It too can use the web only if that is on for the agent. |
+| `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. Claude adds one only when you ask for it. |
 
 To give an agent a skill, a tool or a workflow, name its folder:
 
@@ -199,6 +199,38 @@ npx pipeotter new skill fact-check --dir agents/researcher
 ```
 
 This too makes a file for you to fill in.
+
+### A doer and a reviewer
+
+Add `review: true` to a step with `ask` or `skill`, or switch on **A reviewer checks the work** on the page:
+
+```yaml
+  - id: script
+    agent: writer
+    ask: "Write a script about {{input.topic}}"
+    review: true
+```
+
+The agent now has two roles. The doer does the work. Then the reviewer, in a fresh call, passes it or sends it back with notes. It gets the agent's own instructions, the task with your answers and earlier notes, and the work. It can use the web if that is on for the agent. The doer works again with those notes, at most twice. If the third try does not pass either, the step stops, and you can retry it or accept the work anyway.
+
+The card shows both roles, their models and how far they are. The details of the step list every round under **Reviews**: what the reviewer said, and the work it sent back.
+
+- Each review is one more paid call to Claude. A step that is sent back twice costs three tries and three reviews instead of one try. The cost of the step includes them.
+- The reviewer does not get the files of the step.
+- Each try starts in a new folder, so the doer has to make its own files again. The files of the steps named in `files` are there for every try.
+- A skill with a tool that cannot be undone cannot have a review, because doing the work again would use that tool again.
+- Use a `check` step instead when something other than one step has to be judged, or when another agent should judge it.
+
+**Which model does what.** Each `AGENT.md` names the models of its agent at the top:
+
+```yaml
+brains:
+  maker: claude-code/opus      # the doer
+  checker: claude-code/opus    # the reviewer, and every check step
+  fast: claude-code/haiku      # small side jobs, such as shortening long results
+```
+
+New agents use Opus for both roles. In Pipeotter's price table Opus costs 5 times as much as Sonnet. To spend less, open `agents/<name>/AGENT.md` in an editor and write `claude-code/sonnet` instead. While `dev` is open, a change counts from the next agent run. With `start`, it counts after a restart. Agents you already have keep their models; one without these lines uses Sonnet as the doer and Opus as the reviewer.
 
 ### Checks, approvals and steps side by side
 
@@ -235,9 +267,49 @@ A step can also use files that earlier steps made. Add `files: [research]` to co
 - The same file may come from two steps. Two different files with one name stop the step.
 - Long tool results that Pipeotter saved for the agent are not copied. They have names like `results/1:0:search.json`, or 32 letters and digits. Your own files in `results/` are copied.
 
+### Run on a schedule
+
+A pipeline can start by itself at set times. Add `schedule` at the end of its file, or ask for it when Claude builds the pipeline with `npx pipeotter new pipeline`:
+
+```yaml
+schedule:
+  - cron: "0 9 * * 1-5"        # minute, hour, day, month, weekday: 9:00 on workdays
+    timezone: Asia/Kolkata     # left out: the time zone of your computer
+    input:
+      topic: Something new about octopuses
+```
+
+Each entry starts one run at its times. Its `input` must fill everything the pipeline asks for. The page shows the next run in the local time of your browser, and a run that a schedule started says so. **Pause schedule** stops the times and **Resume schedule** lets them go on. Your file stays as it is, and a pause also lasts over a restart. The times themselves are changed in the file, not on the page.
+
+If two entries fall in the same minute, only one of them starts a run. Leave enough time between entries for the run before to finish, or the later one is skipped. `npx pipeotter validate` warns when two entries have the same `cron` and `timezone`.
+
+- Schedules work only while `pipeotter dev` or `pipeotter start` is open and the computer is awake. Missed times are not made up, and `pipeotter run` starts no schedule.
+- A time is skipped while the last scheduled run of that pipeline is not finished, also when it waits for you. The page says which time was skipped last, and why.
+- Each run uses your Claude account, also when you are not there.
+- With `dev`, a changed file counts at once. If a changed pipeline, `AGENT.md` or `SKILL.md` has a problem, only the schedules it concerns rest. Until the problem is fixed, no change is taken in, so the schedule of another pipeline that you change meanwhile rests too. A change to code or settings restarts `dev`, and if any file has a problem then, nothing starts, so no schedule runs either. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
+- A pause belongs to the name of the pipeline. If you rename the file, the schedule starts unpaused.
+- On the page, an input that you rename or remove changes in the schedule too. A copy of a pipeline starts without `schedule` and `allow`.
+
+### Let a tool run without asking
+
+A tool that cannot be undone, such as one that posts a message, makes a run wait for your sign-off. To let a pipeline finish without you, name the tool under `allow` in its file:
+
+```yaml
+allow: [post-message]
+```
+
+Every run of this pipeline may then use `post-message` as often as its steps do, whoever started the run, and nobody looks at what is sent. What Claude wrote goes out as it is, and a tool can run a second time after a retry or a restart. So allow only a tool that may be wrong or run twice without much harm.
+
+- There is no word for all tools: every other tool that cannot be undone still asks. `npx pipeotter validate` warns when a scheduled run will wait for you.
+- A name covers every tool of that name in any step, also that of another agent. When a step that you add or change on the page can use one of them, the page says so.
+- A run keeps the list that its pipeline had when it started.
+- On the page, you cannot delete the last step that uses an allowed tool. Take the tool out of `allow` in the file first.
+
+Read [SAFETY.md](SAFETY.md) before you use `allow`.
+
 ### Spending limits
 
-Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
+Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. In a step with `review: true`, every try and every review has its own limit, so it could reach about $30. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
 
 ```js
 export default { caps: { maxCostUsd: 1 } };
@@ -293,7 +365,7 @@ A new agent has an `AGENT.md` and four folders:
 - `workflows/`: fixed procedures with several steps
 - `trials/`: tests that check the agent behaves
 
-An agent inside a project can have the same folders, but no schedules.
+An agent inside a project can have the same folders, but no schedules. There, the pipeline has the [schedule](#run-on-a-schedule).
 
 ### Bench cleanup and scheduled runs
 

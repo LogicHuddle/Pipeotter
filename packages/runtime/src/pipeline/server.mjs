@@ -9,6 +9,7 @@ import { parseLimit, sendError } from '../http/server.mjs';
 import { DRAFT } from './draft.mjs';
 import { EXAMPLES } from './examples.mjs';
 import { KINDS } from './load.mjs';
+import { activityRuns } from './page/text.js';
 
 const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
 const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
@@ -37,8 +38,9 @@ function isObject(value) {
 /**
  * @param {import('./load.mjs').Project} project
  * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} live
+ * @param {ReturnType<typeof import('./clock.mjs').createProjectClock>} clock
  */
-function describe(project, live) {
+function describe(project, live, clock) {
   return {
     name: project.name,
     agents: [...project.agents].map(([name, agent]) => ({
@@ -46,11 +48,21 @@ function describe(project, live) {
       about: agent.identity,
       version: agent.version,
       model: String(agent.meta.brains.maker),
+      reviewer: String(agent.meta.brains.checker),
       web: agent.meta.web === true,
-      skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
+      skills: [...agent.skills.values()].map(({ name: id, description, body, version, brains }) => ({
+        name: id,
+        description,
+        about: body,
+        version,
+        model: String(brains.maker ?? agent.meta.brains.maker), // Its own checker never does the review of a step.
+      })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
-    pipelines: [...project.pipelines.values()],
+    pipelines: [...project.pipelines.values()].map((pipeline) => ({
+      ...pipeline,
+      schedule: pipeline.schedule.length > 0 ? clock.state(pipeline.name) : null,
+    })),
     versions: Object.fromEntries([...project.pipelines.keys()].map((name) => [name, project.sources.get(name)?.version])),
     problems: live.problems,
     undo: live.newest,
@@ -80,6 +92,7 @@ const CHANGE = z.discriminatedUnion('type', [
       files: z.array(text).optional(),
       beside: z.boolean().optional(),
       mayAsk: z.boolean().optional(),
+      review: z.boolean().optional(),
       backTo: text.optional(),
       tries: z.number().optional(),
       stage: text.optional(),
@@ -127,11 +140,12 @@ function sendExpired(res) {
  * @param {ReturnType<typeof import('./draft.mjs').createDrafter>} options.drafter
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
+ * @param {ReturnType<typeof import('./clock.mjs').createProjectClock>} options.clock
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, live, drafter, agents, runner, pulse, log }) {
+export function createProjectServer({ project, live, drafter, agents, runner, clock, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -162,7 +176,15 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
    */
   function findStep(req, res) {
     const run = findRun(req, res);
-    if (!run) return null;
+    return run && stepOf(run, req, res);
+  }
+
+  /**
+   * @param {import('./store.mjs').PipelineRun} run
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   */
+  function stepOf(run, req, res) {
     const step = run.steps.find((item) => item.id === req.params.step);
     if (!step) sendError(res, 404, 'unknown_step', `unknown step: ${req.params.step}`);
     return step ?? null;
@@ -200,7 +222,7 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
   app.use('/page', express.static(PAGE_DIR, { index: false, redirect: false }));
 
   app.get('/api/project', (_req, res) => {
-    res.status(200).json(describe(project, live));
+    res.status(200).json(describe(project, live, clock));
   });
 
   /**
@@ -221,7 +243,7 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
    * @param {object} [more]
    */
   function sendEdited(res, more) {
-    res.status(200).json({ ok: true, ...more, project: describe(project, live) });
+    res.status(200).json({ ok: true, ...more, project: describe(project, live, clock) });
   }
 
   app.post('/api/pipelines', async (req, res) => {
@@ -234,14 +256,29 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
   app.post('/api/pipelines/:name/change', async (req, res) => {
     const [version] = texts(req, 'version');
     const change = readChange(req.body.change);
-    await live.changePipeline(req.params.name, version, change);
-    sendEdited(res);
+    const { allowed } = await live.changePipeline(req.params.name, version, change);
+    sendEdited(res, { allowed });
   });
 
   app.post('/api/pipelines/:name/delete', async (req, res) => {
     const [version] = texts(req, 'version');
     await live.removePipeline(req.params.name, version);
     sendEdited(res);
+  });
+
+  // Kept beside the history: the file stays as it is.
+  app.post('/api/pipelines/:name/schedule', (req, res) => {
+    const { name } = req.params;
+    const paused = req.body?.paused;
+    const pipeline = project.pipelines.get(name);
+    if (typeof paused !== 'boolean') sendError(res, 400, 'invalid_body', 'paused must be true or false');
+    else if (!pipeline) sendError(res, 404, 'unknown_pipeline', `unknown pipeline: ${name}`);
+    else if (pipeline.schedule.length === 0) sendError(res, 409, 'no_schedule', `the pipeline "${name}" has no schedule`);
+    else {
+      if (paused) clock.pause(name);
+      else clock.resume(name);
+      sendEdited(res);
+    }
   });
 
   app.post('/api/agents', async (req, res) => {
@@ -428,10 +465,13 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/events', (req, res) => {
-    const step = findStep(req, res);
+    const run = findRun(req, res);
+    if (!run) return;
+    const step = stepOf(run, req, res);
     if (!step) return;
-    const events = step.runId ? agents.get(step.agent)?.events.list(step.runId) : undefined;
-    res.status(200).json({ events: events ?? [] });
+    const definition = run.definition.steps[run.steps.indexOf(step)];
+    const log = agents.get(step.agent)?.events;
+    res.status(200).json({ events: activityRuns(definition, step).flatMap(({ runId }) => log?.list(runId) ?? []) });
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/files', async (req, res) => {

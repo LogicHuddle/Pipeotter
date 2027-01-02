@@ -202,6 +202,7 @@ function stepValues(step, before) {
     work: step.name ? step.kind + ' ' + step.name : step.kind,
     beside: Boolean(step.beside),
     mayAsk: Boolean(step.mayAsk),
+    review: Boolean(step.review),
     backTo: step.backTo || '',
     tries: String(step.tries || 1),
     text: flow ? '' : step.input,
@@ -215,6 +216,7 @@ function stepValues(step, before) {
 }
 
 const ASK_LABELS = { check: 'What to check', approve: 'What you want to see before you say yes', ask: 'What to ask', skill: 'The task', workflow: 'Input of the workflow, as JSON' };
+const REVIEW_HINT = 'Work that does not pass is done again with notes, at most twice. Each review is one more paid call to Claude.';
 let moreOpen = false;
 
 /**
@@ -287,7 +289,7 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     if (chips.children.length) work.append(el('p', 'hint', kind === 'workflow' ? 'Insert, between quotes:' : 'Insert:'), chips);
     nodes.push(work);
 
-    const tick = (key, text) => {
+    const tick = (key, text, hint) => {
       const label = el('label', 'check');
       const box = el('input');
       box.type = 'checkbox';
@@ -296,9 +298,16 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
       label.append(box, el('span', '', text));
       const node = el('div', 'field');
       node.append(label);
+      if (hint) {
+        const note = el('p', 'hint', hint);
+        note.id = 'edit-' + (nextId += 1) + '-hint';
+        box.setAttribute('aria-describedby', note.id);
+        node.append(note);
+      }
       return node;
     };
     if (kind === 'ask') nodes.push(tick('mayAsk', 'May ask me when something is missing'));
+    if (kind === 'ask' || kind === 'skill') nodes.push(tick('review', 'A reviewer checks the work', REVIEW_HINT));
     if (kind === 'check' || kind === 'approve') {
       const fixers = others.slice(0, place + 1).filter((item) => item.kind === 'ask' || item.kind === 'skill').map((item) => item.id);
       if (values.backTo && !fixers.includes(values.backTo)) fixers.push(values.backTo);
@@ -347,7 +356,7 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
       try { input = JSON.parse(values.json); } catch (err) { return { ok: false, text: 'The input is not valid JSON yet. Keep every quote, comma and bracket.' }; }
     } else if (!input.trim()) return { ok: false, text: kind === 'approve' ? 'Choose what you want to see first, such as the output of a step.' : 'Write what the agent should do first.' };
     values.id = slug(values.id);
-    const step = { id: values.id, agent: values.agent, kind: kind, name: name || null, input: input, files: values.files, beside: values.beside && values.after !== null, mayAsk: values.mayAsk, backTo: values.backTo, tries: Number(values.tries), stage: values.beside ? '' : values.stage.trim(), icon: values.icon, summary: values.summary.trim() };
+    const step = { id: values.id, agent: values.agent, kind: kind, name: name || null, input: input, files: values.files, beside: values.beside && values.after !== null, mayAsk: values.mayAsk, review: values.review, backTo: values.backTo, tries: Number(values.tries), stage: values.beside ? '' : values.stage.trim(), icon: values.icon, summary: values.summary.trim() };
     return change({ type: 'step', id: isNew ? null : id, after: values.after, step: step }, () => {
       if (values.id !== id) { drafts.delete(key); pick(values.id); }
     });
@@ -560,6 +569,7 @@ export function draftForm({ draft, onInput, save, again, discard }) {
     const extras = [];
     if (step.beside) extras.push('Runs at the same time as the step before it.');
     if (step.mayAsk) extras.push('May ask you for what is missing.');
+    if (step.review) extras.push('A reviewer checks the work.');
     if (step.backTo) extras.push('Sends work back to ' + step.backTo + '.');
     const who = step.kind === 'approve' ? KIND_WORDS.approve : step.agent + ' ' + KIND_WORDS[step.kind];
     const part = section((i + 1) + '. ' + step.id, el('p', 'hint', [who + '.', ...extras].join(' ')), el('div', 'text', step.text));

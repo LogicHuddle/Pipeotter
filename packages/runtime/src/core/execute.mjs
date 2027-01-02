@@ -109,6 +109,9 @@ function summariseOutput(output) {
  *   whose `schedule` names an entry for the same workflow skips sign-off for that
  *   entry's `preapprove` tools. The sign-off handler runs after lockdown and
  *   policies, so those still win.
+ * @param {(runId: string) => string[]} [options.allowed]
+ *   Asked when a tool of a run with `source: 'pipeline'` needs sign-off: the tools
+ *   that its pipeline allows. Without an answer, a person is asked.
  * @returns {(run: object, ctl: import('../store/runs.mjs').RunCtl) => Promise<{ status: string, output?: *, error?: { code: string, message: string } }>}
  */
 export function createExecutor({
@@ -121,6 +124,7 @@ export function createExecutor({
   events,
   log,
   schedules = Array.isArray(config.schedules) ? config.schedules : [],
+  allowed,
 }) {
   /**
    * The schedule whose pre-approval applies to this run, or null.
@@ -139,12 +143,28 @@ export function createExecutor({
   }
 
   /**
-   * @param {{ preapprove?: unknown } | null} schedule
+   * What the pipeline of this run allows, or null. There is no `all` for a pipeline.
+   * @param {object} run
+   * @returns {{ preapprove: string[] } | null}
+   */
+  function allowedByPipeline(run) {
+    if (run.source !== 'pipeline' || !allowed) return null;
+    try {
+      const preapprove = allowed(run.id);
+      return Array.isArray(preapprove) ? { preapprove } : null;
+    } catch (err) {
+      log?.warn?.('allowed tools not read', { runId: run.id, message: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  }
+
+  /**
+   * @param {{ preapprove?: unknown } | null} by A schedule or a pipeline.
    * @param {string} tool
    */
-  function isPreapproved(schedule, tool) {
-    if (!schedule) return false;
-    const list = schedule.preapprove;
+  function isPreapproved(by, tool) {
+    if (!by) return false;
+    const list = by.preapprove;
     if (list === 'all') return true;
     return Array.isArray(list) && list.includes(tool);
   }
@@ -196,8 +216,8 @@ export function createExecutor({
       // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
         ctl.signal?.throwIfAborted();
-        if (schedule && isPreapproved(schedule, tool)) {
-          emit({ type: 'signoff', tool, args, preapproved: true, schedule: schedule.name });
+        if (isPreapproved(schedule ?? allowedByPipeline(run), tool)) {
+          emit({ type: 'signoff', tool, args, preapproved: true, ...(schedule && { schedule: schedule.name }) });
           return 'signed';
         }
         emit({ type: 'signoff', tool, args });
@@ -314,7 +334,11 @@ export function createExecutor({
         if (decision.kind === 'workflow') return runFlow(decision.name, decision.input, text);
         return finishCantDo('unknown triage reply');
       }
-      if (kind === 'chat') return runChat(inputText(run));
+      if (kind === 'chat') {
+        // Only the pipeline runner makes runs of this kind. What others ask for is `auto`.
+        const { maker, checker } = agent.meta.brains;
+        return runChat(inputText(run), run.input?.by === 'reviewer' ? checker : maker);
+      }
       if (kind === 'skill') return runSkill(run.name, inputText(run));
       if (kind === 'workflow') return runFlow(run.name, run.input);
       return {
@@ -334,15 +358,16 @@ export function createExecutor({
 
     /**
      * @param {string} text
+     * @param {string} [spec] The model that answers.
      */
-    async function runChat(text) {
+    async function runChat(text, spec = agent.meta.brains.maker) {
       const chatId = typeof run.chatId === 'string' ? run.chatId : null;
       /** @type {unknown} */
       let value;
       try {
         value = await askJournaled(shared, {
           role: 'maker',
-          spec: agent.meta.brains.maker,
+          spec,
           system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [], web: agent.meta.web }),
           prompt: chatPrompt({
             turns: chatId ? recall.turns(chatId) : [],

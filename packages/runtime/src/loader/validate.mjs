@@ -17,7 +17,7 @@ function isBrainSpec(spec) {
  * @param {string} expr
  * @returns {boolean}
  */
-function isValidSchedule(expr) {
+export function isValidSchedule(expr) {
   try {
     const job = new Cron(expr, { paused: true });
     job.stop();
@@ -47,17 +47,18 @@ function checkBrain(spec, role, problems) {
  * @param {{ meta: { tools?: string[] } }} workflow
  * @returns {Set<string>}
  */
-function toolsUsedBy(workflow) {
+export function toolsUsedBy(workflow) {
   return new Set(workflow.meta.tools ?? []);
 }
 
 /**
  * Whether the gates would ask for sign-off before running this tool
- * (mirrors the policy/reversibility checks in `core/gates.mjs`).
+ * (mirrors the policy/reversibility checks in `core/gates.mjs`, where
+ * `defaultPolicy: 'deny'` denies only after the sign-off).
  * @param {Agent} agent
  * @param {string} name
  */
-function asksForSignoff(agent, name) {
+export function asksForSignoff(agent, name) {
   const tool = agent.tools.get(name);
   if (!tool) return false;
   const gates = /** @type {{ policies?: Record<string, string> } | undefined} */ (
@@ -83,6 +84,17 @@ function runsCommands(agent, name) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The warning for a tool that runs without asking, if it runs commands.
+ * @param {Agent} agent
+ * @param {string} tool
+ * @returns {string | null}
+ */
+export function preapprovedWarning(agent, tool) {
+  if (!runsCommands(agent, tool)) return null;
+  return `tool "${tool}" is pre-approved and runs commands; make sure it never runs files from the bench`;
 }
 
 /**
@@ -174,11 +186,8 @@ function checkSchedules(agent, problems, warnings) {
     );
   }
   for (const tool of preapproved) {
-    if (runsCommands(agent, tool)) {
-      warnings.push(
-        `tool "${tool}" is pre-approved and runs commands; make sure it never runs files from the bench`,
-      );
-    }
+    const warning = preapprovedWarning(agent, tool);
+    if (warning) warnings.push(warning);
   }
 }
 

@@ -10,6 +10,8 @@ import { loadAgent, loadProject, validateAgent } from '@pipeotter/runtime/intern
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(pkgDir, '../..');
 const bin = path.join(pkgDir, 'bin', 'create.mjs');
+/** The models that each new agent is written with. */
+const OPUS = { maker: 'claude-code/opus', checker: 'claude-code/opus', fast: 'claude-code/haiku' };
 
 /**
  * @param {string} cwd
@@ -107,6 +109,7 @@ test('--agent creates an agent that passes validateAgent', async (t) => {
   const validation = validateAgent(agent);
   assert.equal(validation.ok, true, validation.problems.join('\n'));
   assert.equal(agent.meta.name, name);
+  assert.deepEqual(agent.meta.brains, OPUS);
 });
 
 test('substitutes name in AGENT.md and package.json', async (t) => {
@@ -195,6 +198,7 @@ test('creates a pipeline project by default', async (t) => {
   assert.deepEqual(project.problems, []);
   assert.deepEqual(project.warnings, []);
   assert.equal(project.name, name);
+  for (const agent of project.agents.values()) assert.deepEqual(agent.meta.brains, OPUS);
   // The example in the design of pipelines.
   assert.deepEqual([...project.pipelines.values()], [{
     name: 'reel-script',
@@ -219,6 +223,8 @@ test('creates a pipeline project by default', async (t) => {
       },
     ],
     output: '{{steps.script.output}}',
+    allow: [],
+    schedule: [],
   }]);
   assert.deepEqual([...project.agents.keys()], ['researcher', 'writer']);
   for (const [folder, agent] of project.agents) {

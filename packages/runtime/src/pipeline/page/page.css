@@ -87,6 +87,7 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 /* Middle */
 .main { display: flex; flex-direction: column; min-height: 0; }
 .strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; background: var(--bad-bg); color: #f0c4ba; font-size: 14px; overflow-wrap: anywhere; }
+.strip .btn { flex: none; }
 .strip.calm { background: var(--card); color: var(--soft); }
 .away { padding: 24px 18px; }
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -98,6 +99,7 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 .figure { font-size: 13.5px; color: var(--mute); white-space: nowrap; }
 .figure strong { margin-left: 5px; font: 600 13.5px var(--mono); color: var(--ink); }
 .stage { flex: 1; min-height: 0; position: relative; }
+.stage:not(.page-zoomed), .stage:not(.page-zoomed) * { touch-action: pan-x pan-y; }
 .view {
   position: absolute; inset: 0; overflow: auto; cursor: grab;
   background-image: radial-gradient(#242320 1px, transparent 1px); background-size: 22px 22px;
@@ -127,6 +129,14 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 .node-title { display: block; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .node-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 2px; font-size: 13px; line-height: 1.25; color: var(--mute); overflow-wrap: anywhere; }
 .node-figures { display: block; margin-top: 4px; font: 600 12px/1.3 var(--mono); color: var(--mute); }
+.node:has(.roles:not([hidden])) { flex-wrap: wrap; }
+.roles { flex: 1 0 100%; display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px solid var(--edge); font-size: 12.5px; line-height: 1.3; }
+.role { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; color: var(--mute); }
+.role-who { color: var(--soft); font-weight: 600; }
+.role-model { color: var(--mute); font-weight: 400; }
+.role-state.now { color: var(--ink); font-weight: 600; }
+.role-state.good { color: var(--hot); font-weight: 600; }
+.role-state.bad { color: var(--bad); font-weight: 600; }
 .node.pending .node-icon, .node.queued .node-icon { background: #3a3833; color: var(--soft); }
 .node.done { border-color: var(--hot); }
 .node.changed { border-color: var(--hot); border-style: dashed; }
@@ -226,6 +236,13 @@ legend, .field-title { padding: 0; margin-bottom: 6px; font-weight: 700; }
 .event-label { overflow-wrap: anywhere; }
 .event-label.bad { color: var(--bad); }
 .event-main .text { font-size: 13px; color: var(--mute); }
+.events .event-who { padding: 16px 0 4px; font-weight: 700; }
+.events .event-who:first-child { padding-top: 0; }
+.rounds { margin: 0; padding: 0; list-style: none; }
+.rounds > li { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--edge); }
+.round-head { font-size: 15px; font-weight: 600; }
+.round-head.good { color: var(--hot); }
+.round-head.bad { color: var(--bad); }
 .files { display: flex; flex-direction: column; gap: 14px; }
 .file { display: flex; flex-direction: column; gap: 8px; }
 .file-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 14px; }

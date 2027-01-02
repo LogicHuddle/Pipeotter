@@ -20,7 +20,7 @@ const DRAFT = {
   ],
   steps: [
     { id: 'find', agent: 'scout', kind: 'ask', text: 'Facts about {{input.topic}}\n\nName the page.', mayAsk: true },
-    { id: 'write', agent: 'writer', kind: 'ask', text: 'Write: {{steps.find.output}}' },
+    { id: 'write', agent: 'writer', kind: 'ask', text: 'Write: {{steps.find.output}}', review: true },
     { id: 'ok', kind: 'approve', text: '{{steps.write.output}}', backTo: 'write' },
   ],
 };
@@ -71,8 +71,10 @@ test('a draft writes nothing until it is saved, and one undo takes all of it bac
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const made = saved.body.project.pipelines.find((item) => item.name === 'otter-facts');
   assert.deepEqual(made.steps.map((step) => step.kind), ['ask', 'ask', 'approve']);
+  assert.deepEqual(made.steps.map((step) => step.review), [undefined, true, undefined]);
   assert.equal(made.steps[0].input, DRAFT.steps[0].text);
   assert.match(await fs.readFile(path.join(dir, 'agents/scout/AGENT.md'), 'utf8'), /\nweb: true\n---\n# Who you are\nYou look/);
+  assert.equal(saved.body.project.agents.find((agent) => agent.name === 'scout').model, 'claude-code/opus');
   assert.match(await fs.readFile(path.join(dir, 'agents/writer/AGENT.md'), 'utf8'), /You write\./);
   assert.deepEqual(code(await post('/api/drafts/save', { draft: body.draft })), [409, 'name_taken']);
 
@@ -89,6 +91,24 @@ test('a draft that does not work is tried once more with what was wrong', async 
   assert.match(calls[1].prompt, /could not be used[\s\S]*steps\.later\.output/);
   assert.deepEqual(code(await post('/api/drafts', { text: 'x' })), [502, 'draft_failed']);
   assert.equal(calls.length, 4);
+});
+
+test('a draft stops for a yes only when the job asks for it, and never runs by itself', async (t) => {
+  const { post, calls } = await open(t, [DRAFT]);
+  assert.equal((await post('/api/drafts', { text: 'x' })).status, 200);
+  assert.match(calls[0].system, /"approve": [^\n]*Add one only when the person asks/);
+  assert.match(calls[0].system, /cannot start by itself/);
+  for (const more of [{ allow: ['send'] }, { schedule: [] }]) {
+    assert.deepEqual(code(await post('/api/drafts/save', { draft: { ...DRAFT, ...more } })), [400, 'not_valid']);
+  }
+});
+
+test('a review on a step that cannot have one is sent back to Claude', async (t) => {
+  const broken = { ...DRAFT, steps: [...DRAFT.steps.slice(0, 2), { ...DRAFT.steps[2], review: true }] };
+  const { post, calls } = await open(t, [broken, DRAFT]);
+  assert.equal((await post('/api/drafts', { text: 'x' })).status, 200);
+  assert.match(calls[0].system, /review: true/);
+  assert.match(calls[1].prompt, /review only goes with ask or skill/);
 });
 
 test('only one draft at a time, and it stops when the page goes away', async (t) => {
@@ -140,6 +160,16 @@ test('every example can be saved as it is, also twice', async (t) => {
   const { pipelines, problems } = await project();
   assert.deepEqual(problems, []);
   assert.equal(pipelines.length, 1 + 2 * EXAMPLES.length);
+});
+
+test('no example waits for a yes, and each ends with its own result', () => {
+  for (const { name, steps, output } of EXAMPLES) {
+    assert.ok(steps.every(({ kind }) => kind !== 'approve'), name);
+    assert.ok(output || steps.at(-1).kind === 'ask', name);
+  }
+  const byName = (name) => EXAMPLES.find((item) => item.name === name);
+  assert.equal(byName('ai-news-article').output, '{{steps.article.output}}');
+  assert.equal(byName('reel-content').steps.find(({ stage }) => stage === 'Post it').id, 'instagram');
 });
 
 test('an agent goes on the web only when it is switched on', async (t) => {

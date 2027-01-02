@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeEvents, duration, money, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from './text.js';
+import { allowedWords, asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, sameWork, scheduleWords, shortModel, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -12,6 +12,8 @@ const CARD_TEXT = 160;
 const SETTLE_MS = 400;
 /** How long a button that started something stays locked. */
 const STARTED_MS = 1000;
+/** How often to look whether the next run is now "today" and no longer "tomorrow". */
+const DAY_CHECK_MS = 60_000;
 const PREVIEWS = [
   ['img', /\.(png|jpe?g|gif|webp)$/i],
   ['video', /\.(mp4|webm)$/i],
@@ -91,6 +93,7 @@ function draftPipeline() {
   };
 }
 
+function findAgent(name) { return project ? project.agents.find((item) => item.name === name) : undefined; }
 function findPipeline(name) {
   if (name === DRAFT) return draft ? draftPipeline() : undefined;
   return project ? project.pipelines.find((item) => item.name === name) : undefined;
@@ -145,6 +148,7 @@ function explain(result) {
   if (code === 'invalid_input') return 'The pipeline now asks for something this run does not have (' + message + '). Start a new run instead.';
   if (code === 'draft_busy') return 'Claude is already writing another draft.';
   if (code === 'draft_failed') return message.replace(/[.\s]*$/, '.');
+  if (code === 'no_schedule') return 'This pipeline no longer has a schedule.';
   if (code === 'unknown_run') return 'This run could not be found.';
   if (code === 'unknown_pipeline') return 'This pipeline is no longer in the project.';
   if (result.status === 413 || message === 'body too large') return 'That text is too long to send.';
@@ -400,6 +404,7 @@ function draw() {
   drawDock(run);
   // While something runs, its time goes on.
   if (run && !isOver(run) && run.status !== 'queued' && !offline) tickTimer = setTimeout(draw, 1000);
+  else if (!run && pipeline.schedule) tickTimer = setTimeout(draw, DAY_CHECK_MS);
 }
 
 const pipelineItems = new Map();
@@ -451,6 +456,7 @@ function drawRuns() {
       const row = el('span', 'item-row');
       row.append(item.time, item.status);
       item.node.append(el('span', 'item-name', run.pipeline), row);
+      if (startedWords(run)) item.node.append(el('span', 'item-note', startedWords(run)));
       runItems.set(run.id, item);
     }
     setText(item.time, clock(run.createdAt));
@@ -459,15 +465,6 @@ function drawRuns() {
     return item.node;
   }));
   $('no-runs').hidden = !project || list.length > 0;
-}
-
-/** Whether two states of a pipeline do the same, however they look. */
-function sameWork(one, other) {
-  const work = (pipeline) => JSON.stringify([
-    Object.keys(pipeline.input), pipeline.output,
-    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.backTo, step.tries]),
-  ]);
-  return work(one) === work(other);
 }
 
 function drawTop(run, pipeline) {
@@ -484,11 +481,38 @@ function drawTop(run, pipeline) {
   $('add-step').hidden = $('open-settings').hidden = isDraft || Boolean(run);
   if (pipeline) for (const [id, target] of [['add-step', NEW_STEP], ['open-settings', SETTINGS]]) $(id).setAttribute('aria-pressed', String(view.picked === target));
   document.title = (run ? WORDS[run.status] + ' · ' : '') + name + ' · Pipeotter';
+  drawSchedule(run ? null : pipeline.schedule);
+  setText($('started-by'), run ? startedWords(run) : '');
+  $('started-by').hidden = !$('started-by').textContent;
   if (!run) return;
   setStatus($('run-status'), run.status);
   setText($('total-time'), duration(run.steps.reduce((sum, step) => sum + stepTime(run, step), 0)));
   setText($('total-cost'), money(run.usage.costUsd));
 }
+
+/** When the pipeline starts by itself. The times themselves are changed in its file. */
+function drawSchedule(schedule) {
+  if (!schedule) { without($('schedule'), () => { $('schedule').hidden = true; }); return; }
+  const words = scheduleWords(schedule, new Date());
+  setText($('schedule-next'), words.next);
+  setText($('schedule-skipped'), words.skipped);
+  $('schedule-skipped').hidden = !words.skipped;
+  setText($('schedule-pause'), schedule.paused ? 'Resume schedule' : 'Pause schedule');
+  $('schedule').hidden = false;
+}
+
+$('schedule-pause').addEventListener('click', (ev) => {
+  if (isRepeat(ev)) return;
+  once($('schedule-pause'), async () => {
+    const name = view.pipeline;
+    const result = await post(pipelinePath(name, '/schedule'), { paused: !findPipeline(name).schedule.paused });
+    if (!result.ok) { notify(explain(result)); await loadProject(); return; }
+    projectCount += 1;
+    project = result.data.project;
+    draw();
+    say('the schedule', scheduleWords(findPipeline(name).schedule, new Date()).next);
+  });
+});
 
 // ---------- input form ----------
 let formShape = '';
@@ -601,6 +625,7 @@ function drawCards(run, pipeline) {
       text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent || 'Waits for your yes',
       status: run ? stepStatus(run, step) : 'pending',
       figures: [step.startedAt && duration(stepTime(run, step)), hasCost(step) && money(step.usage.costUsd)].filter(Boolean).join('  '),
+      roles: roles(definition, step, findAgent(definition.agent), run),
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
     });
   });
@@ -918,16 +943,16 @@ async function sendEdit(url, body, done) {
   projectCount += 1;
   project = result.data.project;
   if (done) done();
-  showSaved(project.undo ? project.undo.label : '');
+  showSaved(project.undo ? project.undo.label : '', allowedWords(result.data.allowed || []));
   draw();
   return { ok: true, name: result.data.name };
 }
 
 function pipelinePath(name, tail) { return '/api/pipelines/' + encodeURIComponent(name) + tail; }
 
-function showSaved(text) {
+function showSaved(text, more) {
   if (!text) { without($('saved'), () => { $('saved').hidden = true; }); return; }
-  $('saved-text').textContent = text + '.';
+  $('saved-text').textContent = text + '.' + (more ? ' ' + more : '');
   $('undo').hidden = !project.undo;
   $('saved').hidden = false;
 }
@@ -1187,7 +1212,7 @@ function makeTabs(panes) {
 
 /** What the step was told to do, and who does it. */
 function makeSetup(definition) {
-  const agent = project && project.agents.find((item) => item.name === definition.agent);
+  const agent = findAgent(definition.agent);
   const nodes = [];
   const now = findPipeline(view.pipeline);
   if (now && now.steps.some((step) => step.id === definition.id)) {
@@ -1205,6 +1230,8 @@ function makeSetup(definition) {
   const extras = [];
   if (definition.beside) extras.push('Runs at the same time as the step before it.');
   if (definition.mayAsk) extras.push('May ask you for what is missing.');
+  if (definition.review) extras.push('A reviewer checks the work and can send it back with notes, at most twice.');
+  if (definition.kind === 'check') extras.push('The reviewer does this.');
   if (definition.backTo) extras.push('Sends work back to ' + definition.backTo + (definition.kind === 'check' ? ', up to ' + (definition.tries || 1) + (definition.tries > 1 ? ' times.' : ' time.') : ' when you say so.'));
   if (agent && agent.web) extras.push('The agent may search the web and open pages.');
   if (extras.length) nodes.push(part('How it runs', el('p', 'text', extras.join(' '))));
@@ -1212,7 +1239,10 @@ function makeSetup(definition) {
   if (agent) {
     const about = makeText(LONG_TEXT, { pretty: true });
     about.set(agent.about, 'This agent has no text yet.');
-    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. Model: ' + agent.model), about.node));
+    const models = definition.review || definition.kind === 'check'
+      ? 'The doer works with ' + shortModel(doerModel(definition, agent)) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'
+      : 'Model: ' + doerModel(definition, agent);
+    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. ' + models), about.node));
   }
   return nodes;
 }
@@ -1254,13 +1284,14 @@ function makePanel(runId, definition) {
   const now = el('p', 'hint');
   const list = el('ol', 'events');
 
+  const reviews = makeReviews();
   const files = el('div', 'files');
   const filesNote = el('p', 'hint');
   const filesPart = part('Files', filesNote, files);
   filesPart.hidden = true;
 
   const panes = { output: el('div', 'pane'), setup: el('div', 'pane'), input: el('div', 'pane'), activity: el('div', 'pane') };
-  panes.output.append(problem, versions.node, output.node, editing.node, copyRow, filesPart, again);
+  panes.output.append(problem, versions.node, output.node, editing.node, copyRow, reviews.node, filesPart, again);
   panes.setup.append(...makeSetup(definition));
   panes.input.append(input.node);
   panes.activity.append(now, list);
@@ -1298,7 +1329,9 @@ function makePanel(runId, definition) {
       else problem.hidden = !broken;
 
       input.set(step.input, 'What the step gets appears here when it starts.');
+      reviews.update(step);
       const waitingFor = { pending: 'Nothing yet. It appears here when the step is done.', queued: 'Starts when its agent is free.', running: 'Working on it…', waiting: 'Goes on after your answer.' };
+      if (step.reviewing) Object.assign(waitingFor, { queued: 'The work is done. The reviewer starts when its agent is free.', running: 'The work is done. The reviewer is checking it…' });
       output.set(step.output, waitingFor[state] || 'No output.');
       answer = asText(step.output);
       const over = Boolean(current && isOver(current));
@@ -1310,14 +1343,20 @@ function makePanel(runId, definition) {
       versions.update(over, step);
       again.hidden = !over;
 
-      const shown = describeEvents(events.get(step.runId) || []);
-      place(list, shown.map((item) => {
-        const key = step.runId + item.key;
-        if (!rows.has(key)) rows.set(key, makeEventRow());
-        return rows.get(key).update(item);
+      const shown = describeActivity(definition, step, events);
+      place(list, shown.flatMap(({ runId: by, who, rows: items }) => {
+        const nodes = items.map((item) => {
+          if (!rows.has(item.key)) rows.set(item.key, makeEventRow());
+          return rows.get(item.key).update(item);
+        });
+        if (!who) return nodes;
+        if (!rows.has(by)) rows.set(by, el('li', 'event-who', who));
+        return [rows.get(by), ...nodes];
       }));
+      const count = shown.reduce((sum, { rows: items }) => sum + items.length, 0);
       const last = shown[shown.length - 1];
-      setText(now, last ? shown.length + (shown.length === 1 ? ' event' : ' events') + ', the newest: ' + last.label : 'Nothing yet');
+      const newest = last && (last.who ? last.who + ', ' : '') + last.rows[last.rows.length - 1].label;
+      setText(now, last ? count + (count === 1 ? ' event' : ' events') + ', the newest: ' + newest : 'Nothing yet');
 
       // Both belong to one agent run, and files change until it stops.
       const settled = !['running', 'queued', 'pending'].includes(state);
@@ -1331,6 +1370,46 @@ function makePanel(runId, definition) {
     },
   };
   return self;
+}
+
+/** What the reviewer said in each round, the newest first. */
+function makeReviews() {
+  const note = el('p', 'hint', 'These reviews are not about the output above.');
+  const list = el('ol', 'rounds');
+  const node = part('Reviews', note, list);
+  const known = new Map();
+  function makeRound() {
+    const head = el('h5', 'round-head');
+    const notes = makeText(LONG_TEXT, { pretty: true });
+    const work = makeText(LONG_TEXT, { pretty: true });
+    const more = el('details', 'more-fields');
+    more.append(el('summary', '', 'The work it judged'), work.node);
+    const item = el('li');
+    item.append(head, notes.node, more);
+    return {
+      update(round) {
+        setText(head, 'Round ' + round.number + ': ' + round.verdict + ', ' + clock(round.at));
+        head.className = 'round-head ' + (round.verdict === 'Passed' ? 'good' : 'bad');
+        notes.set(round.notes);
+        more.hidden = round.work === null;
+        work.set(round.work, 'Nothing was handed in.');
+        return item;
+      },
+    };
+  }
+  return {
+    node: node,
+    update(step) {
+      const shown = rounds(step);
+      node.hidden = !shown.list.length;
+      note.hidden = !shown.outdated;
+      place(list, shown.list.map((round) => {
+        const key = round.number + round.at;
+        if (!known.has(key)) known.set(key, makeRound());
+        return known.get(key).update(round);
+      }));
+    },
+  };
 }
 
 /** Lets a person change what a step made. */
@@ -1579,8 +1658,7 @@ function dockState(run) {
     const need = { signoff: 'your sign-off', approval: 'your approval' }[step.waiting && step.waiting.kind] || 'your answer';
     return { icon: made, title: step.id + ' needs ' + need, text: 'The run waits until you choose.', action: 'Open it', target: step.id };
   }
-  if (step.inLine) return { icon: made, title: step.id, text: 'In line. Starts when its agent is free.' };
-  return { icon: made, title: step.id, text: 'Working now', live: step.runId };
+  return { icon: made, ...whoWorks(run.definition.steps[at], step) };
 }
 
 function drawDock(run) {

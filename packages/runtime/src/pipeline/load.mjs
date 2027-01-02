@@ -1,20 +1,25 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Cron } from 'croner';
 import { isCollection, parseDocument, visit } from 'yaml';
 import { disk, versionOf } from '../loader/disk.mjs';
 import { loadAgent, rereadAgent } from '../loader/index.mjs';
-import { validateAgent } from '../loader/validate.mjs';
+import { asksForSignoff, isValidSchedule, preapprovedWarning, toolsUsedBy, validateAgent } from '../loader/validate.mjs';
+import { nextTime } from './clock.mjs';
 import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
 export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
-const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
+const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output', 'allow', 'schedule'];
+const SCHEDULE_KEYS = ['cron', 'timezone', 'input'];
+/** The time zones with three letters. Node also knows others, such as IST, which can mean several places. */
+const SHORT_ZONES = ['UTC', 'GMT', 'UCT', 'EST', 'MST', 'HST', 'CET', 'EET', 'MET', 'WET', 'PRC', 'ROC', 'ROK'];
 export const LOOK_KEYS = ['stage', 'icon', 'summary'];
 export const STEP_KEYS = [
   'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
-  'beside', 'may_ask', 'back_to', 'tries', ...LOOK_KEYS,
+  'beside', 'may_ask', 'review', 'back_to', 'tries', ...LOOK_KEYS,
 ];
 export const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow', 'check', 'approve']);
 export const MAX_TRIES = 3;
@@ -33,6 +38,7 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {string[]} files
  * @property {boolean} [beside] Runs together with the step before it.
  * @property {boolean} [mayAsk] The agent may ask the person for what is missing.
+ * @property {true} [review] A reviewer judges the work before the run goes on.
  * @property {string} [backTo] The step that does its work again when this one does not pass.
  * @property {number} [tries] How often a check may send back by itself.
  * @property {string} [stage] Name of the stage that starts here on the page.
@@ -47,6 +53,8 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Record<string, string>} input
  * @property {Step[]} steps
  * @property {string} output
+ * @property {string[]} allow Tools that its runs may use without asking.
+ * @property {Array<{ cron: string, timezone?: string, input: Record<string, string> }>} schedule When it starts by itself.
  */
 
 /**
@@ -58,6 +66,8 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Map<string, Pipeline>} pipelines Only those without problems.
  * @property {Map<string, { file: string, version: string }>} sources The file of each
  *   pipeline, from the project folder, and the state in which it was read.
+ * @property {Set<string>} resting Those of `pipelines` that are no longer like this in the files,
+ *   or that use an agent of which this is true, and could not be taken in. Empty after loading.
  * @property {string[]} problems
  * @property {string[]} warnings
  */
@@ -217,7 +227,7 @@ async function loadAgents(project, from, running) {
       project.problems.push(...result.problems.map((problem) => prefix + problem));
       project.warnings.push(...result.warnings.map((warning) => prefix + warning));
       if (hasSchedules(agent)) {
-        project.problems.push(`${prefix}schedules work only for a single agent, not in a project`);
+        project.problems.push(`${prefix}schedules work only for a single agent, not in a project. Give the pipeline a schedule instead`);
       }
     } catch (err) {
       project.problems.push(prefix + errorText(err));
@@ -338,13 +348,14 @@ function readLook(raw, report) {
  * @param {Record<string, unknown>} raw
  * @param {Step['kind'] | undefined} kind
  * @param {Known} known
+ * @param {Project} project
  * @param {(problem: string) => void} report
- * @returns {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>}
+ * @returns {Pick<Step, 'beside' | 'mayAsk' | 'review' | 'backTo' | 'tries'>}
  */
-function readFlow(raw, kind, known, report) {
-  /** @type {Pick<Step, 'beside' | 'mayAsk' | 'backTo' | 'tries'>} */
+function readFlow(raw, kind, known, project, report) {
+  /** @type {Pick<Step, 'beside' | 'mayAsk' | 'review' | 'backTo' | 'tries'>} */
   const flow = {};
-  for (const key of ['beside', 'may_ask']) {
+  for (const key of ['beside', 'may_ask', 'review']) {
     if (Object.hasOwn(raw, key) && typeof raw[key] !== 'boolean') report(`${key} must be true or false`);
   }
   if (raw.beside === true) {
@@ -355,6 +366,14 @@ function readFlow(raw, kind, known, report) {
   if (raw.may_ask === true) {
     if (kind && kind !== 'ask') report('may_ask only goes with ask');
     flow.mayAsk = true;
+  }
+  if (raw.review === true) {
+    if (kind && kind !== 'ask' && kind !== 'skill') report('review only goes with ask or skill');
+    const agent = project.agents.get(String(raw.agent));
+    const tools = (kind === 'skill' && agent?.skills.get(String(raw.skill))?.tools) || [];
+    const final = tools.find((tool) => agent?.tools.get(tool)?.reversible === false);
+    if (final) report(`review does not go with a skill that uses "${final}", because doing the work again would use it again`);
+    flow.review = true;
   }
   const judges = kind === 'check' || kind === 'approve';
   if (Object.hasOwn(raw, 'back_to')) {
@@ -423,7 +442,7 @@ function readStep(raw, index, known, project, report) {
     }
   }
 
-  const flow = readFlow(raw, work?.kind, known, at);
+  const flow = readFlow(raw, work?.kind, known, project, at);
   if (byPerson && Object.hasOwn(raw, 'files')) at('approve has no files');
   return work && { id, agent: byPerson ? '' : String(raw.agent), ...work, files: /** @type {string[]} */ (files), ...flow, ...readLook(raw, at) };
 }
@@ -446,13 +465,174 @@ function readInput(raw, report) {
 }
 
 /**
+ * @param {Step} step
+ * @param {Project} project
+ * @returns {{ agent: Agent, tools: Iterable<string> } | null} Null when its skill or workflow is not known.
+ */
+function toolsOf(step, project) {
+  const agent = project.agents.get(step.agent);
+  const skill = step.kind === 'skill' && agent?.skills.get(String(step.name));
+  if (agent && skill) return { agent, tools: skill.tools };
+  const workflow = step.kind === 'workflow' && agent?.workflows.get(String(step.name));
+  if (agent && workflow) return { agent, tools: toolsUsedBy(workflow) };
+  return null;
+}
+
+/**
+ * The tools that a step uses without asking only because `allow` names them.
+ * @param {Step} step
+ * @param {string[]} allow
+ * @param {Project} project
+ * @returns {string[]}
+ */
+export function preapprovedIn(step, allow, project) {
+  const { agent, tools } = toolsOf(step, project) ?? { tools: [] };
+  return [...tools].filter((tool) => agent && allow.includes(tool) && asksForSignoff(agent, tool));
+}
+
+/**
+ * The tools that runs may use without asking. Each has to be one that a step
+ * can use and that would ask, so that a wrong name does not go unseen.
+ * @param {unknown} raw
+ * @param {Step[]} steps
+ * @param {boolean} complete Whether `steps` has all steps of the file.
+ * @param {Project} project
+ * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
+ * @returns {string[]}
+ */
+function readAllow(raw, steps, complete, project, report, warn) {
+  if (!Array.isArray(raw) || !raw.every(isText)) {
+    report('allow must be a list of tool names');
+    return [];
+  }
+  const working = steps.filter((step) => step.kind === 'skill' || step.kind === 'workflow');
+  const known = working.flatMap((step) => toolsOf(step, project) ?? []);
+  for (const name of raw) {
+    const users = known.filter(({ tools }) => [...tools].includes(name)).map(({ agent }) => agent);
+    if (users.length === 0) {
+      // A step that is wrong itself is already a problem, and might have used it.
+      if (complete && known.length === working.length) report(`allow: no step can use the tool "${name}"`);
+      continue;
+    }
+    const asking = users.filter((agent) => asksForSignoff(agent, name));
+    // A tool that is missing is already among the agent's problems.
+    if (asking.length === 0 && users.every((agent) => agent.tools.has(name))) report(`allow: the tool "${name}" never asks`);
+    for (const agent of asking) {
+      const warning = preapprovedWarning(agent, name);
+      if (warning) warn(warning);
+    }
+  }
+  return raw;
+}
+
+/**
+ * What is wrong with the input for a run.
+ * @param {Record<string, string>} declared
+ * @param {Record<string, unknown>} input
+ * @returns {string[]}
+ */
+export function inputProblems(declared, input) {
+  return [
+    ...Object.keys(declared)
+      .filter((name) => !Object.hasOwn(input, name) || !isText(input[name]))
+      .map((name) => `input "${name}" must be text`),
+    ...Object.keys(input)
+      .filter((name) => !Object.hasOwn(declared, name))
+      .map((name) => `unknown input "${name}"`),
+  ];
+}
+
+/** @param {unknown} zone */
+function isTimeZone(zone) {
+  // Node also takes differences such as +05:30, which are no time zones.
+  if (typeof zone !== 'string' || !/^[a-z]/i.test(zone)) return false;
+  if (zone.length === 3 && !SHORT_ZONES.includes(zone.toUpperCase())) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {unknown} cron
+ * @param {(problem: string) => void} report
+ */
+function checkCron(cron, report) {
+  if (typeof cron !== 'string' || !isText(cron)) report('needs a cron time, such as "0 9 * * 1-5"');
+  else if (cron.trim().split(/\s+/).length !== 5) report(`cron "${cron}" must have five parts: minute, hour, day, month and weekday`);
+  // To croner a question mark is the time at which it reads it.
+  else if (cron.includes('?') || !isValidSchedule(cron)) report(`cron "${cron}" is not a valid time`);
+  else if (nextTime(new Cron(cron, { paused: true }), Date.now()) === null) report(`cron "${cron}" never comes`);
+}
+
+/**
+ * The times at which a pipeline starts by itself, each with the input of its run.
+ * @param {unknown} raw
+ * @param {Record<string, string> | null} declared Null when the pipeline's `input` itself is wrong.
+ * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
+ * @returns {Pipeline['schedule']}
+ */
+function readSchedule(raw, declared, report, warn) {
+  if (!Array.isArray(raw)) {
+    report('schedule must be a list of times');
+    return [];
+  }
+  /** @type {Map<string, number>} */
+  const known = new Map();
+  return raw.map((entry, index) => {
+    if (!isMapping(entry)) {
+      report(`schedule ${index + 1} must be a mapping`);
+      return { cron: '', input: {} };
+    }
+    const at = (/** @type {string} */ problem) => report(`schedule ${index + 1}: ${problem}`);
+    const misspelled = checkKeys(entry, SCHEDULE_KEYS, at);
+    const { cron, timezone, input = {} } = entry;
+    if (!misspelled || Object.hasOwn(entry, 'cron')) checkCron(cron, at);
+    if (timezone !== undefined && !isTimeZone(timezone)) {
+      at(`timezone "${timezone}" is not a known time zone. Use a name such as Asia/Kolkata`);
+    }
+    const times = JSON.stringify([String(cron).trim().split(/\s+/), timezone]);
+    const same = known.get(times);
+    if (same === undefined) known.set(times, index + 1);
+    else if (isText(cron)) warn(`schedule ${index + 1} has the same times as schedule ${same}, so only one of them starts a run`);
+    if (!isMapping(input)) at('input must be a mapping');
+    else if (declared && (!misspelled || Object.hasOwn(entry, 'input'))) inputProblems(declared, input).forEach(at);
+    return /** @type {Pipeline['schedule'][number]} */ ({ cron, ...(timezone !== undefined && { timezone }), input });
+  });
+}
+
+/**
+ * Say where the runs of a schedule will wait, as nobody may be there then.
+ * @param {Step[]} steps
+ * @param {string[]} allow
+ * @param {Project} project
+ * @param {(warning: string) => void} warn
+ */
+function warnOfWaits(steps, allow, project, warn) {
+  for (const step of steps) {
+    const at = (/** @type {string} */ why) => warn(`step ${step.id}: a scheduled run waits here ${why}`);
+    if (step.kind === 'approve') at('for your approval');
+    if (step.mayAsk) at('when the agent asks you something');
+    const { agent, tools } = toolsOf(step, project) ?? { tools: [] };
+    for (const tool of tools) {
+      if (agent && !allow.includes(tool) && asksForSignoff(agent, tool)) at(`for your sign-off of the tool "${tool}"`);
+    }
+  }
+}
+
+/**
  * @param {unknown} doc Parsed pipeline file.
  * @param {string} name File name without its extension.
  * @param {Project} project
  * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
  * @returns {Pipeline | null}
  */
-function readPipeline(doc, name, project, report) {
+function readPipeline(doc, name, project, report, warn) {
   if (!isMapping(doc)) {
     report('a pipeline must be a mapping');
     return null;
@@ -493,7 +673,13 @@ function readPipeline(doc, name, project, report) {
   if (typeof output !== 'string') report('output must be text');
   else if (doc.output != null && list.length > 0) checkRefs(output, known, report);
 
-  return /** @type {Pipeline} */ ({ name, description, input, steps, output });
+  const complete = list.length > 0 && steps.length === list.length;
+  const allow = readAllow(doc.allow ?? [], steps, complete, project, report, warn);
+
+  const schedule = readSchedule(doc.schedule ?? [], input, report, warn);
+  if (schedule.length > 0) warnOfWaits(steps, allow, project, warn);
+
+  return /** @type {Pipeline} */ ({ name, description, input, steps, output, allow, schedule });
 }
 
 /**
@@ -532,6 +718,11 @@ async function loadPipelines(project, from) {
     const report = (/** @type {string} */ problem) => {
       found.add(`pipelines/${entry.name}: ${problem}`);
     };
+    /** @type {Set<string>} */
+    const warnings = new Set();
+    const warn = (/** @type {string} */ warning) => {
+      warnings.add(`pipelines/${entry.name}: ${warning}`);
+    };
 
     if (seen.has(name)) report(`pipeline "${name}" already has a file`);
     seen.add(name);
@@ -542,13 +733,14 @@ async function loadPipelines(project, from) {
       const text = await from.read(path.join(project.dir, 'pipelines', entry.name));
       project.sources.set(name, { file: `pipelines/${entry.name}`, version: versionOf(text) });
       const parsed = parseYaml(text, report);
-      if (parsed) pipeline = readPipeline(parsed.value, name, project, report);
+      if (parsed) pipeline = readPipeline(parsed.value, name, project, report, warn);
     } catch (err) {
       const [first] = String(/** @type {Error} */ (err).message).split('\n');
       report(first.replace(/:$/, ''));
     }
 
     project.problems.push(...found);
+    project.warnings.push(...warnings);
     if (pipeline && found.size === 0) project.pipelines.set(name, pipeline);
   }
 }
@@ -572,6 +764,7 @@ export async function loadProject(dir, { env = process.env, from = disk, running
     agents: new Map(),
     pipelines: new Map(),
     sources: new Map(),
+    resting: new Set(),
     problems,
     warnings: [],
   };

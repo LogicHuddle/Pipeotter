@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
+import { isCollection, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { KINDS, LOOK_KEYS } from './load.mjs';
 
 /** What is allowed in an id, which leaves room for the number of a copy. */
@@ -15,6 +15,7 @@ const FRONTMATTER = /^\uFEFF?---[^\n]*\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/;
  * @property {string[]} [files]
  * @property {boolean} [beside]
  * @property {boolean} [mayAsk]
+ * @property {boolean} [review]
  * @property {string} [backTo]
  * @property {number} [tries]
  * @property {string} [stage]
@@ -68,11 +69,30 @@ function open(text) {
 }
 
 /**
- * The document as text, indented as it was.
+ * Write each `[a]` and `{ a: b }` with the spaces it had. The library knows only one way for all of them.
  * @param {import('yaml').Document} doc
  * @param {string} before
  */
+function keepPadding(doc, before) {
+  visit(doc, {
+    Collection(_, found) {
+      const node = /** @type {*} */ (found);
+      if (!node.flow || !node.range) return;
+      const flowCollectionPadding = /\s/.test(before[node.range[0] + 1]) ? ' ' : '';
+      const { toString } = node;
+      node.toString = (/** @type {object | undefined} */ ctx, /** @type {unknown[]} */ ...rest) =>
+        toString.call(node, ctx && { ...ctx, flowCollectionPadding }, ...rest);
+    },
+  });
+}
+
+/**
+ * The document as text, indented as it was.
+ * @param {import('yaml').Document} doc
+ * @param {string} before The text it was read from.
+ */
 function write(doc, before) {
+  keepPadding(doc, before);
   const indent = /^( +)\S/m.exec(before)?.[1].length ?? 2;
   const text = doc.toString({
     lineWidth: 0,
@@ -127,6 +147,31 @@ function renameRefs(doc, root, names) {
 }
 
 /**
+ * Let the times of the schedule fill the inputs as they are now: a renamed one
+ * keeps its text, and that of a removed one goes.
+ * @param {import('yaml').YAMLMap} root
+ * @param {Array<{ name: string, was?: string }>} input
+ */
+function changeScheduled(root, input) {
+  const schedule = root.get('schedule', true);
+  // Whatever else is wrong there is for the loader to say.
+  const times = isSeq(schedule) ? schedule.items.filter((item) => isMap(item)) : [];
+  const names = new Map(input.map(({ name, was }) => [was ?? name, name]));
+  for (const time of times) {
+    const filled = time.get('input', true);
+    const items = isMap(filled) ? filled.items.filter((pair) => names.has(String(pair.key))) : [];
+    for (const { key } of items) if (isScalar(key)) key.value = names.get(String(key));
+    const missing = input.find(({ name }) => !items.some(({ key }) => String(key) === name));
+    if (missing) {
+      throw editError('not_valid', `the schedule has no text for the new input "${missing.name}". Add the input in the pipeline file instead, with its text for every time of the schedule`);
+    }
+    if (!isMap(filled) || filled.items.length === 0) continue;
+    if (items.length > 0) filled.items = items;
+    else time.delete('input');
+  }
+}
+
+/**
  * @param {import('yaml').Document} doc
  * @param {Extract<Change, { type: 'info' }>} change
  */
@@ -150,6 +195,7 @@ function changeInfo(doc, { description, output, input }) {
       return pair;
     });
     renameRefs(doc, 'input', new Map(input.flatMap(({ name, was }) => (was === undefined ? [] : [[was, name]]))));
+    changeScheduled(root, input);
     map.items = pairs;
     if (pairs.length === 0) root.delete('input');
     else if (!old) {
@@ -227,6 +273,7 @@ function fillStep(doc, map, values) {
   const judges = values.kind === 'check' || values.kind === 'approve';
   put(doc, map, 'beside', values.beside);
   put(doc, map, 'may_ask', values.kind === 'ask' ? values.mayAsk : false);
+  put(doc, map, 'review', values.kind === 'ask' || values.kind === 'skill' ? values.review : false);
   put(doc, map, 'back_to', judges ? values.backTo : null);
   put(doc, map, 'tries', values.kind === 'check' && map.has('back_to') ? values.tries : null);
   put(doc, map, 'files', values.kind === 'approve' ? null : values.files);
@@ -291,14 +338,45 @@ export function changePipeline(text, change) {
 }
 
 /**
- * The same pipeline under another name.
+ * Cut a key with its lines out of a pipeline file. As text, because removing it
+ * from the document would also take the comments around it.
+ * @param {string} text
+ * @param {string} key
+ */
+function without(text, key) {
+  const doc = open(text);
+  const root = /** @type {import('yaml').YAMLMap} */ (doc.contents);
+  const pair = /** @type {*} */ (root.items.find((item) => String(item.key) === key));
+  if (!pair) return text;
+  if (root.flow) {
+    root.delete(key);
+    return write(doc, text);
+  }
+  const start = text.lastIndexOf('\n', pair.key.range[0]) + 1;
+  // The range of a list in lines goes on through the comments after it, that of its last part does not.
+  let end = pair.key.range[1];
+  visit(pair, {
+    Node(_, node) {
+      const inLines = isCollection(node) && !node.flow;
+      if (!inLines && node.range) end = Math.max(end, node.range[1]);
+    },
+  });
+  const last = start + text.slice(start, end).trimEnd().length;
+  const next = text.indexOf('\n', last) + 1;
+  return text.slice(0, start) + (next > 0 ? text.slice(next) : '');
+}
+
+/**
+ * The same pipeline under another name. Only the owner says what may run by
+ * itself, so the copy has no schedule and asks before every tool.
  * @param {string} text
  * @param {string} name
  */
-export function renamePipeline(text, name) {
-  const doc = open(text);
+export function copyPipeline(text, name) {
+  const rest = ['allow', 'schedule'].reduce(without, text);
+  const doc = open(rest);
   doc.set('name', name);
-  return write(doc, text);
+  return write(doc, rest);
 }
 
 /**
@@ -326,7 +404,7 @@ export function newAgent(name, body, web = false) {
 format: 1
 name: ${JSON.stringify(name)}
 brains:
-  maker: claude-code/sonnet
+  maker: claude-code/opus
   checker: claude-code/opus
   fast: claude-code/haiku
 ${web ? 'web: true\n' : ''}---

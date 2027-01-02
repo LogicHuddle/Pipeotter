@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { disk, versionOf } from '../loader/disk.mjs';
-import { changeBody, changePipeline, changeWeb, copyName, editError, newAgent, newPipeline, renamePipeline } from './edit-text.mjs';
+import { changeBody, changePipeline, changeWeb, copyName, copyPipeline, editError, newAgent, newPipeline } from './edit-text.mjs';
 import { draftFiles } from './draft.mjs';
-import { loadProject, NAME } from './load.mjs';
+import { loadProject, NAME, preapprovedIn } from './load.mjs';
 
 const MAX_UNDO = 50;
 const NOT_WRITABLE = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC']);
@@ -98,12 +98,14 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     return loadProject(project.dir, { env, from, running });
   }
 
+  /** The versions of its texts. @param {import('../loader/index.mjs').Agent | undefined} agent */
+  function stampAgent(agent) {
+    return JSON.stringify(agent && [agent.version, [...agent.skills].map(([name, skill]) => [name, skill.version])]);
+  }
+
   /** @param {Project} state */
   function stamp({ sources, agents: known }) {
-    return JSON.stringify([
-      [...sources],
-      [...known].map(([name, agent]) => [name, agent.version, [...agent.skills.values()].map((skill) => skill.version)]),
-    ]);
+    return JSON.stringify([[...sources], [...known].map(([name, agent]) => [name, stampAgent(agent)])]);
   }
 
   /** @param {Project} next Without problems. */
@@ -113,26 +115,45 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     for (const [name, { meta, identity, version, skills }] of next.agents) {
       Object.assign(/** @type {*} */ (agents.get(name)).agent, { meta, identity, version, skills });
     }
-    const { agents: loaded, pipelines, sources, warnings } = next;
-    Object.assign(project, { agents: loaded, pipelines, sources, warnings });
+    const { agents: loaded, pipelines, sources, resting, warnings } = next;
+    Object.assign(project, { agents: loaded, pipelines, sources, resting, warnings });
     problems = [];
     if (changed) onChange();
   }
 
-  /** @param {string[]} found */
-  function keepOld(found) {
-    if (JSON.stringify(found) === JSON.stringify(problems)) return;
+  /**
+   * The pipelines that are not as the files say: their own file or an agent of theirs is broken, or
+   * was changed and not taken in.
+   * @param {Project} next
+   */
+  function outOfStep(next) {
+    const names = [...project.pipelines].filter(([name, { steps }]) =>
+      next.sources.get(name)?.version !== project.sources.get(name)?.version
+      || !next.pipelines.has(name)
+      || steps.some(({ agent }) => stampAgent(next.agents.get(agent)) !== stampAgent(project.agents.get(agent))
+        || next.problems.some((problem) => problem.startsWith(`agents/${agent}: `))));
+    return new Set(names.map(([name]) => name));
+  }
+
+  /**
+   * @param {string[]} found
+   * @param {Project} next What the files hold.
+   */
+  function keepOld(found, next) {
+    const resting = outOfStep(next);
+    if (JSON.stringify([found, ...resting]) === JSON.stringify([problems, ...project.resting])) return;
     problems = found;
+    project.resting = resting;
     onChange();
   }
 
   async function readAgain() {
     const next = await load();
-    if (next.problems.length > 0) return keepOld(next.problems);
+    if (next.problems.length > 0) return keepOld(next.problems, next);
     try {
       await take(next);
     } catch (err) {
-      keepOld([err instanceof Error ? err.message : String(err)]);
+      keepOld([err instanceof Error ? err.message : String(err)], next);
     }
   }
 
@@ -259,6 +280,37 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     return source;
   }
 
+  /**
+   * The loader names what is wrong in the file. To a person on the page that
+   * says little when it follows from a step they change or delete.
+   * @param {unknown} err
+   * @param {string} file
+   */
+  function inPlainWords(err, file) {
+    const { problems: found } = /** @type {{ problems?: string[] }} */ (err);
+    if (!found) return err;
+    const unused = `${file}: allow: no step can use the tool `;
+    const words = found.map((problem) => (problem.startsWith(unused)
+      ? `no other step can use ${problem.slice(unused.length)}, which "allow" in ${file} names. Take it out of "allow" in the file first`
+      : problem));
+    return Object.assign(editError('not_valid', words.join('\n')), { problems: words });
+  }
+
+  /**
+   * The tools that the changed or added step may use without asking, and could
+   * not use before. One of the same name of another agent is another tool.
+   * @param {import('./load.mjs').Pipeline} before
+   * @param {import('./load.mjs').Pipeline} after
+   * @param {import('./edit-text.mjs').Change} change
+   */
+  function newlyAllowed(before, after, change) {
+    const was = before.steps.find((step) => change.type === 'step' && step.id === change.id);
+    const step = after.steps.find(({ id }) => (change.type === 'step' ? id === change.step.id : !before.steps.some((old) => old.id === id)));
+    if (!step) return [];
+    const known = was?.agent === step.agent ? preapprovedIn(was, before.allow, project) : [];
+    return preapprovedIn(step, after.allow, project).filter((tool) => !known.includes(tool));
+  }
+
   /** @param {unknown} name */
   function checkName(name) {
     if (typeof name !== 'string' || !NAME.test(name)) {
@@ -294,13 +346,20 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
      * @param {string} name
      * @param {string} version
      * @param {import('./edit-text.mjs').Change} change
+     * @returns {Promise<{ allowed: string[] }>} The tools that the step may use without asking since this change.
      */
     changePipeline: (name, version, change) => inTurn(async () => {
       const { file } = sourceOf(name);
+      const before = /** @type {import('./load.mjs').Pipeline} */ (project.pipelines.get(name));
       const text = changePipeline(await textOf(file), change);
       const what = change.type === 'info' ? '' : `${change.type === 'step' ? change.step.id : change.id} in `;
       const verb = { info: 'Saved', step: change.type === 'step' && change.id === null ? 'Added' : 'Saved', 'copy-step': 'Duplicated', 'remove-step': 'Deleted' }[change.type];
-      return saveNew(`${verb} ${what}${name}`, [{ file, text, version }]);
+      try {
+        await saveNew(`${verb} ${what}${name}`, [{ file, text, version }]);
+      } catch (err) {
+        throw inPlainWords(err, file);
+      }
+      return { allowed: newlyAllowed(before, /** @type {typeof before} */ (project.pipelines.get(name)), change) };
     }),
 
     /**
@@ -313,7 +372,7 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
       if (taken.has(name)) throw editError('name_taken', `there is already a pipeline "${name}"`);
       const [agent] = project.agents.keys();
       if (agent === undefined) throw editError('not_valid', 'the project has no agent yet. Add one first');
-      const text = copyOf === undefined ? newPipeline(name, agent) : renamePipeline(await textOf(sourceOf(copyOf).file), name);
+      const text = copyOf === undefined ? newPipeline(name, agent) : copyPipeline(await textOf(sourceOf(copyOf).file), name);
       const label = copyOf === undefined ? `Added ${name}` : `Duplicated ${copyOf} as ${name}`;
       await saveNew(label, [{ file: `pipelines/${name}.yaml`, text, version: null }]);
       return { name };

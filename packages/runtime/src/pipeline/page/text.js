@@ -39,13 +39,126 @@ export function shownRuns(runs) {
   return shown;
 }
 
+// ---------- a doer and a reviewer ----------
+const reviewsOf = (step) => step.reviews || [];
+const nextRound = (step) => 'again, round ' + (reviewsOf(step).length + 1);
+
+/** A model without the name of its driver: "claude-code/opus" becomes "opus". */
+export function shortModel(model) { return String(model || '').split('/').pop(); }
+
+/** Whether a round or a verdict is about the output the step has now, and not about one before a change. */
+function isOfOutput(step, { runId, output }) { return runId === step.runId && output === step.output; }
+
+function roundOfOutput(step) { return reviewsOf(step).find((round) => isOfOutput(step, round)); }
+
+/** What the reviewer said about the output the step has now. */
+function verdictOnOutput(step) {
+  const found = roundOfOutput(step) || (step.verdict && isOfOutput(step, step.verdict) ? step.verdict : null);
+  if (!found) return WORDS.pending;
+  return found.passed ? 'Passed' : 'Did not pass';
+}
+
+/** Whether the newest review has given no verdict, as it is open, failed or said neither PASS nor FAIL. */
+function isReviewOpen(step) {
+  return Boolean(step.reviewId) && !reviewsOf(step).some((round) => round.reviewId === step.reviewId);
+}
+
+function checkState(step, status) {
+  if (status === 'running') return 'Reviewing';
+  if (status === 'pending') return step.verdict && !step.verdict.passed ? 'Sent it back' : WORDS.pending;
+  if (status === 'failed' && step.error && step.error.code === 'check_failed') return 'Did not pass';
+  if (status === 'changed') return WORDS.pending; // It judged other work than there is now.
+  return status === 'done' ? verdictOnOutput(step) : WORDS[status];
+}
+
+function reviewerState(step, status) {
+  const last = reviewsOf(step).at(-1);
+  const earlier = last && !last.passed ? 'Sent it back' : WORDS.pending;
+  if (status === 'running' || status === 'queued') {
+    if (!step.reviewing) return earlier;
+    return status === 'queued' ? WORDS.queued : 'Reviewing';
+  }
+  if (status === 'done' || status === 'changed') return verdictOnOutput(step);
+  if (step.error && step.error.code === 'check_failed') return 'Did not pass';
+  return isReviewOpen(step) ? WORDS[status] : earlier;
+}
+
+function doerState(step, status) {
+  const atWork = status === 'running' || status === 'queued';
+  const handedIn = atWork ? step.reviewing : isReviewOpen(step) || Boolean(step.error && step.error.code === 'check_failed');
+  if (handedIn || status === 'changed') return WORDS.done;
+  if (status !== 'running') return WORDS[status];
+  return reviewsOf(step).length ? 'Working ' + nextRound(step) : 'Working';
+}
+
+/** The model that does the work of a step: a skill can have its own. The reviewer's is always that of the agent. */
+export function doerModel(definition, agent) {
+  const skill = definition.kind === 'skill' && agent?.skills?.find((item) => item.name === definition.name);
+  return (skill || agent || {}).model;
+}
+
+/**
+ * Who works on a step, with which model, and how far they are. Only for a step
+ * with a review, and for a check, which is the work of the reviewer alone.
+ * @param agent The one in the project; undefined if it is gone.
+ * @param run Undefined before any run.
+ * @returns {Array<{ who: 'Doer' | 'Reviewer', model: string, state: string }> | null}
+ */
+export function roles(definition, step, agent, run) {
+  const isCheck = definition.kind === 'check';
+  if (!isCheck && !definition.review) return null;
+  const status = run ? stepStatus(run, step) : 'pending';
+  // A run of a version that kept no verdict: nobody can tell what the check said.
+  if (isCheck && ['done', 'changed'].includes(status) && step.verdict === undefined) return null;
+  const judge = { who: 'Reviewer', model: shortModel(agent && agent.reviewer), state: (isCheck ? checkState : reviewerState)(step, status) };
+  return isCheck ? [judge] : [{ who: 'Doer', model: shortModel(doerModel(definition, agent)), state: doerState(step, status) }, judge];
+}
+
+/**
+ * The rounds since the step was last started, newest first. `work` is what was
+ * judged, or null if that is the output the step shows anyway. `outdated` tells
+ * that no round was about that output.
+ */
+export function rounds(step) {
+  const all = reviewsOf(step);
+  const list = all.map((round, i) => {
+    const isLast = i === all.length - 1 && round.runId === step.attempts.at(-1);
+    return {
+      number: i + 1,
+      at: round.at,
+      verdict: round.passed ? 'Passed' : isLast ? 'Did not pass' : 'Sent it back',
+      notes: round.notes,
+      work: round.output === step.output ? null : round.output,
+    };
+  });
+  return { list: list.reverse(), outdated: step.status === 'done' && all.length > 0 && !roundOfOutput(step) };
+}
+
+/** The step at work in words: who does it, and the agent run to follow. */
+export function whoWorks(definition, step) {
+  const byReviewer = definition.kind === 'check' || Boolean(step.reviewing);
+  if (step.inLine) return { title: step.id, text: 'In line. ' + (step.reviewing ? 'The reviewer starts' : 'Starts') + ' when its agent is free.' };
+  let title = step.id;
+  if (byReviewer) title += ': the reviewer is checking it';
+  else if (definition.review) title += reviewsOf(step).length ? ': the doer is working ' + nextRound(step) : ': the doer is working';
+  return { title: title, text: 'Working now', live: step.reviewing ? step.reviewId : step.runId };
+}
+
+/** What a step is doing, to be read out. */
+function newsOf(run, step) {
+  const status = stepStatus(run, step);
+  if (status === 'running' && step.reviewing) return 'The reviewer is checking it';
+  if (status === 'running' && reviewsOf(step).length) return 'The doer is working ' + nextRound(step);
+  return WORDS[status];
+}
+
 /** What changed about the steps, to be read out: each as its id and the words. */
 export function stepNews(before, after) {
   return after.steps.flatMap((step, i) => {
     const was = before.steps[i];
-    const now = stepStatus(after, step);
-    if (!was || now === 'pending' || now === stepStatus(before, was)) return [];
-    return [[step.id, 'Step ' + (i + 1) + ', ' + step.id + ': ' + WORDS[now]]];
+    const now = newsOf(after, step);
+    if (!was || now === WORDS.pending || now === newsOf(before, was)) return [];
+    return [[step.id, 'Step ' + (i + 1) + ', ' + step.id + ': ' + now]];
   });
 }
 
@@ -68,6 +181,57 @@ export function clock(iso, withSeconds) {
   if (withSeconds) return date.toLocaleTimeString([], { ...time, second: '2-digit', hour12: false });
   if (date.toDateString() === new Date().toDateString()) return date.toLocaleTimeString([], time);
   return date.toLocaleString([], { month: 'short', day: 'numeric', ...time });
+}
+
+// ---------- schedules ----------
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A day and its time where the browser is. Only the next six days go by their name, as one later has the name of today. */
+function dayAndTime(at, now) {
+  const dayOf = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+  const days = dayOf(at) - dayOf(now);
+  const near = { '-1': 'yesterday', 0: 'today', 1: 'tomorrow' }[days];
+  const time = at.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  if (near) return near + ' ' + time;
+  if (days > 0 && days < 7) return at.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + time;
+  const year = at.getFullYear() === now.getFullYear() ? undefined : 'numeric';
+  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: year }) + ', ' + time;
+}
+
+/**
+ * What a pipeline does by itself, in words.
+ * @param {{ next: string | null, paused: boolean, skipped: { at: string, reason: string } | null }} schedule
+ * @param {Date} now
+ */
+export function scheduleWords({ next, paused, skipped }, now) {
+  let words = 'No run starts by itself until the problem in the changed files is fixed.';
+  if (paused) words = 'The schedule is paused. No run starts by itself.';
+  else if (next) words = 'Next run: ' + dayAndTime(new Date(next), now);
+  return {
+    next: words,
+    skipped: skipped ? 'Skipped ' + dayAndTime(new Date(skipped.at), now) + ': ' + skipped.reason.replace(/[.\s]*$/, '.') : '',
+  };
+}
+
+export function startedWords(run) { return run.startedBy === 'schedule' ? 'Started by the schedule' : ''; }
+
+/**
+ * Whether the pipeline of a run still does the same as the pipeline now, however they look.
+ * A tool that only the pipeline now allows is no difference, as a run never gets more.
+ */
+export function sameWork(before, now) {
+  const work = (pipeline) => JSON.stringify([
+    Object.keys(pipeline.input), pipeline.output,
+    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.review, step.backTo, step.tries]),
+  ]);
+  return work(before) === work(now) && (before.allow || []).every((tool) => now.allow.includes(tool));
+}
+
+/** What to know after saving a step that may now use these tools without asking. */
+export function allowedWords(tools) {
+  if (!tools.length) return '';
+  const one = tools.length === 1;
+  return tools.join(' and ') + ' in this step ' + (one ? 'runs' : 'run') + ' without asking, as "allow" in the file names ' + (one ? 'it' : 'them') + '.';
 }
 
 export function bytes(n) {
@@ -99,6 +263,33 @@ export function describeEvents(list) {
   }
   for (const row of rows.values()) if (row.key.startsWith('think') && !looksProse(row.text)) row.text = '';
   return [...rows.values()];
+}
+
+/**
+ * The agent runs whose events a step shows: those of all tries and reviews, or
+ * only of the newest try if nobody reviews it.
+ * @returns {Array<{ runId: string, who: 'Doer' | 'Reviewer' | '' }>}
+ */
+export function activityRuns(definition, step) {
+  const reviews = step.reviewRuns || [];
+  if (!definition.review && !reviews.length) return step.runId ? [{ runId: step.runId, who: '' }] : [];
+  return [...step.attempts.map((runId) => ({ runId: runId, who: 'Doer' })), ...reviews.map((runId) => ({ runId: runId, who: 'Reviewer' }))];
+}
+
+/**
+ * What happened in a step, by agent run in the order they started. Each run
+ * counts its events from 1, so the keys of the rows have its id.
+ * @param {Map<string, object[]>} events By agent run.
+ */
+export function describeActivity(definition, step, events) {
+  return activityRuns(definition, step)
+    .filter(({ runId }) => events.has(runId))
+    .map(({ runId, who }) => {
+      const list = events.get(runId);
+      return { runId: runId, who: who, at: list[0].at, rows: describeEvents(list).map((row) => ({ ...row, key: runId + row.key })) };
+    })
+    .filter(({ rows }) => rows.length > 0)
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
 function describeEvent(event) {

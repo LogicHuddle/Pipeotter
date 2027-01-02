@@ -51,11 +51,32 @@
    reads outside text as reading outside text itself. Give each agent only the
    tools it needs, and read what you sign off.
 
-9. A pipeline never pre-approves anything. The gates above apply inside every
-   step, and a step that needs sign-off makes the pipeline wait. An `approve`
-   step is only a stop in the pipeline: a yes there signs off no tool.
+9. A pipeline pre-approves only the tools that you name under `allow` in its
+   file, such as `allow: [post-message]`, and only for runs of that pipeline,
+   whoever starts them. There is no `all`. The gates above apply inside every
+   step: any other tool that needs sign-off makes the pipeline wait, and
+   lockdown and `deny` policies always win. An `approve` step is only a stop in
+   the pipeline: a yes there signs off no tool.
 
-   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`, `with two questions open, an answer only counts for its own`
+   A name under `allow` covers every tool of that name in any step of the
+   pipeline: also that of another agent, which may do something else, and also
+   in steps that you add later. Look at `allow` again when you change the steps.
+   When a step that you add or change on the page can use such a tool, the page
+   says so after saving.
+
+   A run keeps the list that its pipeline had when it started, also over a
+   restart. Taking a tool out of `allow` does not reach runs that were started
+   before: when you run a step of such a run again, the tool still does not
+   ask. **Use the new steps here** takes the permission away from an ended run:
+   it may then use only the tools that are on both lists. A copy that you make of a pipeline
+   on the page starts without `allow` and `schedule`. Nothing sent with a run,
+   and no text of an agent, can add to it. If Pipeotter cannot tell which
+   pipeline run a tool is used for, it asks you. Pre-approved sign-offs are
+   recorded as `signoff` events with `preapproved: true`. `pipeotter validate`
+   reports a name that no step can use or that never asks, and warns when an
+   allowed tool runs commands.
+
+   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`, `with two questions open, an answer only counts for its own`, `a tool that the pipeline allows runs without waiting, from a workflow`, `a tool that the pipeline allows runs without waiting, from a skill`, `a pipeline run asks when the tool is not allowed or nobody can tell`, `only runs of a pipeline use what it allows`, `lockdown and a deny policy beat what a pipeline allows`, `only the current agent run of an unfinished pipeline run is allowed anything`, `a run uses the tools its pipeline allows without waiting`, `a step that runs again after a retry or a send-back still uses an allowed tool without waiting`, `a pipeline uses the tools in allow without asking, and nothing sent can add to them`, `after a restart an allowed tool goes on without asking, before the runner is there`, `a run keeps the allow list it started with, also over a restart`, `an allowed tool that runs commands warns`, `allow covers the tools of that name of every agent in the pipeline`, `an ended run that takes over its pipeline may only use what both lists allow`, `a copied pipeline asks before every tool again`, `says when a step that is added or changed can use an allowed tool that it could not use before`
 
 10. Limits are per step, not per pipeline. Each step may cost up to its
     agent's `caps.maxCostUsd` (default $5), so three steps could reach about
@@ -65,20 +86,30 @@
     retry starts them again, and so does each time a check or a person sends
     work back. A check sends back at most 3 times by itself.
 
+    A step with `review: true` makes up to 6 agent runs by itself: the work and
+    its review, and both again at most twice. Each of these runs has its own
+    limits, so the step can cost up to 6 times `caps.maxCostUsd`. If a later
+    check or a person sends its work back, this starts again.
+
     There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
     for your sign-off or answer does not count towards it, and neither does a
     workflow's own plain code that runs beside an open question. Tool calls and
     calls to Claude always count, and the cost, token and call limits always
     apply.
 
-    Tests: `reaching an agent limit fails the step`
+    Tests: `reaching an agent limit fails the step`, `after two redos the step fails and can be accepted`, `work sent back by a later check is reviewed again with fresh rounds`, `a skill with a tool that cannot be undone has no review`
 
 11. An agent in a project can't have schedules, and a project with one does not
-    start. Scheduled runs do not show on the project page, so nobody could
-    watch them or sign them off. Schedules, and `preapprove`, work only for a
-    single agent.
+    start. Runs that an agent starts by itself do not show on the project page,
+    so nobody could watch them or sign them off. Schedules of an agent, and
+    `preapprove`, work only for a single agent.
 
-    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
+    A pipeline can have a `schedule`. Its runs show on the page like any other,
+    and may use without asking only what `allow` names: every other tool that
+    needs sign-off makes them wait for you, and `pipeotter validate` warns of it.
+    While the last scheduled run is unfinished, no other one starts by itself.
+
+    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`, `a schedule starts runs, and can be paused and resumed, also over a restart`, `a scheduled pipeline that will wait for a person warns`, `a time is skipped while the last scheduled run is unfinished, also after a restart`
 
 12. An agent can use the web only with `web: true` in its `AGENT.md`, and it is
     off unless you turn it on. It then searches and opens pages without asking
@@ -103,19 +134,24 @@
   not say that it may be a repeat. Look at the real result first. If it is
   already done, choose **Deny**.
 - **Some tools are repeated without asking.** A tool that a schedule
-  pre-approves, or that is set to `allow` under `gates.policies`, runs again
-  after such a restart with no question. So does any tool marked
-  `reversible: true`. Only pre-approve or allow a tool that is safe to run
-  twice.
+  pre-approves, that a pipeline names under `allow`, or that is set to `allow`
+  under `gates.policies`, runs again after such a restart with no question. So
+  does any tool marked `reversible: true`. Only pre-approve or allow a tool that
+  is safe to run twice.
 - **Stop cannot take back a tool that is already working.** No new tool starts
   after it, but the one that runs may still finish its work. Check the real
   result before you continue the run.
-- **Do not rely on a check alone.** A check is Claude reading text, and that
-  text can be written to make it pass. Use `approve` or a tool with
-  `reversible: false` before anything that matters.
-- **Retry and running a step again start it from its beginning.** Tools that already ran in the
-  failed try can run again. Irreversible ones ask first, unless their policy
-  is `allow`. Check the real result before you sign again.
+- **Do not rely on a check or a review alone.** Both are Claude reading text,
+  and that text can be written to make it pass. Use `approve` or a tool with
+  `reversible: false` before anything that matters. Such a tool stops the run
+  only if the pipeline does not name it under `allow`.
+- **Retry and running a step again start it from its beginning.** A retry keeps
+  the work and asks the reviewer again only when just the review failed or gave
+  no verdict, or when the run was stopped between the work and its review. If
+  the step or what it uses has changed since, the work is done again in any
+  case. Tools that already ran can then run again. Irreversible ones ask first,
+  unless their policy is `allow` or the pipeline names them under `allow`.
+  Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
   inside one workflow, such as with `Promise.all`, cannot both finish: the
   second question replaces the first, and the run gets stuck. In a workflow,
