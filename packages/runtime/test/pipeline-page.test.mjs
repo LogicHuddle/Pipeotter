@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { activityRuns, allowedWords, describeActivity, describeEvents, doerModel, parseProse, roles, rounds, scheduleWords, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
+import { activityRuns, allowedWords, describeActivity, describeEvents, doerModel, parseProse, roles, rounds, sameWork, scheduleWords, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -202,6 +202,16 @@ test('says which tools a changed step may now use without asking', () => {
   assert.equal(allowedWords([]), '');
   assert.equal(allowedWords(['post-message']), 'post-message in this step runs without asking, as "allow" in the file names it.');
   assert.equal(allowedWords(['pay', 'post-message']), 'pay and post-message in this step run without asking, as "allow" in the file names them.');
+});
+
+test('a pipeline that no longer allows a tool of the run is another one, and one that allows more is not', () => {
+  const made = (allow, over) => ({ name: 'post', description: '', input: {}, output: 'x', steps: [{ id: 'a', agent: 'writer', input: 'Write' }], allow, ...over });
+  const same = (before, now) => sameWork(made(before), made(now));
+  assert.deepEqual([same(['pay', 'post'], ['post']), same(['post'], []), same(['post'], ['pay'])], [false, false, false]);
+  assert.deepEqual([same(['pay', 'post'], ['post', 'pay']), same(['post'], ['pay', 'post']), same([], ['post'])], [true, true, true]);
+  assert.equal(same(undefined, ['post']), true, 'a run of an earlier version');
+  assert.equal(sameWork(made([]), made([], { description: 'new' })), true);
+  assert.equal(sameWork(made([]), made([], { steps: [] })), false);
 });
 
 // ---------- a doer and a reviewer ----------

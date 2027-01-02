@@ -1068,6 +1068,25 @@ steps:
   assert.equal((await app.until(next, 'waiting')).steps[1].status, 'waiting');
 });
 
+test('an ended run takes over a shorter allow list when nothing else changed', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, allow('publish', 'publish'));
+  const app = await boot(t, { dir });
+  const id = await app.submit('publish', {});
+  await app.until(id, 'done');
+  const route = `/api/pipeline-runs/${id}`;
+
+  await writeFiles(dir, allow('publish', ''));
+  await app.reload();
+  await eventually(async () => (await app.post(`${route}/update`, {})).status === 200);
+  const { body } = await app.json(route);
+  assert.deepEqual([body.definition.allow, body.status, body.output], [[], 'done', { published: true }]);
+
+  assert.equal((await app.post(`${route}/rerun`, { mode: 'only', step: 'one' })).status, 202);
+  await app.until(id, 'waiting');
+  assert.deepEqual(await signoffs(app, id), [false]);
+});
+
 // ---------- schedules ----------
 const NEXT = '2027-01-04T09:00:00.000Z';
 const MORNING = '2027-01-04T08:00:00.000Z';

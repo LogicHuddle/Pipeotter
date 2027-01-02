@@ -1,7 +1,7 @@
 import { Cron } from 'croner';
 
 const MINUTE = 60_000;
-/** A start that is later than this is a missed time: nobody expects it any more. */
+/** A start that is this late or later is a missed time: nobody expects it any more. */
 const LATE_MS = MINUTE;
 /** How long to wait at most before looking at the time again, as it can jump while a timer waits. */
 const LOOK_MS = 30_000;
@@ -63,17 +63,16 @@ function newestTime(cron, due, now) {
  * @param {number} due
  * @param {number} now
  */
-const isLate = (due, now) => now - due > LATE_MS;
+const isLate = (due, now) => now - due >= LATE_MS;
 
 /**
  * Calls back at the times of a cron. After a sleep, or when the clock was set
  * forward, only for the newest of the times that have passed.
  * @param {Cron} cron Used only to work out times.
  * @param {(due: number) => void} onTime
- * @param {() => void} onSetBack Called when the clock was set back, before the time is looked at.
  * @param {Time} time
  */
-function createTimer(cron, onTime, onSetBack, time) {
+function createTimer(cron, onTime, time) {
   let seen = time.now();
   /** The last time that was not too late. It never comes twice. */
   let handled = -Infinity;
@@ -93,7 +92,6 @@ function createTimer(cron, onTime, onSetBack, time) {
     if (now < seen && due !== null) {
       // The clock was set back, so another time may come before `due`, or have come since then.
       if (handled > now + AHEAD_MS) handled = -Infinity;
-      onSetBack();
       due = Math.min(due, nextTime(cron, Math.max(now - LATE_MS, handled)) ?? due);
     }
     seen = now;
@@ -154,32 +152,7 @@ export function createProjectClock({ project, runner, store, onChange, log, time
   const timers = new Map();
   /** @type {Map<string, { at: string, reason: string }>} */
   const skipped = new Map();
-  /** @type {Map<string, number>} The time for which each pipeline last started a run. */
-  const started = new Map();
-  /** @type {Map<string, number>} When each pipeline last started a run, if a wrong clock said so. */
-  const wrong = new Map();
   let stopped = false;
-
-  /**
-   * Whether the store has a run for this time, as what the timers know ends with a restart.
-   * @param {string} name
-   * @param {number} due
-   */
-  function hasRun(name, due) {
-    const last = store.lastScheduledAt(name);
-    return last !== null && last >= due && !isLate(due, last) && last !== wrong.get(name);
-  }
-
-  /**
-   * Let a run that is far ahead keep no time from starting one: its time is still to come.
-   * @param {string} name
-   */
-  function forgetAhead(name) {
-    const limit = time.now() + AHEAD_MS;
-    const last = store.lastScheduledAt(name);
-    if (last !== null && last > limit) wrong.set(name, last);
-    if ((started.get(name) ?? -Infinity) > limit) started.delete(name);
-  }
 
   /**
    * @param {string} name
@@ -188,8 +161,9 @@ export function createProjectClock({ project, runner, store, onChange, log, time
    */
   function obstacle(name, due) {
     if (isLate(due, time.now())) return 'the computer was asleep or too busy';
-    if (started.get(name) === due) return 'another time in the same minute started a run';
-    if (hasRun(name, due)) return 'a run was already started for this time';
+    // Asked from the store each time, as what the timers know ends with a restart or a change. A run
+    // counts for its time even if the clock was wrong: a repeat could post or pay twice.
+    if (store.scheduledBetween(name, due, due + LATE_MS)) return 'a run was already started for this time';
     return store.scheduledRunOpen(name) ? 'the last scheduled run was not finished' : null;
   }
 
@@ -207,7 +181,6 @@ export function createProjectClock({ project, runner, store, onChange, log, time
       if (reason === null) {
         const pipeline = /** @type {import('./load.mjs').Pipeline} */ (project.pipelines.get(name));
         runner.submit(pipeline, input, { startedBy: 'schedule' });
-        started.set(name, due);
         skipped.delete(name);
       }
     } catch (err) {
@@ -241,13 +214,12 @@ export function createProjectClock({ project, runner, store, onChange, log, time
     const times = JSON.stringify(schedule);
     if (timers.get(name)?.times === times) return;
     turnOff(name);
-    quietly(() => forgetAhead(name));
     const own = {
       times,
       all: schedule.map(({ cron, timezone, input }) =>
         createTimer(new Cron(cron, { timezone, paused: true }), (due) => {
           if (timers.get(name) === own) startRun(name, due, input);
-        }, () => quietly(() => forgetAhead(name)), time)),
+        }, time)),
     };
     timers.set(name, own);
   }

@@ -215,6 +215,18 @@ export function scheduleWords({ next, paused, skipped }, now) {
 
 export function startedWords(run) { return run.startedBy === 'schedule' ? 'Started by the schedule' : ''; }
 
+/**
+ * Whether the pipeline of a run still does the same as the pipeline now, however they look.
+ * A tool that only the pipeline now allows is no difference, as a run never gets more.
+ */
+export function sameWork(before, now) {
+  const work = (pipeline) => JSON.stringify([
+    Object.keys(pipeline.input), pipeline.output,
+    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.review, step.backTo, step.tries]),
+  ]);
+  return work(before) === work(now) && (before.allow || []).every((tool) => now.allow.includes(tool));
+}
+
 /** What to know after saving a step that may now use these tools without asking. */
 export function allowedWords(tools) {
   if (!tools.length) return '';

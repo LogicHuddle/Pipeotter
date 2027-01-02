@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { allowedWords, asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, scheduleWords, shortModel, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
+import { allowedWords, asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, sameWork, scheduleWords, shortModel, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -465,15 +465,6 @@ function drawRuns() {
     return item.node;
   }));
   $('no-runs').hidden = !project || list.length > 0;
-}
-
-/** Whether two states of a pipeline do the same, however they look. */
-function sameWork(one, other) {
-  const work = (pipeline) => JSON.stringify([
-    Object.keys(pipeline.input), pipeline.output,
-    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.review, step.backTo, step.tries]),
-  ]);
-  return work(one) === work(other);
 }
 
 function drawTop(run, pipeline) {

@@ -286,7 +286,7 @@ If two entries fall in the same minute, only one of them starts a run. Leave eno
 - Schedules work only while `pipeotter dev` or `pipeotter start` is open and the computer is awake. Missed times are not made up, and `pipeotter run` starts no schedule.
 - A time is skipped while the last scheduled run of that pipeline is not finished, also when it waits for you. The page says which time was skipped last, and why.
 - Each run uses your Claude account, also when you are not there.
-- With `dev`, a changed file counts at once. If a changed pipeline, `AGENT.md` or `SKILL.md` has a problem, only the schedules it concerns rest. A change to code or settings restarts `dev`, and if any file has a problem then, nothing starts, so no schedule runs either. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
+- With `dev`, a changed file counts at once. If a changed pipeline, `AGENT.md` or `SKILL.md` has a problem, only the schedules it concerns rest. Until the problem is fixed, no change is taken in, so the schedule of another pipeline that you change meanwhile rests too. A change to code or settings restarts `dev`, and if any file has a problem then, nothing starts, so no schedule runs either. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
 - A pause belongs to the name of the pipeline. If you rename the file, the schedule starts unpaused.
 - On the page, an input that you rename or remove changes in the schedule too. A copy of a pipeline starts without `schedule` and `allow`.
 

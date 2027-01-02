@@ -64,13 +64,17 @@ test('a database from before schedules opens, and an older Pipeotter can still w
   assert.equal(version(file), 2);
 });
 
-test('the store knows when the last scheduled run of a pipeline was started', () => {
+test('the store knows whether a schedule started a run of a pipeline between two times', () => {
   const store = openPipelineStore(':memory:');
-  assert.equal(store.lastScheduledAt('reel'), null);
+  const between = (from, to) => store.scheduledBetween('reel', Date.parse(from), Date.parse(to));
   store.insert(run('first', { startedBy: 'schedule', createdAt: '2027-01-04T09:00:00.000Z' }));
+  store.insert(run('second', { startedBy: 'schedule', createdAt: '2027-01-04T10:00:00.000Z' }));
   store.insert(run('by hand', { createdAt: '2027-01-05T09:00:00.000Z' }));
-  store.insert(run('other', { pipeline: 'post', startedBy: 'schedule', createdAt: '2027-01-06T09:00:00.000Z' }));
-  assert.equal(store.lastScheduledAt('reel'), Date.parse('2027-01-04T09:00:00.000Z'));
+  store.insert(run('other', { pipeline: 'post', startedBy: 'schedule', createdAt: '2027-01-05T09:00:00.000Z' }));
+  assert.equal(between('2027-01-04T09:00:00.000Z', '2027-01-04T09:01:00.000Z'), true);
+  assert.equal(between('2027-01-04T08:59:00.000Z', '2027-01-04T09:00:00.000Z'), false);
+  assert.equal(between('2027-01-04T09:00:00.001Z', '2027-01-04T09:01:00.000Z'), false);
+  assert.equal(between('2027-01-05T00:00:00.000Z', '2027-01-06T00:00:00.000Z'), false);
   store.close();
 });
 

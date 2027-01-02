@@ -20,12 +20,13 @@ const TUESDAY = '2027-01-05T09:00:00.000Z';
 const WEDNESDAY = '2027-01-06T09:00:00.000Z';
 const BUSY = 'the last scheduled run was not finished';
 const LATE = 'the computer was asleep or too busy';
+const RAN = 'a run was already started for this time';
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ schedule?: object[], file?: string, at?: string, wrap?: (runner: object) => object, onChange?: () => void, warn?: (msg: string, fields: object) => void }} [options]
+ * @param {{ schedule?: object[], file?: string, at?: string, late?: number, wrap?: (runner: object) => object, onChange?: () => void, warn?: (msg: string, fields: object) => void }} [options]
  */
-function open(t, { schedule = [daily], file = ':memory:', at = '2027-01-04T08:00:00.000Z', wrap = (runner) => runner, onChange = () => {}, warn = () => {} } = {}) {
+function open(t, { schedule = [daily], file = ':memory:', at = '2027-01-04T08:00:00.000Z', late = 0, wrap = (runner) => runner, onChange = () => {}, warn = () => {} } = {}) {
   const store = openPipelineStore(file);
   const runner = createPipelineRunner({ agents: new Map(), store });
   const fake = fakeTime(at);
@@ -40,7 +41,9 @@ function open(t, { schedule = [daily], file = ':memory:', at = '2027-01-04T08:00
       warn(msg, fields);
     },
   };
-  const clock = createProjectClock({ project, runner: wrap(runner), store, time: fake.time, onChange, log });
+  // Each timer fires this much later than it was asked to.
+  const time = { ...fake.time, setTimeout: (run, ms) => fake.time.setTimeout(run, ms + late) };
+  const clock = createProjectClock({ project, runner: wrap(runner), store, time, onChange, log });
   clock.update();
   const close = () => {
     clock.stop();
@@ -120,7 +123,7 @@ test('two times in the same minute start one run, even if that has already ended
   await end();
   late();
   assert.equal(runs().length, 1);
-  assert.deepEqual(clock.state('reel').skipped, { at: MONDAY, reason: 'another time in the same minute started a run' });
+  assert.deepEqual(clock.state('reel').skipped, { at: MONDAY, reason: RAN });
 });
 
 test('a pipeline that changed runs as it is now, and the same times keep their timers', (t) => {
@@ -308,19 +311,6 @@ test('a time that a wrong clock only skipped still starts its run once the clock
   assert.deepEqual(starts, [MONDAY, TUESDAY]);
 });
 
-test('a run that a clock far ahead has started comes again at its real time', async (t) => {
-  const { until, jump, runs, clock, end } = open(t, { schedule: [weekly] });
-  jump('2027-01-11T08:59:50.000Z');
-  until('2027-01-11T09:01:00.000Z');
-  assert.equal(runs().length, 1);
-  await end();
-  jump('2027-01-04T10:00:00.000Z');
-  until('2027-01-04T10:01:00.000Z');
-  assert.equal(clock.state('reel').next, '2027-01-11T09:00:00.000Z');
-  until('2027-01-11T09:01:00.000Z');
-  assert.deepEqual([runs().length, clock.state('reel').skipped], [2, null]);
-});
-
 for (const [title, { closed, opened, back }] of Object.entries({
   'restarted at 09:00:20, then set back 45 seconds': { opened: '2027-01-04T09:00:20.000Z', back: '2027-01-04T08:59:36.000Z' },
   'restarted at 09:30, then set back one hour': { opened: '2027-01-04T09:30:00.000Z', back: '2027-01-04T08:30:01.000Z' },
@@ -341,7 +331,7 @@ for (const [title, { closed, opened, back }] of Object.entries({
     }
     until('2027-01-04T12:00:00.000Z');
     assert.equal(runs().length, 1);
-    assert.deepEqual(clock.state('reel').skipped, { at: MONDAY, reason: 'a run was already started for this time' });
+    assert.deepEqual(clock.state('reel').skipped, { at: MONDAY, reason: RAN });
     until(TUESDAY);
     assert.equal(runs().length, 2);
   });
@@ -360,25 +350,96 @@ test('a time that started no run still does after a restart and a clock that goe
   assert.deepEqual([runs().length, clock.state('reel').skipped], [2, null]);
 });
 
-for (const [title, opened, back] of [
-  ['the clock is right when it is opened again', '2027-01-04T10:00:00.000Z'],
-  ['the clock is set right only after that', '2027-01-11T09:05:00.000Z', '2027-01-04T10:00:00.000Z'],
-]) {
-  test(`a run that a clock far ahead has started comes again after a restart: ${title}`, async (t) => {
+/** Times that have started their runs, the clock that is then set back over them, and the time after them. */
+const PASSED = {
+  'every ten minutes': {
+    schedule: [{ ...daily, cron: '*/10 * * * *' }], at: '2027-01-04T08:05:00.000Z',
+    ran: ['2027-01-04T08:10:00.000Z', '2027-01-04T08:20:00.000Z', '2027-01-04T08:30:00.000Z'],
+    shown: '2027-01-04T08:31:00.000Z', back: '2027-01-04T08:01:00.000Z', next: '2027-01-04T08:40:00.000Z',
+  },
+  'two entries': {
+    schedule: [daily, { ...daily, cron: '30 9 * * *' }], at: '2027-01-04T08:05:00.000Z',
+    ran: [MONDAY, '2027-01-04T09:30:00.000Z'],
+    shown: '2027-01-04T09:31:00.000Z', back: '2027-01-04T08:31:00.000Z', next: TUESDAY,
+  },
+};
+for (const [times, { schedule, at, ran, shown, back, next }] of Object.entries(PASSED)) {
+  for (const how of ['set back', 'set back, then restarted', 'restarted, then set back', 'set back, then paused and resumed', 'set back, then edited']) {
+    test(`a clock that goes back over several times repeats none: ${times}, ${how}`, async (t) => {
+      const file = path.join(await tempDir(), 'pipeotter.db');
+      let app = open(t, { file, schedule, at });
+      for (const time of ran) {
+        app.until(time);
+        await app.end();
+      }
+      app.until(shown);
+      const restart = (now) => {
+        app.close();
+        app = open(t, { file, schedule, at: now });
+      };
+      if (how === 'restarted, then set back') restart(shown);
+      if (how === 'set back, then restarted') restart(back);
+      else app.jump(back);
+      if (how === 'set back, then paused and resumed') {
+        app.clock.pause('reel');
+        app.clock.resume('reel');
+      }
+      if (how === 'set back, then edited') app.change({ schedule: [...schedule, { ...daily, cron: '0 0 1 1 *' }] });
+      app.until(next);
+      assert.deepEqual(app.runs().map((run) => run.createdAt), [...ran, next]);
+    });
+  }
+}
+
+test('a run counts for its time after a restart with a clock that is years behind', async (t) => {
+  const file = path.join(await tempDir(), 'pipeotter.db');
+  const before = open(t, { file });
+  before.until(MONDAY);
+  await before.end();
+  before.close();
+  const { until, jump, runs, clock } = open(t, { file, at: '2020-01-01T00:00:00.000Z' });
+  until('2020-01-01T00:00:05.000Z');
+  jump('2027-01-04T09:00:25.000Z');
+  until('2027-01-04T12:00:00.000Z');
+  assert.deepEqual([runs().length, clock.state('reel').skipped], [1, { at: MONDAY, reason: RAN }]);
+  until(TUESDAY);
+  assert.equal(runs().length, 2);
+});
+
+for (const restarted of [false, true]) {
+  test(`a run that a clock a week ahead has started counts for that time, and no other is lost: ${restarted ? 'restarted' : 'not restarted'}`, async (t) => {
     const file = path.join(await tempDir(), 'pipeotter.db');
-    const before = open(t, { file, schedule: [weekly], at: '2027-01-11T08:59:50.000Z' });
-    before.until('2027-01-11T09:00:00.000Z');
-    await before.end();
-    before.close();
-    const { until, jump, runs } = open(t, { file, schedule: [weekly], at: opened });
-    if (back) {
-      until('2027-01-11T09:05:05.000Z');
-      jump(back);
+    let app = open(t, { file, at: '2027-01-11T08:59:50.000Z' });
+    app.until('2027-01-11T09:00:00.000Z');
+    await app.end();
+    if (restarted) {
+      app.close();
+      app = open(t, { file, at: '2027-01-04T10:00:00.000Z' });
+    } else {
+      app.jump('2027-01-04T10:00:00.000Z');
     }
-    until('2027-01-11T09:01:00.000Z');
-    assert.equal(runs().length, 2);
+    for (const day of ['05', '06', '07', '08', '09', '10']) {
+      app.until(`2027-01-${day}T09:00:00.000Z`);
+      assert.equal(app.runs().at(-1).createdAt, `2027-01-${day}T09:00:00.000Z`);
+      await app.end();
+    }
+    app.until('2027-01-11T12:00:00.000Z');
+    assert.deepEqual([app.runs().length, app.clock.state('reel').skipped], [7, { at: '2027-01-11T09:00:00.000Z', reason: RAN }]);
+    app.until('2027-01-12T09:00:00.000Z');
+    assert.deepEqual([app.runs().length, app.clock.state('reel').skipped], [8, null]);
   });
 }
+
+test('a schedule for every minute loses none when each look at the clock is 30 seconds late', async (t) => {
+  const { until, runs, end, logged } = open(t, { schedule: [{ ...daily, cron: '* * * * *' }], at: '2027-01-04T08:00:30.000Z', late: 30_000 });
+  for (let minute = 1; minute < 60; minute += 1) {
+    const time = `2027-01-04T08:${String(minute).padStart(2, '0')}`;
+    until(`${time}:59.000Z`);
+    assert.equal(runs().at(-1)?.createdAt, `${time}:30.000Z`);
+    await end();
+  }
+  assert.deepEqual(logged, []);
+});
 
 test('a time that comes just after the clock was set back is not missed', (t) => {
   const { until, jump, starts, logged } = watch(t, '2027-01-04T09:30:00.000Z', '0 9 * * *', 'UTC');
