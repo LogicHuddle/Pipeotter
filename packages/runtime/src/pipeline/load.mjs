@@ -4,13 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { isCollection, parseDocument, visit } from 'yaml';
 import { disk, versionOf } from '../loader/disk.mjs';
 import { loadAgent, rereadAgent } from '../loader/index.mjs';
-import { validateAgent } from '../loader/validate.mjs';
+import { asksForSignoff, preapprovedWarning, toolsUsedBy, validateAgent } from '../loader/validate.mjs';
 import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
 export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
-const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
+const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output', 'allow'];
 export const LOOK_KEYS = ['stage', 'icon', 'summary'];
 export const STEP_KEYS = [
   'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
@@ -48,6 +48,7 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Record<string, string>} input
  * @property {Step[]} steps
  * @property {string} output
+ * @property {string[]} allow Tools that its runs may use without asking.
  */
 
 /**
@@ -456,13 +457,64 @@ function readInput(raw, report) {
 }
 
 /**
+ * @param {Step} step
+ * @param {Project} project
+ * @returns {{ agent: Agent, tools: Iterable<string> } | null} Null when its skill or workflow is not known.
+ */
+function toolsOf(step, project) {
+  const agent = project.agents.get(step.agent);
+  const skill = step.kind === 'skill' && agent?.skills.get(String(step.name));
+  if (agent && skill) return { agent, tools: skill.tools };
+  const workflow = step.kind === 'workflow' && agent?.workflows.get(String(step.name));
+  if (agent && workflow) return { agent, tools: toolsUsedBy(workflow) };
+  return null;
+}
+
+/**
+ * The tools that runs may use without asking. Each has to be one that a step
+ * can use and that would ask, so that a wrong name does not go unseen.
+ * @param {unknown} raw
+ * @param {Step[]} steps
+ * @param {boolean} complete Whether `steps` has all steps of the file.
+ * @param {Project} project
+ * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
+ * @returns {string[]}
+ */
+function readAllow(raw, steps, complete, project, report, warn) {
+  if (!Array.isArray(raw) || !raw.every(isText)) {
+    report('allow must be a list of tool names');
+    return [];
+  }
+  const working = steps.filter((step) => step.kind === 'skill' || step.kind === 'workflow');
+  const known = working.flatMap((step) => toolsOf(step, project) ?? []);
+  for (const name of raw) {
+    const users = known.filter(({ tools }) => [...tools].includes(name)).map(({ agent }) => agent);
+    if (users.length === 0) {
+      // A step that is wrong itself is already a problem, and might have used it.
+      if (complete && known.length === working.length) report(`allow: no step can use the tool "${name}"`);
+      continue;
+    }
+    const asking = users.filter((agent) => asksForSignoff(agent, name));
+    // A tool that is missing is already among the agent's problems.
+    if (asking.length === 0 && users.every((agent) => agent.tools.has(name))) report(`allow: the tool "${name}" never asks`);
+    for (const agent of asking) {
+      const warning = preapprovedWarning(agent, name);
+      if (warning) warn(warning);
+    }
+  }
+  return raw;
+}
+
+/**
  * @param {unknown} doc Parsed pipeline file.
  * @param {string} name File name without its extension.
  * @param {Project} project
  * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
  * @returns {Pipeline | null}
  */
-function readPipeline(doc, name, project, report) {
+function readPipeline(doc, name, project, report, warn) {
   if (!isMapping(doc)) {
     report('a pipeline must be a mapping');
     return null;
@@ -503,7 +555,10 @@ function readPipeline(doc, name, project, report) {
   if (typeof output !== 'string') report('output must be text');
   else if (doc.output != null && list.length > 0) checkRefs(output, known, report);
 
-  return /** @type {Pipeline} */ ({ name, description, input, steps, output });
+  const complete = list.length > 0 && steps.length === list.length;
+  const allow = readAllow(doc.allow ?? [], steps, complete, project, report, warn);
+
+  return /** @type {Pipeline} */ ({ name, description, input, steps, output, allow });
 }
 
 /**
@@ -542,6 +597,11 @@ async function loadPipelines(project, from) {
     const report = (/** @type {string} */ problem) => {
       found.add(`pipelines/${entry.name}: ${problem}`);
     };
+    /** @type {Set<string>} */
+    const warnings = new Set();
+    const warn = (/** @type {string} */ warning) => {
+      warnings.add(`pipelines/${entry.name}: ${warning}`);
+    };
 
     if (seen.has(name)) report(`pipeline "${name}" already has a file`);
     seen.add(name);
@@ -552,13 +612,14 @@ async function loadPipelines(project, from) {
       const text = await from.read(path.join(project.dir, 'pipelines', entry.name));
       project.sources.set(name, { file: `pipelines/${entry.name}`, version: versionOf(text) });
       const parsed = parseYaml(text, report);
-      if (parsed) pipeline = readPipeline(parsed.value, name, project, report);
+      if (parsed) pipeline = readPipeline(parsed.value, name, project, report, warn);
     } catch (err) {
       const [first] = String(/** @type {Error} */ (err).message).split('\n');
       report(first.replace(/:$/, ''));
     }
 
     project.problems.push(...found);
+    project.warnings.push(...warnings);
     if (pipeline && found.size === 0) project.pipelines.set(name, pipeline);
   }
 }

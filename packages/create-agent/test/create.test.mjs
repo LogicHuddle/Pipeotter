@@ -223,6 +223,7 @@ test('creates a pipeline project by default', async (t) => {
       },
     ],
     output: '{{steps.script.output}}',
+    allow: [],
   }]);
   assert.deepEqual([...project.agents.keys()], ['researcher', 'writer']);
   for (const [folder, agent] of project.agents) {

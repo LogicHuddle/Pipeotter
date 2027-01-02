@@ -204,6 +204,24 @@ function takesPlace({ steps }) {
   return steps.some((step) => step.status === 'running') || !steps.some((step) => step.status === 'waiting');
 }
 
+/**
+ * The tools that an agent run may use without asking: those its pipeline
+ * allowed when the run started. None unless it is what a step of an unfinished
+ * run works with now. Needs no runner, as agents take up their runs before
+ * there is one.
+ * @param {import('./store.mjs').PipelineStore} store
+ * @param {string} agent
+ * @param {string} runId
+ * @returns {string[]}
+ */
+export function allowedTools(store, agent, runId) {
+  const run = store.unfinished().find(({ steps }) =>
+    steps.some((step) => step.agent === agent && step.runId === runId && !ENDED.has(step.status)));
+  // Runs of earlier versions have no list.
+  const allow = run?.definition.allow;
+  return Array.isArray(allow) ? allow : [];
+}
+
 /** @param {PipelineRun} run */
 function outputs(run) {
   const done = run.steps.filter((step) => step.status === 'done');

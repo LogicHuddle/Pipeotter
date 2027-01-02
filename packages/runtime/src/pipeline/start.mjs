@@ -12,7 +12,7 @@ import { createDrafter } from './draft.mjs';
 import { createLiveProject } from './live.mjs';
 import { loadProject } from './load.mjs';
 import { lockProject } from './lock.mjs';
-import { createPipelineRunner } from './runner.mjs';
+import { allowedTools, createPipelineRunner } from './runner.mjs';
 import { createProjectServer } from './server.mjs';
 import { openPipelineStore } from './store.mjs';
 
@@ -107,7 +107,8 @@ export async function startProject({
     unlock = lockProject(path.join(data, 'lock.db'));
     // Before any agent, so that a port that is taken starts no agent and no work.
     if (shouldListen) server = await listen(app, port, host);
-    store = openPipelineStore(path.join(data, 'pipeotter.db'));
+    const pipelineStore = openPipelineStore(path.join(data, 'pipeotter.db'));
+    store = pipelineStore;
     if (requireIdle && store.unfinished().length > 0) {
       throw Object.assign(
         new Error('an earlier run is not finished. Open it with: pipeotter start'),
@@ -138,6 +139,7 @@ export async function startProject({
         },
         listen: false,
         env,
+        allowed: (runId) => allowedTools(pipelineStore, name, runId),
       });
       agents.set(name, agent);
       runner?.follow(agent);

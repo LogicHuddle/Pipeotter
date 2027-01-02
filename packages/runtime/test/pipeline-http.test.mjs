@@ -217,6 +217,7 @@ test('serves the page and describes the project', async (t) => {
       { id: 'script', agent: 'writer', kind: 'ask', name: null, input: 'Script from {{steps.research.output}}', files: [] },
     ],
     output: '{{steps.script.output}}',
+    allow: [],
   });
 });
 
@@ -965,4 +966,88 @@ test('requireIdle refuses an unfinished run before any agent starts', async (t) 
   await app.stop();
   const idle = await startProject({ ...options, requireIdle: true });
   await idle.stop();
+});
+
+// ---------- tools a pipeline may use without asking ----------
+const PUBLISH_TOOL = MAKER_FILES['tools/publish/tool.mjs'].replace('async run() {', 'async run() { await globalThis.publishTool?.();');
+const allow = (file, tools) => ({ [`pipelines/${file}.yaml`]: `${PIPELINES[`${file}.yaml`]}allow: [${tools}]\n` });
+/** What the agents recorded about sign-offs of a step. */
+const signoffs = async (app, id, step = 'one') =>
+  (await app.json(`/api/pipeline-runs/${id}/steps/${step}/events`)).body.events.filter((e) => e.type === 'signoff').map((e) => e.preapproved === true);
+
+test('a pipeline uses the tools in allow without asking, and nothing sent can add to them', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, allow('publish', 'publish'));
+  const app = await boot(t, { dir });
+  const id = await app.submit('publish', {});
+  assert.deepEqual((await app.until(id, 'done')).output, { published: true });
+  assert.deepEqual(await signoffs(app, id), [true]);
+
+  // The same agent and tool, from a pipeline that does not allow it.
+  const more = { allow: ['publish'], definition: { allow: ['publish'] } };
+  const res = await app.post('/api/pipelines/publish-twice/runs', { input: {}, ...more });
+  const other = res.body.runId;
+  await app.until(other, 'waiting');
+  assert.deepEqual(await signoffs(app, other), [false]);
+  assert.deepEqual(code(await app.post('/api/pipelines/publish-twice/runs', { input: more })), [400, 'invalid_input']);
+});
+
+test('after a restart an allowed tool goes on without asking, before the runner is there', async (t) => {
+  const calls = [];
+  globalThis.publishTool = () => new Promise((resolve) => calls.push(resolve));
+  t.after(() => delete globalThis.publishTool);
+  const dir = await makeProject();
+  await writeFiles(dir, { ...allow('publish', 'publish'), 'agents/maker/tools/publish/tool.mjs': PUBLISH_TOOL });
+  const first = await boot(t, { dir });
+  const id = await first.submit('publish', {});
+  await eventually(() => calls.length === 1);
+  await first.stop();
+
+  // `writer` starts after `maker` and before the runner.
+  const release = holdAgent(t, 'writer');
+  const starting = boot(t, { dir });
+  await eventually(() => calls.length === 2);
+  release();
+  const app = await starting;
+  calls[1]();
+  await app.until(id, 'done');
+  assert.deepEqual(await signoffs(app, id), [true, true]);
+});
+
+test('a run keeps the allow list it started with, also over a restart', async (t) => {
+  const calls = holdSlowTool(t);
+  const dir = await makeProject();
+  const steps = `name: later
+steps:
+  - id: wait
+    agent: maker
+    workflow: slow
+  - id: one
+    agent: maker
+    workflow: publish
+`;
+  const write = (tools) => writeFiles(dir, { 'pipelines/later.yaml': `${steps}allow: [${tools}]\n` });
+  await write('publish');
+  const first = await boot(t, { dir });
+  const old = await first.submit('later', {});
+  await eventually(() => calls.length === 1);
+
+  await write('');
+  await first.reload();
+  calls[0]();
+  await first.until(old, 'done');
+  assert.deepEqual(await signoffs(first, old), [true]);
+
+  const next = await first.submit('later', {});
+  await eventually(() => calls.length === 2);
+  calls[1]();
+  await first.until(next, 'waiting');
+  await first.stop();
+
+  // Nor does a longer list reach a run that already waits for a person.
+  await write('publish');
+  const app = await boot(t, { dir });
+  await eventually(async () => (await signoffs(app, next)).length === 2);
+  assert.deepEqual(await signoffs(app, next), [false, false]);
+  assert.equal((await app.until(next, 'waiting')).steps[1].status, 'waiting');
 });

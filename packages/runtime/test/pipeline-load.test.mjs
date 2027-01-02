@@ -495,3 +495,125 @@ test('a skill with a tool that cannot be undone has no review', async () => {
   ]);
   assert.equal(pipelines.size, 0);
 });
+
+// ---------- tools a pipeline may use without asking ----------
+/** @param {string} name @param {{ reversible?: boolean, run?: string }} [over] */
+const tool = (name, { reversible = false, run = 'async () => ({})' } = {}) =>
+  `export default { name: '${name}', description: 'A tool.', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: ${reversible}, run: ${run} };\n`;
+
+const POSTER = {
+  'agents/writer/skills/post/SKILL.md': '---\nname: post\ndescription: Posts\ntools: [send, look]\n---\nPost.\n',
+  'agents/writer/workflows/pay/workflow.mjs': "export default { meta: { name: 'pay', tools: ['pay'] }, run: async () => ({}) };\n",
+  'agents/writer/tools/send/tool.mjs': tool('send'),
+  'agents/writer/tools/look/tool.mjs': tool('look', { reversible: true }),
+  'agents/writer/tools/pay/tool.mjs': tool('pay'),
+  'agents/writer/tools/spare/tool.mjs': tool('spare'),
+};
+
+/**
+ * A pipeline that uses the tools `send`, `look` and `pay` of `writer`, with this `allow`.
+ * @param {string} allow @param {Record<string, string | null>} [files]
+ */
+const allowing = async (allow, files = {}) =>
+  loadProject(
+    await project({
+      ...POSTER,
+      'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: pay
+    agent: writer
+    workflow: pay
+  - id: last
+    agent: researcher
+    ask: Sum up
+${allow}
+`,
+      ...files,
+    }),
+  );
+const IN_REEL = 'pipelines/reel-script.yaml: ';
+const COMMANDS = (/** @type {string} */ name) => `${IN_REEL}tool "${name}" is pre-approved and runs commands; make sure it never runs files from the bench`;
+
+test('a pipeline may name tools of its skills and workflows that run without asking', async () => {
+  const loaded = await allowing('allow: [send, pay]');
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], []]);
+  assert.deepEqual(loaded.pipelines.get('reel-script').allow, ['send', 'pay']);
+  for (const none of ['', 'allow: []']) {
+    assert.deepEqual((await allowing(none)).pipelines.get('reel-script').allow, [], none);
+  }
+});
+
+for (const [name, allow, problem] of [
+  ['one word', 'allow: send', 'allow must be a list of tool names'],
+  ['the word all', 'allow: all', 'allow must be a list of tool names'],
+  ['a mapping', 'allow: { send: true }', 'allow must be a list of tool names'],
+  ['a number in the list', 'allow: [send, 3]', 'allow must be a list of tool names'],
+  ['all in the list', 'allow: [all]', 'allow: no step can use the tool "all"'],
+  ['a tool nobody has', 'allow: [sned]', 'allow: no step can use the tool "sned"'],
+  ['a tool of the agent that its steps do not use', 'allow: [spare]', 'allow: no step can use the tool "spare"'],
+  ['a tool that never asks', 'allow: [look]', 'allow: the tool "look" never asks'],
+]) {
+  test(`one problem: allow with ${name}`, async () => {
+    const loaded = await allowing(allow);
+    assert.deepEqual(loaded.problems, [IN_REEL + problem]);
+    assert.equal(loaded.pipelines.size, 0);
+  });
+}
+
+test('whether an allowed tool asks also depends on the policies of its agent', async () => {
+  const policies = (/** @type {string} */ text) => ({ 'agents/writer/agent.config.mjs': `export default { gates: { policies: { ${text} } } };\n` });
+  assert.deepEqual((await allowing('allow: [look]', policies("look: 'signoff'"))).problems, []);
+  for (const policy of ['allow', 'deny']) {
+    const { problems } = await allowing('allow: [send]', policies(`send: '${policy}'`));
+    assert.deepEqual(problems, [`${IN_REEL}allow: the tool "send" never asks`], policy);
+  }
+});
+
+test('an allowed tool that runs commands warns', async () => {
+  const sends = { 'agents/writer/tools/send/tool.mjs': tool('send', { run: "async ({ sh }) => sh('send')" }) };
+  const loaded = await allowing('allow: [send, pay]', sends);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], [COMMANDS('send')]]);
+  assert.deepEqual((await allowing('allow: [pay]', sends)).warnings, []);
+});
+
+test('a tool name that several agents have counts for the agents that steps use', async () => {
+  // `researcher` only has an `ask` step here, so its tools are never used.
+  const other = (/** @type {string} */ name, /** @type {object} */ over) => ({ [`agents/researcher/tools/${name}/tool.mjs`]: tool(name, over) });
+  const run = "async ({ sh }) => sh('send')";
+  assert.deepEqual((await allowing('allow: [send]', other('send', { run }))).warnings, []);
+  assert.deepEqual((await allowing('allow: [look]', other('look', {}))).problems, [`${IN_REEL}allow: the tool "look" never asks`]);
+
+  // Now it has a step that uses its own `look`, which does ask.
+  const uses = {
+    ...other('look', { run }),
+    'agents/researcher/skills/find/SKILL.md': '---\nname: find\ndescription: Finds\ntools: [look]\n---\nFind.\n',
+    'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: post
+    agent: writer
+    skill: post
+    task: Post it
+  - id: find
+    agent: researcher
+    skill: find
+    task: Find it
+allow: [look]
+`,
+  };
+  const loaded = await allowing('', uses);
+  assert.deepEqual([loaded.problems, loaded.warnings], [[], [COMMANDS('look')]]);
+});
+
+test('a step or a tool that is wrong itself is not also reported for allow', async () => {
+  const unknown = await allowing('allow: [send]', {
+    'pipelines/reel-script.yaml': change(ASK, 'skill: nope\n    task: x') + 'allow: [send]\n',
+  });
+  assert.deepEqual(unknown.problems, [`${IN_REEL}step script: agent "writer" has no skill "nope"`]);
+
+  const noTool = await allowing('allow: [send]', { 'agents/writer/tools/send/tool.mjs': null });
+  assert.deepEqual(noTool.problems, ['agents/writer: skill "post" uses missing tool "send"']);
+});

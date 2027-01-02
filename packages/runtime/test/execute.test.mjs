@@ -79,7 +79,7 @@ function insertRun(store, run) {
 /**
  * @param {import('node:test').TestContext} t
  * @param {{ maker?: unknown[], checker?: unknown[], fast?: unknown[] }} script
- * @param {{ config?: object, schedules?: object[] }} [opts]
+ * @param {{ config?: object, schedules?: object[], allowed?: (runId: string) => string[] }} [opts]
  */
 async function setup(t, script, opts = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeotter-exec-'));
@@ -104,6 +104,7 @@ async function setup(t, script, opts = {}) {
     recall,
     events,
     ...(opts.schedules ? { schedules: opts.schedules } : {}),
+    ...(opts.allowed ? { allowed: opts.allowed } : {}),
   });
 
   t.after(() => {
@@ -602,6 +603,98 @@ test('schedule for another workflow does not pre-approve', async (t) => {
   await ctx.executor(run, ctl);
 
   assert.equal(waited?.kind, 'signoff');
+});
+
+// ---------- tools that a pipeline allows ----------
+/** @param {string} id @param {object} [fields] */
+const pipelineRun = (id, fields = {}) => noteRun(id, { source: 'pipeline', schedule: null, ...fields });
+
+/**
+ * Run it, and say no to every question.
+ * @param {Awaited<ReturnType<typeof setup>>} ctx @param {object} run
+ */
+async function runAndDeny(ctx, run) {
+  insertRun(ctx.store, run);
+  const asked = [];
+  const ctl = makeCtl({
+    async waitFor(spec) {
+      asked.push(spec.payload.tool);
+      return 'denied';
+    },
+  });
+  const result = await ctx.executor(run, ctl);
+  const signoffs = ctl.emitted.filter((event) => event.type === 'signoff').map(({ at: _at, seq: _seq, ...fields }) => fields);
+  const denied = ctl.emitted.find((event) => event.type === 'tool_result' && event.tool === 'write-note')?.denied;
+  return { result, asked, signoffs, denied, written: fs.existsSync(path.join(ctx.root, 'jobs', run.id, 'note.txt')) };
+}
+
+test('a tool that the pipeline allows runs without waiting, from a workflow', async (t) => {
+  const askedFor = [];
+  const ctx = await setup(t, noteScript(), {
+    allowed: (runId) => {
+      askedFor.push(runId);
+      return ['write-note'];
+    },
+  });
+  const { result, asked, signoffs, written } = await runAndDeny(ctx, pipelineRun('run-allowed'));
+
+  assert.deepEqual(result, { status: 'done', output: { title: 'Rainy day' } });
+  assert.deepEqual([asked, askedFor, written], [[], ['run-allowed'], true]);
+  assert.deepEqual(signoffs, [
+    { type: 'signoff', tool: 'write-note', args: { text: 'Rainy day\n\nrain' }, preapproved: true, runId: 'run-allowed' },
+  ]);
+  assert.equal(ctx.events.list('run-allowed').find((event) => event.type === 'signoff')?.preapproved, true);
+});
+
+test('a tool that the pipeline allows runs without waiting, from a skill', async (t) => {
+  const script = () => ({
+    maker: [
+      planReply('Note it'),
+      stepReply('tool_call', { tool: 'write-note', args: { text: 'Hello' } }),
+      stepReply('step_done', { summary: 'noted' }),
+      { answer: 'Noted.' },
+    ],
+    checker: [verdict(), verdict(), verdict(), verdict()],
+  });
+  for (const [allow, expected] of [[['write-note'], []], [['echo'], ['write-note']]]) {
+    const ctx = await setup(t, script(), { allowed: () => allow });
+    ctx.agent.skills.get('greeter').tools.push('write-note');
+    const { asked, signoffs, written } = await runAndDeny(ctx, pipelineRun('run-skill', { kind: 'skill', name: 'greeter', input: { text: 'Note it' } }));
+    assert.deepEqual([asked, written], [expected, expected.length === 0]);
+    assert.equal(signoffs[0]?.preapproved, expected.length === 0 ? true : undefined);
+  }
+});
+
+test('a pipeline run asks when the tool is not allowed or nobody can tell', async (t) => {
+  for (const [title, allowed] of [
+    ['another tool', () => ['echo']],
+    ['nothing', () => []],
+    ['no list', () => undefined],
+    ['the word all', () => 'all'],
+    ['an error', () => { throw new Error('database is locked'); }],
+    ['no option', undefined],
+  ]) {
+    const ctx = await setup(t, noteScript(), { allowed });
+    const { asked, signoffs, written } = await runAndDeny(ctx, pipelineRun('run-asks'));
+    assert.deepEqual([asked, written], [['write-note'], false], title);
+    assert.equal(signoffs[0].preapproved, undefined, title);
+  }
+});
+
+test('only runs of a pipeline use what it allows', async (t) => {
+  for (const source of ['chat', 'api', 'cli', 'mcp', 'schedule']) {
+    const ctx = await setup(t, noteScript(), { allowed: () => ['write-note'] });
+    const { asked, written } = await runAndDeny(ctx, pipelineRun(`run-${source}`, { source, schedule: source === 'schedule' ? 'daily' : null }));
+    assert.deepEqual([asked, written], [['write-note'], false], source);
+  }
+});
+
+test('lockdown and a deny policy beat what a pipeline allows', async (t) => {
+  for (const [gates, reason] of [[{ lockdown: true }, 'lockdown'], [{ policies: { 'write-note': 'deny' } }, 'policy_denied']]) {
+    const ctx = await setup(t, noteScript(), { config: { gates }, allowed: () => ['write-note'] });
+    const { asked, signoffs, denied, written } = await runAndDeny(ctx, pipelineRun('run-denied'));
+    assert.deepEqual([asked, signoffs, denied, written], [[], [], { reason }, false]);
+  }
 });
 
 test('job folder kept after done; chat bench kept', async (t) => {

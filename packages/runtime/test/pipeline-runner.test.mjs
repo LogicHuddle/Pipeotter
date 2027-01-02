@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mockBrain, tempDir } from '@pipeotter/testing';
-import { createPipelineRunner } from '../src/pipeline/runner.mjs';
+import { allowedTools, createPipelineRunner } from '../src/pipeline/runner.mjs';
 import { openPipelineStore } from '../src/pipeline/store.mjs';
 import { start } from '../src/start.mjs';
 
@@ -153,6 +153,7 @@ const failure = { throw: { code: 'brain_unavailable', message: 'brain is down' }
 async function boot(t, { dir, replies = [], configs = {}, maxActive, saveFails = () => false } = {}) {
   const root = dir ?? (await project());
   const brain = brainOf(replies);
+  const store = openPipelineStore(path.join(root, 'data', 'pipeotter.db'));
   const agents = new Map();
   for (const name of ['researcher', 'writer', 'maker']) {
     agents.set(
@@ -163,11 +164,11 @@ async function boot(t, { dir, replies = [], configs = {}, maxActive, saveFails =
         config: configs[name],
         listen: false,
         env: {},
+        allowed: (runId) => allowedTools(store, name, runId),
       }),
     );
   }
   const apps = [...agents.values()];
-  const store = openPipelineStore(path.join(root, 'data', 'pipeotter.db'));
   const logged = [];
   const note = (msg, fields) => logged.push([msg, fields]);
   const runner = createPipelineRunner({
@@ -1915,4 +1916,83 @@ test('a review without a verdict is kept as one that did not pass', async (t) =>
   const { id } = runner.submit(REVIEWED, TOPIC);
   const [failed] = (await until(runner, id, is('failed'))).steps;
   assert.deepEqual(failed.verdict, { runId: failed.runId, passed: false, output: 'text' });
+});
+
+// ---------- tools a pipeline may use without asking ----------
+/** @param {import('node:test').TestContext} t */
+function countPublished(t) {
+  const count = { published: 0 };
+  globalThis.onPublish = () => { count.published += 1; };
+  t.after(() => delete globalThis.onPublish);
+  return count;
+}
+const ALLOWED = { ...PUBLISH, allow: ['publish'] };
+/** What an agent recorded about sign-offs of a step. */
+const signoffsOf = ({ agents }, { attempts }) =>
+  attempts.map((runId) => agents.get('maker').events.list(runId).filter((event) => event.type === 'signoff').map((event) => event.preapproved === true));
+
+test('a run uses the tools its pipeline allows without waiting', async (t) => {
+  const count = countPublished(t);
+  const app = await boot(t);
+  const seen = [];
+  app.runner.on('update', (run) => seen.push(run.status));
+  const { id } = app.runner.submit(ALLOWED, {});
+  const run = await until(app.runner, id, is('done'));
+  assert.deepEqual([run.output, count.published, seen.includes('waiting')], [{ published: true }, 1, false]);
+  assert.deepEqual(signoffsOf(app, run.steps[0]), [[true]]);
+
+  // Another pipeline with the same step, and a run of the agent outside any pipeline, still ask.
+  const other = app.runner.submit(PUBLISH, {});
+  await until(app.runner, other.id, is('waiting'));
+  const { runs } = app.agents.get('maker');
+  const lone = ['api', 'pipeline'].map((source) => runs.submit({ kind: 'workflow', name: 'publish', input: {}, source }).id);
+  await eventually(() => lone.every((runId) => runs.get(runId).status === 'waiting'), () => lone.map(runs.get));
+  assert.equal(count.published, 1);
+});
+
+test('a step that runs again after a retry or a send-back still uses an allowed tool without waiting', async (t) => {
+  const count = countPublished(t);
+  const app = await boot(t, { replies: ['text', 'FAIL\nAgain', 'better', 'PASS', failure, 'PASS'] });
+  const post = flow('publish', {}, { id: 'post', input: {}, files: ['write'] });
+  const { id } = app.runner.submit(pipeline([write, post, review], { allow: ['publish'] }), {});
+  const sentBack = await until(app.runner, id, is('done'));
+  assert.deepEqual([count.published, signoffsOf(app, sentBack.steps[1])], [2, [[true], [true]]]);
+
+  globalThis.onPublish = () => {
+    count.published += 1;
+    if (count.published === 3) throw new Error('no network');
+  };
+  const again = app.runner.submit(ALLOWED, {});
+  await until(app.runner, again.id, is('failed'));
+  await whenFree(() => app.runner.retry(again.id));
+  const retried = await until(app.runner, again.id, is('done'));
+  assert.deepEqual([count.published, signoffsOf(app, retried.steps[0])], [4, [[true], [true]]]);
+});
+
+test('only the current agent run of an unfinished pipeline run is allowed anything', async (t) => {
+  const { runner, store } = await boot(t, { replies: [NEVER] });
+  const wait = step({ id: 'wait', agent: 'writer', input: 'Wait', review: true });
+  const { id } = runner.submit(pipeline([flow('publish', {}, { id: 'post' }), wait], { allow: ['publish'] }), {});
+  const run = await until(runner, id, (now) => now.steps[1].status === 'running');
+  runner.stop();
+  const [ended, current] = run.steps;
+  const tools = (agent, runId) => allowedTools(store, agent, runId);
+
+  assert.deepEqual(tools('writer', current.runId), ['publish']);
+  assert.deepEqual(tools('maker', current.runId), [], 'another agent');
+  assert.deepEqual(tools('maker', ended.runId), [], 'a step that is done');
+  assert.deepEqual(tools('writer', id), [], 'an unknown agent run');
+
+  const set = (over, stepOver = {}) => store.save({ ...run, ...over, steps: [ended, { ...current, ...stepOver }] });
+  set({}, { runId: 'newer', attempts: [current.runId, 'newer'], reviewId: 'review' });
+  assert.deepEqual([tools('writer', current.runId), tools('writer', 'newer')], [[], ['publish']], 'an old attempt');
+  assert.deepEqual(tools('writer', 'review'), [], 'the run of a review');
+  for (const status of ['done', 'failed', 'stopped']) {
+    set({ status });
+    assert.deepEqual(tools('writer', current.runId), [], status);
+  }
+  for (const allow of [undefined, 'all', null]) {
+    set({ definition: { ...run.definition, allow } });
+    assert.deepEqual(tools('writer', current.runId), [], String(allow));
+  }
 });
