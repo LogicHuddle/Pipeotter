@@ -2,8 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isProject, loadProject } from '@pipeotter/runtime/internal';
 import { refuseProject } from './inside.mjs';
-
-const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
+import { exists, newPipelineWithClaude, refuseName, refuseTakenPipeline } from './new-pipeline.mjs';
 
 /** @type {Record<string, { folder: string, file: string, template: string }>} */
 const KINDS = {
@@ -18,17 +17,6 @@ const PROJECT_KINDS = {
   pipeline: { folder: 'pipelines', template: 'pipeline.yaml.tpl' },
 };
 
-/** @param {string} file A link counts, even one that points nowhere. */
-async function exists(file) {
-  try {
-    await fs.lstat(file);
-    return true;
-  } catch (err) {
-    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
-    return false;
-  }
-}
-
 /**
  * @param {string} template
  * @param {Record<string, string>} values
@@ -40,10 +28,22 @@ async function render(template, values) {
 }
 
 /**
- * @param {{ dir: string, kind: string, name: string }} opts
+ * @param {{ dir: string, kind: string, name?: string, blank?: boolean }} opts
+ *   Only a pipeline may come without a name.
  * @returns {Promise<number>}
  */
-export async function newCommand({ dir, kind, name }) {
+export async function newCommand({ dir, kind, name, blank = false }) {
+  if (blank && kind !== 'pipeline') {
+    console.error('--blank goes only with pipeline');
+    return 1;
+  }
+  if (kind === 'pipeline') {
+    if (!blank) return newPipelineWithClaude({ dir, name });
+    if (name === undefined) {
+      console.error('give the pipeline a name: pipeotter new pipeline <name> --blank');
+      return 1;
+    }
+  }
   const inProject = Object.hasOwn(PROJECT_KINDS, kind);
   if (!inProject && !Object.hasOwn(KINDS, kind)) {
     const kinds = (await isProject(dir))
@@ -52,10 +52,7 @@ export async function newCommand({ dir, kind, name }) {
     console.error(`expected ${kinds}`);
     return 1;
   }
-  if (typeof name !== 'string' || !NAME_RE.test(name)) {
-    console.error('name must match /^[a-z][a-z0-9-]{0,63}$/');
-    return 1;
-  }
+  if (refuseName(name)) return 1;
 
   if (inProject) {
     if (!(await isProject(dir))) {
@@ -84,12 +81,7 @@ export async function newCommand({ dir, kind, name }) {
  */
 async function newPipeline(dir, name) {
   const { folder, template } = PROJECT_KINDS.pipeline;
-  for (const file of [`${name}.yaml`, `${name}.yml`]) {
-    if (await exists(path.join(dir, folder, file))) {
-      console.error(`${folder}/${file} already exists`);
-      return 1;
-    }
-  }
+  if (await refuseTakenPipeline(dir, name)) return 1;
   const [agent] = (await loadProject(dir)).agents.keys();
   if (!agent) {
     console.error('add an agent first: pipeotter new agent <name>');
