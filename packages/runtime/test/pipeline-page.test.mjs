@@ -195,11 +195,14 @@ test('the states of the doer and the reviewer once the step has ended', () => {
   assert.deepEqual(statesOf({ ...third, status: 'done', error: null }), ['Done', 'Did not pass'], 'accepted anyway');
   const noVerdict = { status: 'failed', runId: 'd1', attempts: ['d1'], reviewId: 'r1', output: 'work', error: { code: 'check_failed' } };
   assert.deepEqual(statesOf(noVerdict), ['Done', 'Did not pass']);
-  assert.deepEqual(statesOf({ ...noVerdict, status: 'done', error: null }), ['Done', 'Did not pass'], 'accepted anyway');
+  const accepted = { ...noVerdict, status: 'done', error: null, verdict: { runId: 'd1', passed: false, output: 'work' } };
+  assert.deepEqual(statesOf(accepted), ['Done', 'Did not pass'], 'accepted anyway');
+  assert.deepEqual(statesOf({ ...accepted, output: 'mine' }), ['Done', 'Not started'], 'and then written by hand');
 
   const down = { status: 'failed', runId: 'd1', attempts: ['d1'], error: { code: 'brain_unavailable' } };
   assert.deepEqual(statesOf(down), ['Failed', 'Not started']);
   assert.deepEqual(statesOf({ ...down, reviewId: 'r1' }), ['Done', 'Failed']);
+  assert.deepEqual(statesOf({ ...down, reviewId: 'r1', status: 'done', error: null, output: 'mine' }), ['Done', 'Not started']);
   assert.deepEqual(statesOf({ ...down, runId: 'd2', reviewId: 'r1', reviews: [round(1, false)] }), ['Failed', 'Sent it back']);
   assert.deepEqual(statesOf({ ...down, status: 'stopped', error: null }), ['Stopped', 'Not started']);
   assert.deepEqual(statesOf({ ...down, status: 'stopped', error: null, reviewId: 'r1' }), ['Done', 'Stopped']);
@@ -214,20 +217,24 @@ test('work that was changed by hand after its review does not show as passed', (
   assert.deepEqual(statesOf({ ...step, runId: 'd0', output: 'work 1' }), ['Done', 'Not started']);
 });
 
-test('a check shows what the reviewer said, also when it was accepted anyway', () => {
+test('a check shows its verdict only while it is about the output and up to date', () => {
   const state = (over) => statesOf({ runId: 'c1', attempts: ['c1'], ...over }, CHECK)[0];
-  const version = (by, output, runId = 'c1') => ({ at: '', by, output, runId });
   assert.equal(state({ status: 'running', inLine: true }), 'In line');
   assert.equal(state({ status: 'running' }), 'Reviewing');
-  assert.equal(state({ status: 'done', output: '**PASS** good', versions: [version('run', '**PASS** good')] }), 'Passed');
-  assert.equal(state({ status: 'done', output: 'PASS' }), 'Passed', 'a run from before there were versions');
-  assert.equal(state({ status: 'pending', sentBack: 1 }), 'Sent it back');
-  assert.equal(state({ status: 'failed', output: 'FAIL', error: { code: 'check_failed' } }), 'Did not pass');
-  assert.equal(state({ status: 'done', output: 'FAIL', versions: [version('you', 'FAIL')] }), 'Did not pass');
-  assert.equal(state({ status: 'done', output: 'PASS', versions: [version('you', 'PASS')] }), 'Did not pass', 'written by hand');
-  assert.equal(state({ status: 'done', runId: null, output: 'PASS', versions: [version('you', 'PASS', null)] }), 'Not started');
+  const passed = { status: 'done', output: 'PASS\nGood', verdict: { runId: 'c1', passed: true, output: 'PASS\nGood' } };
+  assert.equal(state(passed), 'Passed');
+  assert.equal(state({ ...passed, changed: true }), 'Not started', 'the work it judged has changed');
+  assert.equal(state({ ...passed, output: 'PASS, I say' }), 'Not started', 'written by hand');
+  assert.equal(state({ ...passed, runId: 'c0' }), 'Not started', 'an older version');
+  const failed = { output: 'FAIL', verdict: { runId: 'c1', passed: false, output: 'FAIL' } };
+  assert.equal(state({ ...failed, status: 'failed', error: { code: 'check_failed' } }), 'Did not pass');
+  assert.equal(state({ ...failed, status: 'done' }), 'Did not pass', 'accepted anyway');
+  assert.equal(state({ status: 'pending', runId: null, sentBack: 1, verdict: failed.verdict }), 'Sent it back');
+  assert.equal(state({ status: 'pending', runId: null, sentBack: 1, verdict: null }), 'Not started', 'an approval sent the work back');
   assert.equal(state({ status: 'failed', error: { code: 'brain_unavailable' } }), 'Failed');
   assert.equal(state({ status: 'stopped' }), 'Stopped');
+  // Runs from before verdicts were kept.
+  for (const output of ['PASS', 'FAIL']) assert.equal(state({ status: 'done', output }), 'Not started');
 });
 
 test('the rounds of a step come newest first, with the work that is not shown as its output', () => {

@@ -632,7 +632,10 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
         // Read once more when the run goes on.
         if (again && going.cancelled) return null;
         // No round: a retry asks the reviewer about the same work again.
-        if (passed === null) return { output, error: { code: 'check_failed', message: `the review did not say PASS or FAIL. ${notes}` } };
+        if (passed === null) {
+          step.verdict = { runId: String(step.runId), passed: false, output };
+          return { output, error: { code: 'check_failed', message: `the review did not say PASS or FAIL. ${notes}` } };
+        }
         step.reviews = [...rounds, { runId: String(step.runId), reviewId: review.id, at: now(), passed, notes, output }];
         if (passed) return { output };
         if (again) {
@@ -644,6 +647,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
       if (definition.kind !== 'check') return { output };
 
       const { passed, notes } = verdictOf(ended);
+      step.verdict = { runId: String(step.runId), passed: passed === true, output };
       if (passed) return { output };
       if (passed === null) return { output, error: { code: 'check_failed', message: 'the check did not say PASS or FAIL' } };
       if (definition.backTo && (step.sentBack ?? 0) < (definition.tries ?? 1)) return { back: notes, output };
@@ -662,10 +666,12 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     const target = getStep(run, String(definition.backTo));
     const again = withUsers(run.definition.steps, [target.step.id]);
     const note = { text, previous: target.step.output, from: definition.id };
+    const { verdict } = run.steps[from];
     run.steps.forEach((step, index) => {
       if (index === from || (index >= target.index && index < from && again.has(step.id))) reset(step);
     });
     target.step.note = note;
+    run.steps[from].verdict = verdict; // It stays the newest until the step runs again.
     run.steps[from].sentBack = (run.steps[from].sentBack ?? 0) + 1;
   }
 
@@ -677,7 +683,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
     Object.assign(step, {
       status: 'pending', runId: null, input: null, output: null, error: null, waiting: null,
       note: null, talk: [], hold: false, startedAt: null, finishedAt: null,
-      reviewId: null, reviews: [], reviewing: false,
+      reviewId: null, reviews: [], reviewing: false, verdict: null,
     });
   }
 
@@ -952,7 +958,7 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
           step.startedAt = null; // The time since it ended does not count.
         }
         if (notPassed || needsNewRun(step, step.runId)) {
-          Object.assign(step, { runId: null, input: null, startedAt: null, sentBack: 0 });
+          Object.assign(step, { runId: null, input: null, startedAt: null, sentBack: 0, verdict: null });
         }
         Object.assign(step, { status: 'pending', output: null, error: null, finishedAt: null });
       }

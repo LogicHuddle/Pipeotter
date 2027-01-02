@@ -19,6 +19,8 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {boolean} [reviewing] Whether the reviewer is at work, or in line for it.
  * @property {Array<{ runId: string, reviewId: string, at: string, passed: boolean, notes: string, output: * }>} [reviews]
  *   The rounds since the step was last started, oldest first. `output` is the work that was judged.
+ * @property {{ runId: string, passed: boolean, output: * } | null} [verdict]
+ *   What a check said last, with its output, or a review that gave no round, with the work. Not about any other output.
  * @property {*} input The step's input with all references filled in.
  * @property {*} output
  * @property {{ code: string, message: string } | null} error

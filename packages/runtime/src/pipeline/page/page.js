@@ -1216,7 +1216,10 @@ function makeSetup(definition) {
   if (agent) {
     const about = makeText(LONG_TEXT, { pretty: true });
     about.set(agent.about, 'This agent has no text yet.');
-    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. The doer works with ' + shortModel(agent.model) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'), about.node));
+    const models = definition.review || definition.kind === 'check'
+      ? 'The doer works with ' + shortModel(agent.model) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'
+      : 'Model: ' + agent.model;
+    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. ' + models), about.node));
   }
   return nodes;
 }
@@ -1348,7 +1351,7 @@ function makePanel(runId, definition) {
 
 /** What the reviewer said in each round, the newest first. */
 function makeReviews() {
-  const note = el('p', 'hint', 'The output above was changed after these reviews, so nobody has reviewed it as it is now.');
+  const note = el('p', 'hint', 'These reviews are not about the output above.');
   const list = el('ol', 'rounds');
   const node = part('Reviews', note, list);
   const known = new Map();

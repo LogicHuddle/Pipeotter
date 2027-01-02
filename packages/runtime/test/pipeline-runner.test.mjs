@@ -1873,3 +1873,46 @@ test('a check step uses the model of the reviewer', async (t) => {
   await until(runner, id, is('done'));
   assert.deepEqual(brain.models, ['sonnet', 'opus']);
 });
+
+test('a check keeps its verdict with the output it was about', async (t) => {
+  const { runner } = await boot(t, { replies: ['long', 'FAIL\nToo long', NEVER] });
+  const { id } = runner.submit(pipeline([write, review]), {});
+  const [, sentBack] = (await until(runner, id, (run) => run.steps[1].sentBack === 1)).steps;
+  assert.equal(sentBack.status, 'pending');
+  assert.equal(sentBack.verdict.passed, false);
+
+  const other = await boot(t, { replies: ['short', 'PASS\nGood'] });
+  const { id: second } = other.runner.submit(pipeline([write, review]), {});
+  const [, passed] = (await until(other.runner, second, is('done'))).steps;
+  assert.deepEqual(passed.verdict, { runId: passed.runId, passed: true, output: 'PASS\nGood' });
+  for (let i = 0; i < 11; i += 1) await whenFree(() => other.runner.setOutput(second, 'review', `mine ${i}`));
+  assert.deepEqual(other.runner.get(second).steps[1].verdict, passed.verdict);
+});
+
+test('a retry, and an approval that sends the work back, forget the verdict of a check', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['a', 'FAIL', 'b', 'PASS', NEVER] });
+  const ok = step({ id: 'ok', kind: 'approve', input: '{{steps.write.output}}', backTo: 'write' });
+  const { id } = runner.submit(pipeline([write, { ...review, tries: 1 }, ok]), {});
+  await until(runner, id, is('waiting'));
+  answerShown(runner, id, { decision: 'back', note: 'Again' });
+  await until(runner, id, () => brain.calls.length === 5);
+  const [, check] = runner.get(id).steps;
+  assert.deepEqual([check.status, check.sentBack, check.verdict], ['pending', 1, null]);
+
+  const other = await boot(t, { replies: ['a', 'FAIL', failure] });
+  const once = pipeline([write, { ...review, backTo: undefined, tries: undefined }]);
+  const { id: second } = other.runner.submit(once, {});
+  const [, failed] = (await until(other.runner, second, is('failed'))).steps;
+  assert.equal(failed.verdict.passed, false);
+  const seen = [];
+  other.runner.on('update', (run) => seen.push(run.steps[1].verdict));
+  other.runner.retry(second);
+  assert.equal(seen[0], null);
+});
+
+test('a review without a verdict is kept as one that did not pass', async (t) => {
+  const { runner } = await boot(t, { replies: ['text', 'Hm'] });
+  const { id } = runner.submit(REVIEWED, TOPIC);
+  const [failed] = (await until(runner, id, is('failed'))).steps;
+  assert.deepEqual(failed.verdict, { runId: failed.runId, passed: false, output: 'text' });
+});

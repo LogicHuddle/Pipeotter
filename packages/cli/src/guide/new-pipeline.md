@@ -7,7 +7,7 @@ Help the person create one pipeline in the Pipeotter project in the current fold
 1. Read the existing `agents/` and `pipelines/` first. Reuse an agent when it fits.
 2. Ask one question at a time: what goes in, what comes out, what happens between. Use plain words.
 3. Show the steps as a short list and wait for a yes before writing any file. If an `approve` step comes before an irreversible tool, say that a run asks twice, which is safe.
-4. Use `ask` when a step only thinks and writes, and `approve` before anything is published or sent. Add `review: true` to a step where quality matters, such as the text the person will use, but not to every step. Use a separate `check` only when it judges something other than the one step before it, or needs another agent, such as one that can look up facts. Say what this costs: each review or check is one more paid call, and a reviewed step that is sent back twice costs six calls instead of one. Add a skill, tool or workflow only when a step must reach a website, a file or another program. For reading the web, `web: true` in `AGENT.md` is enough.
+4. Use `ask` when a step only thinks and writes, and `approve` before anything is published or sent. Add `review: true` to a step where quality matters, such as the text the person will use, but not to every step. Use a separate `check` only when it judges something other than the one step before it, or needs another agent, such as one that can look up facts. Say what this costs: each review or check is one more paid call, and a reviewed step that is sent back twice costs three tries and three reviews instead of one try. Add a skill, tool or workflow only when a step must reach a website, a file or another program. For reading the web, `web: true` in `AGENT.md` is enough.
 5. A tool that posts, sends, pays or deletes has `reversible: false`, so a run asks for sign-off.
 6. Never ask for a password or key in the chat, and never write one in a file. Name the environment variable to set before starting Pipeotter.
 7. Write in this order, so that an open `pipeotter dev` never restarts into a broken project: for each agent `AGENT.md`, then its tools, then the skills and workflows that use them; the pipeline file last. Write each code file complete, in one go. Ask before changing an existing agent, because other pipelines may use it.
@@ -67,8 +67,7 @@ output: "{{steps.ok.output}}"
 - `name` is required and is the file name without `.yaml`.
 - `description` is one sentence. It can be left out.
 - `input` maps each thing the page asks for to a short description. Names use letters, digits, `-` and `_`. Every input is text and must be filled in.
-- `steps` is a list with at least one step.
-- `output` is the final result. Without it, it is the result of the last step.
+- `steps` is a list with at least one step. `output` is the final result. Without it, it is the result of the last step.
 
 ## Keys of a step
 
@@ -98,16 +97,13 @@ A step has exactly one of `ask`, `skill`, `workflow`, `check` or `approve`. No o
 ## Rules
 
 - Pipeline names, step ids and agent folder names use small letters, digits and `-`, and start with a letter.
-- `{{input.audience}}` puts in what the person typed, and `{{steps.draft.output}}` the result of an earlier step. A step does not see the others, so put in everything it needs.
-- A reference may only point to an earlier step.
+- `{{input.audience}}` puts in what the person typed, and `{{steps.draft.output}}` the result of an earlier step. A step does not see the others, so put in everything it needs. A reference may only point to an earlier step.
 - Keep every text with `{{ }}` in quotes.
 - `ask`, `skill` and `check` results are text, with no parts to pick. A `workflow` result can have named parts, as in `{{steps.send.output.posted}}`.
 
 # Agents
 
-An agent is `agents/<name>/AGENT.md`. `format: 1` is required. `web: true` lets the agent search the web and open pages.
-
-`brains` names the models: `maker` does the work, `checker` does reviews and `check` steps, and `fast` does small side jobs. Write new agents with Opus as `maker` and `checker`, as below. Opus costs more than Sonnet; if the person wants to spend less, use `claude-code/sonnet` as `maker`. Do not change the models of an agent that exists unless asked.
+An agent is `agents/<name>/AGENT.md`. `format: 1` is required. `web: true` lets the agent search the web and open pages. `brains` names the models: `maker` does the work, `checker` does reviews and `check` steps, and `fast` does small side jobs. Write new agents with Opus as `maker` and `checker`, as below. Opus costs more than Sonnet; if the person wants to spend less, use `claude-code/sonnet` as `maker`. Do not change the models of an agent that exists unless asked.
 
 ```markdown file=agents/researcher/AGENT.md
 ---

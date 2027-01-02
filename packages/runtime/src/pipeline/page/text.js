@@ -46,9 +46,16 @@ const nextRound = (step) => 'again, round ' + (reviewsOf(step).length + 1);
 /** A model without the name of its driver: "claude-code/opus" becomes "opus". */
 export function shortModel(model) { return String(model || '').split('/').pop(); }
 
-/** The round that judged the output the step has now. None if that was changed since. */
-function roundOfOutput(step) {
-  return reviewsOf(step).find((round) => round.runId === step.runId && round.output === step.output);
+/** Whether a round or a verdict is about the output the step has now, and not about one before a change. */
+function isOfOutput(step, { runId, output }) { return runId === step.runId && output === step.output; }
+
+function roundOfOutput(step) { return reviewsOf(step).find((round) => isOfOutput(step, round)); }
+
+/** What the reviewer said about the output the step has now. */
+function verdictOnOutput(step) {
+  const found = roundOfOutput(step) || (step.verdict && isOfOutput(step, step.verdict) ? step.verdict : null);
+  if (!found) return WORDS.pending;
+  return found.passed ? 'Passed' : 'Did not pass';
 }
 
 /** Whether the newest review has given no verdict, as it is open, failed or said neither PASS nor FAIL. */
@@ -58,13 +65,10 @@ function isReviewOpen(step) {
 
 function checkState(step, status) {
   if (status === 'running') return 'Reviewing';
-  if (status === 'pending') return step.sentBack ? 'Sent it back' : WORDS.pending;
+  if (status === 'pending') return step.verdict && !step.verdict.passed ? 'Sent it back' : WORDS.pending;
   if (status === 'failed' && step.error && step.error.code === 'check_failed') return 'Did not pass';
-  if (status !== 'done' && status !== 'changed') return WORDS[status];
-  if (!step.runId) return WORDS.pending; // A person wrote the output.
-  // Only what passed is kept as made by the run; what a person accepted is not.
-  const first = (step.versions || []).find((version) => version.runId === step.runId) || { by: 'run', output: step.output };
-  return first.by === 'run' && /^\W*PASS\b/i.test(asText(first.output)) ? 'Passed' : 'Did not pass';
+  if (status === 'changed') return WORDS.pending; // It judged other work than there is now.
+  return status === 'done' ? verdictOnOutput(step) : WORDS[status];
 }
 
 function reviewerState(step, status) {
@@ -74,11 +78,7 @@ function reviewerState(step, status) {
     if (!step.reviewing) return earlier;
     return status === 'queued' ? WORDS.queued : 'Reviewing';
   }
-  if (status === 'done' || status === 'changed') {
-    const round = roundOfOutput(step);
-    if (round) return round.passed ? 'Passed' : 'Did not pass';
-    return isReviewOpen(step) ? 'Did not pass' : WORDS.pending;
-  }
+  if (status === 'done' || status === 'changed') return verdictOnOutput(step);
   if (step.error && step.error.code === 'check_failed') return 'Did not pass';
   return isReviewOpen(step) ? WORDS[status] : earlier;
 }

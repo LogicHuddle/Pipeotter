@@ -50,6 +50,11 @@ test('the agents in the guide work and review with Opus', async () => {
   assert.equal((await readGuide()).match(/^ {2}maker: claude-code\/opus$/gm)?.length, agents.size);
 });
 
+test('the guide stays short enough to read in one go', async () => {
+  const lines = (await readGuide()).trimEnd().split('\n').length;
+  assert.ok(lines < 250, `${lines} lines`);
+});
+
 test('the guide names every key of a step', async () => {
   const guide = await readGuide();
   for (const key of STEP_KEYS) assert.ok(guide.includes(`\`${key}\``), key);

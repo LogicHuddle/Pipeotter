@@ -211,12 +211,12 @@ Add `review: true` to a step with `ask` or `skill`, or switch on **A reviewer ch
     review: true
 ```
 
-The agent now has two roles. The doer does the work. Then the reviewer, a fresh call that sees only the task and the work, passes it or sends it back with notes. The doer works again with those notes, at most twice. If the third try does not pass either, the step stops, and you can retry it or accept the work anyway.
+The agent now has two roles. The doer does the work. Then the reviewer, in a fresh call, passes it or sends it back with notes. It gets the agent's own instructions, the task with your answers and earlier notes, and the work. It can use the web if that is on for the agent. The doer works again with those notes, at most twice. If the third try does not pass either, the step stops, and you can retry it or accept the work anyway.
 
 The card shows both roles, their models and how far they are. The details of the step list every round under **Reviews**: what the reviewer said, and the work it sent back.
 
-- Each review is one more paid call to Claude. A step that is sent back twice costs six calls instead of one. The cost of the step includes them.
-- The reviewer does not see files.
+- Each review is one more paid call to Claude. A step that is sent back twice costs three tries and three reviews instead of one try. The cost of the step includes them.
+- The reviewer does not get the files of the step.
 - A skill with a tool that cannot be undone cannot have a review, because doing the work again would use that tool again.
 - Use a `check` step instead when something other than one step has to be judged, or when another agent should judge it.
 
@@ -229,7 +229,7 @@ brains:
   fast: claude-code/haiku      # small side jobs, such as shortening long results
 ```
 
-New agents use Opus for both roles. In Pipeotter's price table Opus costs 5 times as much as Sonnet. To spend less, open `agents/<name>/AGENT.md` in an editor and write `claude-code/sonnet` instead. A change counts from the next step that starts. Agents you already have keep their models; one without these lines uses Sonnet as the doer and Opus as the reviewer.
+New agents use Opus for both roles. In Pipeotter's price table Opus costs 5 times as much as Sonnet. To spend less, open `agents/<name>/AGENT.md` in an editor and write `claude-code/sonnet` instead. While `dev` is open, a change counts from the next agent run. With `start`, it counts after a restart. Agents you already have keep their models; one without these lines uses Sonnet as the doer and Opus as the reviewer.
 
 ### Checks, approvals and steps side by side
 
