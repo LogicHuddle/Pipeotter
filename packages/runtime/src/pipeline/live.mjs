@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { disk, versionOf } from '../loader/disk.mjs';
-import { changeBody, changePipeline, copyName, editError, newAgent, newPipeline, renamePipeline } from './edit-text.mjs';
+import { changeBody, changePipeline, changeWeb, copyName, editError, newAgent, newPipeline, renamePipeline } from './edit-text.mjs';
+import { draftFiles } from './draft.mjs';
 import { loadProject, NAME } from './load.mjs';
 
 const MAX_UNDO = 50;
 const NOT_WRITABLE = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC']);
 
 /** @typedef {import('./load.mjs').Project} Project */
-/** @typedef {{ file: string, text: string | null, version: string | null, label: string }} Write
+/** @typedef {{ file: string, text: string | null, version: string | null }} Write
  *   `file` is from the project folder. A null text deletes it; a null version means it must not exist. */
-/** @typedef {{ id: string, label: string, file: string, before: string | null, after: string | null }} Edit */
+/** @typedef {{ id: string, label: string, files: Array<{ file: string, before: string | null, after: string | null }> }} Edit */
 
 /** @param {unknown} err */
 function isMissing(err) {
@@ -32,17 +33,18 @@ async function readIfThere(file) {
  * The disk as it would be after one write.
  * @param {string} target
  * @param {string | null} text
+ * @param {import('../loader/disk.mjs').Disk} from
  * @returns {import('../loader/disk.mjs').Disk}
  */
-function diskWith(target, text) {
+function diskWith(target, text, from) {
   return {
     async read(file) {
-      if (file !== target) return disk.read(file);
+      if (file !== target) return from.read(file);
       if (text === null) throw Object.assign(new Error('deleted'), { code: 'ENOENT' });
       return text;
     },
     async list(dir) {
-      const found = await disk.list(dir);
+      const found = await from.list(dir);
       const [name, ...deeper] = path.relative(dir, target).split(path.sep);
       // A folder inside comes and goes only with its AGENT.md.
       if (name === '..' || deeper.length > 1) return found;
@@ -182,50 +184,69 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
   }
 
   /**
-   * Check an edit, write it and take it in.
-   * @param {Write} edit
+   * Check an edit of one or more files, write them and take them in. Either all
+   * of them change or none.
+   * @param {string} label
+   * @param {Write[]} writes In the order to write them.
    * @param {(next: Project) => boolean} [isRight] Whether the edit came out as meant.
    * @returns {Promise<Edit>}
    */
-  async function save({ file, text, version, label }, isRight) {
-    const { target, real } = await locate(file);
-    const before = await readIfThere(target);
-    if ((before === null ? null : versionOf(before)) !== version) {
-      await readAgain();
-      if (problems.length > 0) throw Object.assign(editError('not_valid', problems.join('\n')), { problems });
-      throw editError('file_changed', `${file} was changed in another place`);
+  async function save(label, writes, isRight) {
+    const changes = [];
+    let after = disk;
+    for (const { file, text, version } of writes) {
+      const { target, real } = await locate(file);
+      const before = await readIfThere(target);
+      if ((before === null ? null : versionOf(before)) !== version) {
+        await readAgain();
+        if (problems.length > 0) throw Object.assign(editError('not_valid', problems.join('\n')), { problems });
+        throw editError('file_changed', `${file} was changed in another place`);
+      }
+      if (text === null && path.basename(file) === 'AGENT.md' && (await fs.readdir(path.dirname(target))).length > 1) {
+        throw editError('edit_by_hand', `${path.dirname(file)} has more files by now. Delete it in the file manager`);
+      }
+      after = diskWith(target, text, after);
+      changes.push({ file, real, before, text });
     }
-    if (text === null && path.basename(file) === 'AGENT.md' && (await fs.readdir(path.dirname(target))).length > 1) {
-      throw editError('edit_by_hand', `${path.dirname(file)} has more files by now. Delete it in the file manager`);
-    }
-    const next = await load(diskWith(target, text));
+    const next = await load(after);
     if (next.problems.length > 0) {
       throw Object.assign(editError('not_valid', next.problems.join('\n')), { problems: next.problems });
     }
     if (isRight && !isRight(next)) throw editError('edit_by_hand', 'this text cannot be saved from the page. Change it in an editor');
-    try {
-      await write(real, text, before === null);
-    } catch (err) {
-      const { code } = /** @type {NodeJS.ErrnoException} */ (err);
-      if (code === 'EEXIST') throw editError('file_changed', `${file} was changed in another place`);
-      if (NOT_WRITABLE.has(String(code))) throw editError('not_writable', `${file} cannot be written (${code})`);
-      throw err;
+
+    /** @type {typeof changes} */
+    const written = [];
+    const takeBack = async () => {
+      for (const { real, before, text } of written.reverse()) await write(real, before, text === null);
+    };
+    for (const change of changes) {
+      try {
+        await write(change.real, change.text, change.before === null);
+        written.push(change);
+      } catch (err) {
+        await takeBack();
+        const { code } = /** @type {NodeJS.ErrnoException} */ (err);
+        if (code === 'EEXIST') throw editError('file_changed', `${change.file} was changed in another place`);
+        if (NOT_WRITABLE.has(String(code))) throw editError('not_writable', `${change.file} cannot be written (${code})`);
+        throw err;
+      }
     }
     try {
       await take(next);
     } catch (err) {
-      if (before === null) await write(real, null, false);
+      await takeBack();
       throw err;
     }
-    return { id: randomUUID(), label, file, before, after: text };
+    return { id: randomUUID(), label, files: changes.map(({ file, before, text }) => ({ file, before, after: text })) };
   }
 
   /**
-   * @param {Write} edit
+   * @param {string} label
+   * @param {Write[]} writes
    * @param {(next: Project) => boolean} [isRight]
    */
-  async function saveNew(edit, isRight) {
-    const made = await save(edit, isRight);
+  async function saveNew(label, writes, isRight) {
+    const made = await save(label, writes, isRight);
     edits.push(made);
     if (edits.length > MAX_UNDO) edits.shift();
     return made;
@@ -244,6 +265,13 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
       throw editError('not_valid', 'a name may only use small letters, digits and -, and starts with a letter');
     }
     return name;
+  }
+
+  /** @param {string} name */
+  async function checkFree(name) {
+    if (project.agents.has(name)) throw editError('name_taken', `there is already an agent "${name}"`);
+    const dir = path.join(project.dir, 'agents', name);
+    if (await fs.stat(dir).then(() => true, () => false)) throw editError('name_taken', `there is already a folder agents/${name}`);
   }
 
   /** @param {string} file */
@@ -272,7 +300,7 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
       const text = changePipeline(await textOf(file), change);
       const what = change.type === 'info' ? '' : `${change.type === 'step' ? change.step.id : change.id} in `;
       const verb = { info: 'Saved', step: change.type === 'step' && change.id === null ? 'Added' : 'Saved', 'copy-step': 'Duplicated', 'remove-step': 'Deleted' }[change.type];
-      return saveNew({ file, text, version, label: `${verb} ${what}${name}` });
+      return saveNew(`${verb} ${what}${name}`, [{ file, text, version }]);
     }),
 
     /**
@@ -287,7 +315,8 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
       if (agent === undefined) throw editError('not_valid', 'the project has no agent yet. Add one first');
       const text = copyOf === undefined ? newPipeline(name, agent) : renamePipeline(await textOf(sourceOf(copyOf).file), name);
       const label = copyOf === undefined ? `Added ${name}` : `Duplicated ${copyOf} as ${name}`;
-      return { ...(await saveNew({ file: `pipelines/${name}.yaml`, text, version: null, label })), name };
+      await saveNew(label, [{ file: `pipelines/${name}.yaml`, text, version: null }]);
+      return { name };
     }),
 
     /**
@@ -295,19 +324,46 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
      * @param {string} version
      */
     removePipeline: (name, version) => inTurn(async () =>
-      saveNew({ file: sourceOf(name).file, text: null, version, label: `Deleted ${name}` })),
+      saveNew(`Deleted ${name}`, [{ file: sourceOf(name).file, text: null, version }])),
+
+    /**
+     * What would be wrong with the project if this draft was saved.
+     * @param {import('./draft.mjs').Draft} draft
+     */
+    checkDraft: (draft) => inTurn(async () => {
+      let after = disk;
+      try {
+        for (const { file, text } of draftFiles(draft)) after = diskWith(path.join(project.dir, file), text, after);
+      } catch (err) {
+        return [err instanceof Error ? err.message : String(err)];
+      }
+      return (await load(after)).problems;
+    }),
+
+    /**
+     * Save a draft with its new agents, as one edit.
+     * @param {import('./draft.mjs').Draft} draft
+     */
+    addDraft: (draft) => inTurn(async () => {
+      const files = draftFiles(draft);
+      if (project.pipelines.has(draft.name)) throw editError('name_taken', `there is already a pipeline "${draft.name}"`);
+      for (const { name } of draft.agents) await checkFree(name);
+      await saveNew(`Added ${draft.name}`, files.map(({ file, text }) => ({ file, text, version: null })), (next) =>
+        draft.agents.every(({ name, about, web }) => next.agents.get(name)?.identity === about.trim() && Boolean(next.agents.get(name)?.meta.web) === Boolean(web)));
+      return { name: draft.name };
+    }),
 
     /**
      * @param {unknown} newName
      * @param {string} body
+     * @param {boolean} [web]
      */
-    addAgent: (newName, body) => inTurn(async () => {
+    addAgent: (newName, body, web) => inTurn(async () => {
       const name = checkName(newName);
-      if (project.agents.has(name)) throw editError('name_taken', `there is already an agent "${name}"`);
-      const dir = path.join(project.dir, 'agents', name);
-      if (await fs.stat(dir).then(() => true, () => false)) throw editError('name_taken', `there is already a folder agents/${name}`);
+      await checkFree(name);
       return saveNew(
-        { file: `agents/${name}/AGENT.md`, text: newAgent(name, body), version: null, label: `Added the agent ${name}` },
+        `Added the agent ${name}`,
+        [{ file: `agents/${name}/AGENT.md`, text: newAgent(name, body, web), version: null }],
         (next) => next.agents.get(name)?.identity === body.trim(),
       );
     }),
@@ -317,18 +373,22 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
      * @param {string | null} skill Null for the text of the agent itself.
      * @param {string} version
      * @param {string} body
+     * @param {boolean} [web] Whether the agent may use the web; left out, that stays.
      */
-    changeText: (name, skill, version, body) => inTurn(async () => {
+    changeText: (name, skill, version, body, web) => inTurn(async () => {
       const agent = project.agents.get(name);
       if (!agent) throw editError('unknown_agent', `unknown agent: ${name}`);
       if (skill !== null && !agent.skills.has(skill)) throw editError('unknown_skill', `unknown skill: ${skill}`);
       const file = skill === null ? `agents/${name}/AGENT.md` : `agents/${name}/skills/${skill}/SKILL.md`;
       const wanted = body.replace(/\r?\n/g, '\n').trim();
+      const text = changeBody(await textOf(file), body);
+      const sets = skill === null && web !== undefined && web !== Boolean(agent.meta.web);
       return saveNew(
-        { file, text: changeBody(await textOf(file), body), version, label: skill === null ? `Saved the agent ${name}` : `Saved the skill ${skill} of ${name}` },
+        skill === null ? `Saved the agent ${name}` : `Saved the skill ${skill} of ${name}`,
+        [{ file, text: sets ? changeWeb(text, web) : text, version }],
         ({ agents: known }) => {
           const now = skill === null ? known.get(name)?.identity : known.get(name)?.skills.get(skill)?.body;
-          return now?.replaceAll('\r\n', '\n') === wanted;
+          return now?.replaceAll('\r\n', '\n') === wanted && (!sets || Boolean(known.get(name)?.meta.web) === web);
         },
       );
     }),
@@ -340,8 +400,7 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     undo: (id) => inTurn(async () => {
       const edit = edits.at(-1);
       if (!edit || edit.id !== id) throw editError('undo_gone', 'this can no longer be undone');
-      const version = edit.after === null ? null : versionOf(edit.after);
-      await save({ file: edit.file, text: edit.before, version, label: '' });
+      await save('', edit.files.toReversed().map(({ file, before, after }) => ({ file, text: before, version: after === null ? null : versionOf(after) })));
       edits.pop();
     }),
 

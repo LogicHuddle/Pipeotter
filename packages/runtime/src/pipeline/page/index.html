@@ -21,15 +21,30 @@
         <h2 class="side-label" id="pipelines-label">Pipelines</h2>
         <div class="list" id="pipelines"></div>
         <p class="hint" id="no-pipelines" hidden>None yet</p>
+        <button type="button" class="btn wide" id="open-draft" hidden></button>
         <button type="button" class="btn wide" id="add-pipeline" aria-expanded="false" aria-controls="new-pipeline">New pipeline</button>
         <form id="new-pipeline" class="edit" hidden>
           <div class="field">
-            <label for="new-name">Name</label>
+            <label for="new-job">What should it do?</label>
+            <textarea id="new-job" rows="4" aria-describedby="new-job-hint" placeholder="Take a topic, find facts about it and write a 30-second reel script"></textarea>
+            <p class="hint" id="new-job-hint">Claude drafts the steps and agents, which uses your Claude account. Nothing is saved until you have read it.</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn sand" id="new-draft">Draft it with Claude</button>
+            <button type="button" class="btn" id="new-stop" hidden>Stop</button>
+          </div>
+          <p class="hint" id="new-status" role="status"></p>
+          <div class="field" role="group" aria-labelledby="examples-label">
+            <p class="field-title" id="examples-label">Or start from an example</p>
+            <div class="chips" id="examples"></div>
+          </div>
+          <div class="field">
+            <label for="new-name">Or build it yourself. Its name</label>
             <input type="text" id="new-name" autocomplete="off" placeholder="my-reel" aria-describedby="new-error">
           </div>
           <p class="error" id="new-error" role="alert"></p>
           <div class="actions">
-            <button type="submit" class="btn sand" id="new-create">Create</button>
+            <button type="submit" class="btn" id="new-create">Create</button>
             <button type="button" class="btn" id="new-cancel">Cancel</button>
           </div>
         </form>
@@ -71,6 +86,7 @@
           <span class="figure">Cost<strong id="total-cost"></strong></span>
         </div>
         <div class="actions">
+          <button type="button" class="btn sand" id="read-draft">Read and save</button>
           <button type="button" class="btn" id="stop">Stop</button>
           <button type="button" class="btn" id="edit-pipeline">Edit</button>
           <button type="button" class="btn" id="add-step">Add step</button>

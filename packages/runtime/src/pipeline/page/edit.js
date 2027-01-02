@@ -5,6 +5,7 @@ import { usedBy } from './layout.js';
 
 /** What can be chosen besides the cards. Step ids cannot have a ">". */
 export const NEW_STEP = '>new';
+export const DRAFT = '>draft';
 export const SETTINGS = '>settings';
 export const AGENT = '>agent';
 
@@ -469,9 +470,10 @@ export function agentForm({ agent, skill, project, send, open, back, onInput }) 
     return found && skill ? found.skills.find((item) => item.name === skill) : found;
   };
   const read = () => {
-    if (isNew) return { name: '', text: '# Who you are\n' };
+    if (isNew) return { name: '', text: '# Who you are\n', web: false };
     const found = find();
-    return found ? { text: found.about } : null;
+    if (!found) return null;
+    return skill ? { text: found.about } : { text: found.about, web: found.web };
   };
   function fields(values) {
     const nodes = [];
@@ -481,6 +483,7 @@ export function agentForm({ agent, skill, project, send, open, back, onInput }) 
       nodes.push(field('Name', name));
     }
     nodes.push(field(skill ? 'What the skill says' : 'Who the agent is and how it works', textBox(values.text, (value) => { values.text = value; }, { rows: 14 })));
+    if (!skill) nodes.push(webSwitch(values.web, (on) => { values.web = on; }));
     const users = isNew ? [] : project().pipelines.flatMap((item) => {
       const used = item.steps.filter((step) => step.agent === agent && (!skill || step.name === skill)).map((step) => step.id);
       return used.length ? [item.name + ' (' + used.join(', ') + ')'] : [];
@@ -499,11 +502,104 @@ export function agentForm({ agent, skill, project, send, open, back, onInput }) 
   async function save(values) {
     if (!isNew) {
       const url = '/api/agents/' + encodeURIComponent(agent) + (skill ? '/skills/' + encodeURIComponent(skill) : '') + '/text';
-      return send(url, { version: find().version, text: values.text });
+      return send(url, { version: find().version, text: values.text, web: values.web });
     }
     const name = slug(values.name);
     if (!name) return { ok: false, text: 'Give the agent a name first.' };
-    return send('/api/agents', { name: name, text: values.text }, () => { drafts.delete(key); open(name, ''); });
+    return send('/api/agents', { name: name, text: values.text, web: values.web }, () => { drafts.delete(key); open(name, ''); });
   }
   return makeForm({ key: key, read: read, fields: fields, save: save, onInput: onInput, saveLabel: isNew ? 'Add agent' : 'Save', isNew: isNew, more: [button('btn', 'Back', back)] });
+}
+
+/** Off for every agent until a person turns it on. */
+function webSwitch(on, change) {
+  const label = el('label', 'check');
+  const box = el('input');
+  box.type = 'checkbox';
+  box.checked = on;
+  box.addEventListener('change', () => change(box.checked));
+  label.append(box, el('span', '', 'May search the web and open pages'));
+  const node = el('div', 'field');
+  node.append(label);
+  return node;
+}
+
+// ---------- drafts ----------
+const KIND_WORDS = { ask: 'answers', check: 'checks', approve: 'You say yes or no' };
+
+/**
+ * A draft to read before it is saved.
+ * @param {object} options
+ * @param {object} options.draft Its name and web switches are changed in place.
+ * @param {() => void} options.onInput
+ * @param {() => Promise<string>} options.save Gives what went wrong, or nothing.
+ * @param {(notes: string) => Promise<string>} options.again
+ * @param {() => void} options.discard
+ */
+export function draftForm({ draft, onInput, save, again, discard }) {
+  const node = el('form', 'edit');
+  const error = el('p', 'error');
+  error.setAttribute('role', 'alert');
+  const section = (title, ...nodes) => {
+    const part = el('div', 'part');
+    part.append(el('h4', '', title), ...nodes);
+    return part;
+  };
+  const name = textBox(draft.name, (value) => { draft.name = value; onInput(); });
+  name.addEventListener('change', () => { name.value = draft.name = slug(draft.name); onInput(); });
+
+  const agents = draft.agents.map((agent) => section(
+    'New agent: ' + agent.name,
+    el('div', 'text', agent.about),
+    webSwitch(Boolean(agent.web), (on) => { agent.web = on; onInput(); }),
+  ));
+  const own = new Set(draft.agents.map((agent) => agent.name));
+  const reused = [...new Set(draft.steps.map((step) => step.agent).filter((item) => item && !own.has(item)))];
+
+  const steps = draft.steps.map((step, i) => {
+    const extras = [];
+    if (step.beside) extras.push('Runs at the same time as the step before it.');
+    if (step.mayAsk) extras.push('May ask you for what is missing.');
+    if (step.backTo) extras.push('Sends work back to ' + step.backTo + '.');
+    const who = step.kind === 'approve' ? KIND_WORDS.approve : step.agent + ' ' + KIND_WORDS[step.kind];
+    const part = section((i + 1) + '. ' + step.id, el('p', 'hint', [who + '.', ...extras].join(' ')), el('div', 'text', step.text));
+    part.dataset.step = step.id;
+    return part;
+  });
+
+  const notes = el('textarea');
+  notes.rows = 2;
+  const act = (node, work) => async () => {
+    if (node.getAttribute('aria-disabled') === 'true') return;
+    node.setAttribute('aria-disabled', 'true');
+    error.textContent = '';
+    const problem = await work();
+    node.removeAttribute('aria-disabled');
+    if (problem) error.textContent = problem;
+  };
+  const submit = el('button', 'btn sand', 'Save pipeline');
+  submit.type = 'submit';
+  const redo = button('btn', 'Draft again', () => {
+    if (!notes.value.trim()) { error.textContent = 'Write what should be different first.'; notes.focus(); return; }
+    act(redo, () => again(notes.value.trim()))();
+  });
+  node.addEventListener('submit', (ev) => { ev.preventDefault(); act(submit, save)(); });
+  const actions = el('div', 'actions');
+  actions.append(submit, button('btn', 'Discard', discard));
+  const more = field('What should be different?', notes, 'Claude writes a new draft, which uses your account again.');
+  const moreActions = el('div', 'actions');
+  moreActions.append(redo);
+  const top = el('p', 'hint', 'Nothing is saved yet. Saving runs nothing, and you can change every step afterwards.');
+  node.append(top, field('Name', name), error, actions);
+  if (draft.input.length) node.append(section('It asks you for', el('p', 'text', draft.input.map((item) => item.label || item.name).join(', '))));
+  if (reused.length) node.append(section('Your agents it uses', el('p', 'text', reused.join(', '))));
+  node.append(...agents, ...steps, more, moreActions);
+  return {
+    node: node,
+    sync() {},
+    reveal(id) {
+      const part = steps.find((item) => item.dataset.step === id);
+      if (part) part.scrollIntoView({ block: 'start' });
+    },
+  };
 }

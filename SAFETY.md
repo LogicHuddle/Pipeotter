@@ -80,6 +80,20 @@
 
     Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
 
+12. An agent can use the web only with `web: true` in its `AGENT.md`, and it is
+    off unless you turn it on. It then searches and opens pages without asking
+    you each time. What it asks for can contain anything it was given, and a
+    page it opens can try to steer it. Do not turn it on for an agent that gets
+    private text or works with private files.
+
+    Tests: `an agent goes on the web only when it is switched on`, `the web tools are there, and allowed, only when asked for`
+
+13. A pipeline drafted by Claude is only a proposal. Nothing is written before
+    you save it. It can hold no code and name no tool, skill or workflow, and it
+    cannot change an agent you have. Read which new agents may use the web.
+
+    Tests: `a draft writes nothing until it is saved, and one undo takes all of it back`, `a draft cannot write anywhere else or hold anything else`
+
 ## Before you sign off
 
 - **After a restart, check before you sign again.** If Pipeotter stops while an

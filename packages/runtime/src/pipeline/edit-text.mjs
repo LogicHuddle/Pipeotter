@@ -319,8 +319,9 @@ steps:
 /**
  * @param {string} name
  * @param {string} body
+ * @param {boolean} [web]
  */
-export function newAgent(name, body) {
+export function newAgent(name, body, web = false) {
   return `---
 format: 1
 name: ${JSON.stringify(name)}
@@ -328,9 +329,23 @@ brains:
   maker: claude-code/sonnet
   checker: claude-code/opus
   fast: claude-code/haiku
----
+${web ? 'web: true\n' : ''}---
 ${body.trim()}
 `;
+}
+
+/**
+ * An AGENT.md whose agent may use the web, or not.
+ * @param {string} text
+ * @param {boolean} on
+ */
+export function changeWeb(text, on) {
+  const settings = FRONTMATTER.exec(text)?.[0];
+  if (settings === undefined) throw byHand();
+  const end = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = settings.split(/\r?\n/).filter((line) => !/^web\s*:/.test(line));
+  if (on) lines.splice(-1, 0, 'web: true');
+  return lines.join(end) + text.slice(settings.length);
 }
 
 /**

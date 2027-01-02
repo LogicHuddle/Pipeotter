@@ -6,6 +6,8 @@ import { createPulse } from '../http/pulse.mjs';
 import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
 import { boundAddress, closeServer, listen, resolveDrivers, start } from '../start.mjs';
+import { createBrains } from '../brains/registry.mjs';
+import { createDrafter } from './draft.mjs';
 import { createLiveProject } from './live.mjs';
 import { loadProject } from './load.mjs';
 import { lockProject } from './lock.mjs';
@@ -54,12 +56,15 @@ export async function startProject({
   let runner = null;
   /** @type {ReturnType<typeof createLiveProject> | null} */
   let live = null;
+  /** @type {ReturnType<typeof createDrafter> | null} */
+  let drafter = null;
   /** @type {import('node:http').Server | null} */
   let server = null;
 
   /** Attempt every close, then report the first that failed. */
   async function shutDown() {
     const closers = [
+      () => drafter?.stop(),
       () => live?.close(),
       () => server && closeServer(server),
       () => runner?.stop(),
@@ -130,7 +135,8 @@ export async function startProject({
     runner.on('event', (event) => pulse.send({ type: 'step', ...event }));
 
     live = createLiveProject({ project, agents, startAgent, env, onChange: () => pulse.send({ type: 'project' }) });
-    app.use(createProjectServer({ project, live, agents, runner, pulse, log }));
+    drafter = createDrafter({ project, brains: createBrains({ drivers: /** @type {*} */ (driverList), log }), check: live.checkDraft, cwd: data });
+    app.use(createProjectServer({ project, live, drafter, agents, runner, pulse, log }));
     ready = true;
     runner.resume();
 

@@ -264,6 +264,8 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
       else chosen = clamp(view.clientWidth / world.offsetWidth, MIN_ZOOM, 1);
       resize();
     },
+    /** Fit what is there now, such as after the details opened. */
+    resize: resize,
     /** A new pipeline starts at the top, fitting the width. */
     reset() {
       chosen = 0;

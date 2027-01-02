@@ -19,7 +19,7 @@ function errorText(err) {
 /**
  * @typedef {Object} Agent
  * @property {string} dir
- * @property {{ format: unknown, name: unknown, brains: { maker: unknown, checker: unknown, fast: unknown } }} meta
+ * @property {{ format: unknown, name: unknown, brains: { maker: unknown, checker: unknown, fast: unknown }, web?: true }} meta
  * @property {string} identity
  * @property {string} [version] Changes with the text of AGENT.md.
  * @property {Record<string, unknown>} config Resolved config (defaults merged).

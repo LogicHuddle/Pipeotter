@@ -221,7 +221,10 @@ export function createExecutor({
       });
     }
     /** Every brain call of this run goes through here, so that its time counts. */
-    const runBrains = { ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, req)) };
+    const runBrains = {
+      // Only the agent itself goes on the web, not those who check or sum up its work.
+      ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, agent.meta.web && req.role === 'maker' ? { ...req, web: true } : req)),
+    };
     const entries = createJournal(store, run.id);
     /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
     const journal = {
@@ -340,7 +343,7 @@ export function createExecutor({
         value = await askJournaled(shared, {
           role: 'maker',
           spec: agent.meta.brains.maker,
-          system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [] }),
+          system: buildSystem({ identity: agent.identity ?? '', skill: null, tools: [], web: agent.meta.web }),
           prompt: chatPrompt({
             turns: chatId ? recall.turns(chatId) : [],
             memories: recall.search(text),

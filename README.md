@@ -55,7 +55,7 @@ Click a card to see what the agent wrote, what it was asked and what it was give
 
 Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
 
-The starter researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use a script.
+The starter researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. To let it look things up, click its card, then **Edit**, **Edit this agent** and **May search the web and open pages**. Check the facts before you use a script either way.
 
 ### If something goes wrong
 
@@ -70,6 +70,18 @@ The starter researcher has no web access. It works from what the AI model alread
 - **A step failed:** select it on the page to see why. **Retry from this step** runs it again. Steps that are done are not run or paid for again.
 - **"This project is already open":** only one Pipeotter can open a project at a time. Press Ctrl+C and use the one that is open, or stop that one first.
 
+## Make a new pipeline
+
+Press **New pipeline** on the page. There are three ways to start:
+
+- **Describe the job.** Claude drafts the steps and the agents. This uses your Claude account, and the page shows what it cost. Read the draft, change its name, ask for another one, or discard it.
+- **Use an example:** `reel-content` goes from a niche to a script, a shot list and posts to paste. `reel-review` learns from the numbers of a reel. `ai-news-article` finds a story and writes about it.
+- **Build it yourself,** starting with one step.
+
+Nothing is saved until you press **Save pipeline**, and saving runs nothing. **Undo** takes back the pipeline with the agents that came with it. Agents you already have are used as they are.
+
+A draft can only think, write, check and use the web. For posting, making a video or anything else outside, an agent needs a tool or a workflow, which is code that you add.
+
 ## Change your project
 
 ```text
@@ -82,7 +94,7 @@ my-project/
   data/                     your runs and their files, made on the first start
 ```
 
-**On the page:** click a card to change that step, or use **Add step**, **Settings** and **New pipeline**. Every change is checked before it is saved to these files, your comments in them stay, and **Undo** takes back the last changes until Pipeotter stops. **Edit this agent** changes an agent for every pipeline that uses it. The page never changes code.
+**On the page:** click a card to change that step, or use **Add step**, **Settings** and **New pipeline**. Every change is checked before it is saved to these files, your comments in them stay, and **Undo** takes back the last changes until Pipeotter stops. **Edit this agent** changes an agent for every pipeline that uses it, and turns its web access on or off. In the file that is the line `web: true`. The page never changes code.
 
 **In an editor:** edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
 
@@ -154,10 +166,10 @@ Each step does exactly one kind of work:
 
 | In the step | What the agent does |
 |---|---|
-| `ask: "..."` | Answers directly. It has no tools, so it cannot open web pages or files. |
+| `ask: "..."` | Answers directly. It has no tools. It can use the web only if that is on for the agent. |
 | `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
 | `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
-| `check: "..."` | Looks at the work of earlier steps and lets it pass, or not. It has no tools. |
+| `check: "..."` | Looks at the work of earlier steps and lets it pass, or not. It too can use the web only if that is on for the agent. |
 | `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. |
 
 To give an agent a skill, a tool or a workflow, name its folder:

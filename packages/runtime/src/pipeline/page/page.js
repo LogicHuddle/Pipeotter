@@ -1,6 +1,6 @@
 import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
-import { AGENT, agentForm, countDrafts, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
+import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
 import { asText, bytes, clock, describeEvents, duration, money, WORDS } from './text.js';
 
@@ -48,11 +48,15 @@ let offline = false;
 /** The part of a step that is shown. */
 let tab = 'output';
 
+/** A pipeline that is not saved yet, as the server gave it, and the job it was made for. */
+let draft = null;
+let draftCount = 0;
+
 const canvas = createCanvas({ view: $('view'), sizer: $('sizer'), world: $('steps'), onPick: (id) => pick(id), onLayout: () => schedule() });
 
 /** A new run starts at its input, so that is open as long as it covers nothing. */
 function newView(pipeline, runId) {
-  return { pipeline: pipeline, runId: runId, picked: runId || !wide.matches ? '' : INPUT, missing: false, after: null, agent: '', skill: '', from: '' };
+  return { pipeline: pipeline, runId: runId, picked: runId || !wide.matches ? '' : pipeline === DRAFT ? DRAFT : INPUT, missing: false, after: null, agent: '', skill: '', from: '' };
 }
 
 // ---------- helpers ----------
@@ -76,7 +80,19 @@ function logo() {
     svg('circle', { cx: 22.5, cy: 20, r: 1.8, fill: '#0b0b0a' }));
 }
 
+/** The draft in the form of a pipeline, to draw it. */
+function draftPipeline() {
+  return {
+    name: draft.values.name,
+    description: draft.values.description,
+    input: Object.fromEntries(draft.values.input.map((item) => [item.name, item.label])),
+    steps: draft.values.steps.map((step) => ({ ...step, agent: step.agent || '', name: null, input: step.text, files: [] })),
+    output: '',
+  };
+}
+
 function findPipeline(name) {
+  if (name === DRAFT) return draft ? draftPipeline() : undefined;
   return project ? project.pipelines.find((item) => item.name === name) : undefined;
 }
 function runPath(id, tail) { return '/api/pipeline-runs/' + encodeURIComponent(id) + (tail || ''); }
@@ -106,8 +122,9 @@ async function request(url, options) {
     return { ok: false, status: 0, data: null };
   }
 }
-function post(url, body) {
+function post(url, body, signal) {
   return request(url, {
+    signal: signal,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -128,6 +145,8 @@ function explain(result) {
   if (code === 'unknown_version') return 'This version is no longer there.';
   if (code === 'needs_earlier') return 'This cannot run yet: ' + message + '.';
   if (code === 'invalid_input') return 'The pipeline now asks for something this run does not have (' + message + '). Start a new run instead.';
+  if (code === 'draft_busy') return 'Claude is already writing another draft.';
+  if (code === 'draft_failed') return message.replace(/[.\s]*$/, '.');
   if (code === 'unknown_run') return 'This run could not be found.';
   if (code === 'unknown_pipeline') return 'This pipeline is no longer in the project.';
   if (result.status === 413 || message === 'body too large') return 'That text is too long to send.';
@@ -251,6 +270,7 @@ function connect() {
 
 // ---------- which view ----------
 function readHash() {
+  if (location.hash === '#draft' && draft) return { pipeline: DRAFT };
   const match = /^#(run|pipeline)=(.+)$/.exec(location.hash);
   if (!match) return {};
   try { return { [match[1]]: decodeURIComponent(match[2]) }; } catch (err) { return {}; }
@@ -362,7 +382,7 @@ function draw() {
   drawRuns();
 
   const ready = Boolean(project && (run || (pipeline && !view.runId)));
-  const empty = Boolean(project && !project.pipelines.length && !view.runId);
+  const empty = Boolean(project && !project.pipelines.length && !view.runId && !pipeline);
   $('content').hidden = !ready;
   $('empty').hidden = !empty;
   if (!ready) showDetails(false);
@@ -380,6 +400,8 @@ function draw() {
   drawForm(run, pipeline);
   drawCards(run, pipeline);
   drawDetails(run, pipeline);
+  // Details that close and open again within one frame are no change to an observer.
+  canvas.resize();
   drawDock(run);
   // While something runs, its time goes on.
   if (run && !isOver(run) && run.status !== 'queued' && !offline) tickTimer = setTimeout(draw, 1000);
@@ -414,7 +436,18 @@ function drawPipelines() {
     return item.node;
   }));
   $('no-pipelines').hidden = !project || list.length > 0;
+  $('open-draft').hidden = !draft || view.pipeline === DRAFT;
+  if (draft) setText($('open-draft'), 'Not saved yet: ' + draft.values.name);
+  place($('examples'), ((project && project.examples) || []).map((item) => {
+    if (!exampleItems.has(item.name)) {
+      const node = button('chip', item.name, () => openExample(item.name));
+      node.title = item.description;
+      exampleItems.set(item.name, node);
+    }
+    return exampleItems.get(item.name);
+  }));
 }
+const exampleItems = new Map();
 const LAST_RUN = { queued: 'In line', running: 'Running now', waiting: 'Waiting for you', done: 'Finished', failed: 'Needs a look', stopped: 'Stopped' };
 
 const runItems = new Map();
@@ -451,11 +484,13 @@ function drawTop(run, pipeline) {
   setText($('title'), name);
   setText($('about'), (run ? run.definition : pipeline).description || '');
   $('totals').hidden = !run;
-  $('open-input').hidden = !pipeline || view.picked === INPUT;
+  const isDraft = view.pipeline === DRAFT;
+  $('read-draft').hidden = !isDraft || Boolean(view.picked);
+  $('open-input').hidden = isDraft || !pipeline || view.picked === INPUT;
   $('edit-pipeline').hidden = !run || !pipeline;
   $('stop').hidden = !run || isOver(run);
   $('outdated').hidden = !run || !pipeline || !isOver(run) || sameWork(run.definition, pipeline);
-  $('add-step').hidden = $('open-settings').hidden = Boolean(run);
+  $('add-step').hidden = $('open-settings').hidden = isDraft || Boolean(run);
   if (pipeline) for (const [id, target] of [['add-step', NEW_STEP], ['open-settings', SETTINGS]]) $(id).setAttribute('aria-pressed', String(view.picked === target));
   document.title = (run ? WORDS[run.status] + ' · ' : '') + name + ' · Pipeotter';
   if (!run) return;
@@ -469,7 +504,7 @@ let formShape = '';
 let formKey = '';
 let fields = [];
 
-function viewKey() { return view.runId ? 'run ' + view.runId : 'pipeline ' + view.pipeline; }
+function viewKey() { return view.runId ? 'run ' + view.runId : 'pipeline ' + view.pipeline + (view.pipeline === DRAFT ? draftCount : ''); }
 function formValues() {
   return Object.fromEntries(fields.map((field) => [field.name, field.box.value]));
 }
@@ -594,12 +629,13 @@ function showDetails(open) {
 
 function drawDetails(run, pipeline) {
   const shown = run ? run.definition : pipeline;
-  const index = shown.steps.findIndex((step) => step.id === view.picked);
+  const isDraft = !run && view.pipeline === DRAFT;
+  const index = isDraft ? -1 : shown.steps.findIndex((step) => step.id === view.picked);
   const definition = shown.steps[index];
-  const isForm = !run && [NEW_STEP, SETTINGS, AGENT].includes(view.picked);
+  const isForm = isDraft ? Boolean(view.picked) : !run && [NEW_STEP, SETTINGS, AGENT].includes(view.picked);
   if (view.picked !== INPUT && view.picked !== RESULT && !definition && !isForm) view.picked = '';
-  const isInput = view.picked === INPUT;
-  const isResult = view.picked === RESULT;
+  const isInput = !isDraft && view.picked === INPUT;
+  const isResult = !isDraft && view.picked === RESULT;
   showDetails(Boolean(view.picked));
 
   let head = ['', '', 'spark'];
@@ -608,6 +644,7 @@ function drawDetails(run, pipeline) {
   if (definition) head = [definition.id, 'Step ' + (index + 1) + ' of ' + shown.steps.length + ', by ' + (definition.agent || 'you'), stepIcon(definition)];
   if (view.picked === NEW_STEP) head = ['New step', 'In ' + view.pipeline, 'spark'];
   if (view.picked === SETTINGS) head = ['Settings', 'Of ' + view.pipeline, 'list'];
+  if (isDraft) head = ['Read the draft', draft.costUsd ? 'By Claude, ' + money(draft.costUsd) : 'An example', 'eye'];
   if (view.picked === AGENT) head = [view.skill || view.agent || 'New agent', view.skill ? 'A skill of ' + view.agent : 'Agent', view.skill ? 'book' : 'chat'];
   setText($('insp-title'), head[0]);
   setText($('insp-about'), head[1]);
@@ -619,7 +656,8 @@ function drawDetails(run, pipeline) {
   $('form').hidden = !isInput || !pipeline;
   drawGiven(isInput && !pipeline ? run : null);
   drawAsk(run);
-  drawEditor(isForm || (!run && definition) ? view.picked : '');
+  drawEditor(isDraft && view.picked ? DRAFT : isForm || (!run && definition) ? view.picked : '');
+  if (isDraft && view.picked !== view.revealed && editor) { view.revealed = view.picked; editor.reveal(view.picked); }
   drawPanel(run, run ? definition : undefined);
   drawTrouble(isResult ? run : null);
   $('result').hidden = !isResult;
@@ -870,7 +908,7 @@ function explainEdit(result) {
   if (error === 'undo_gone') return 'This can no longer be undone.';
   if (!Array.isArray(problems) || !problems.length) return explain(result);
   return problems.map((problem) => {
-    const text = problem.replace('pipelines/' + view.pipeline + '.yaml: ', '');
+    const text = problem.replace('pipelines/' + (view.pipeline === DRAFT ? draft.values.name : view.pipeline) + '.yaml: ', '');
     return text.charAt(0).toUpperCase() + text.slice(1) + '.';
   }).join('\n');
 }
@@ -946,6 +984,15 @@ function makeEditor(target) {
   const name = view.pipeline;
   const common = { pipeline: name, project: () => project, onInput: schedule };
   const change = (body, done) => sendEdit(pipelinePath(name, '/change'), { version: project.versions[name], change: body }, done);
+  if (target === DRAFT) {
+    return draftForm({
+      draft: draft.values,
+      onInput: () => { keepDraft(); schedule(); },
+      save: saveDraft,
+      again: (notes) => askDraft({ text: draft.job, previous: draft.values, notes: notes }),
+      discard: () => { setDraft(null); goFirst(); },
+    });
+  }
   if (target === AGENT) {
     return agentForm({
       ...common, agent: view.agent, skill: view.skill, send: sendEdit, open: editAgent,
@@ -970,7 +1017,7 @@ function makeEditor(target) {
 function drawEditor(target) {
   $('editor').hidden = !target;
   if (!target) { editor = null; return; }
-  const key = JSON.stringify([view.pipeline, target, target === AGENT && [view.agent, view.skill], target === NEW_STEP && view.after]);
+  const key = JSON.stringify([view.pipeline, target === DRAFT && draftCount, target, target === AGENT && [view.agent, view.skill], target === NEW_STEP && view.after]);
   if (!editor || editor.id !== key) {
     editor = makeEditor(target);
     editor.id = key;
@@ -987,15 +1034,77 @@ function drawBroken() {
   setText($('broken'), problems.length ? 'A changed file has a problem, so the last working version is used. ' + problems[0] + more : '');
 }
 
+// ---------- drafts ----------
+/** A draft was paid for, so a reload must not lose it. */
+function keepDraft() {
+  try {
+    if (draft) sessionStorage.setItem('draft', JSON.stringify(draft));
+    else sessionStorage.removeItem('draft');
+  } catch (err) { /* The browser keeps nothing; the draft is still here. */ }
+}
+function setDraft(next) {
+  draft = next;
+  draftCount += 1;
+  keepDraft();
+}
+
+let drafting = null;
+/** Get a draft and show it. Gives what went wrong, or nothing. */
+async function askDraft(body) {
+  if (drafting) return 'Claude is already writing another draft.';
+  const mine = new AbortController();
+  drafting = mine;
+  const paid = body.example === undefined;
+  if (paid) {
+    $('new-stop').hidden = false;
+    setText($('new-status'), 'Claude is writing a draft…');
+  }
+  const result = await post('/api/drafts', body, mine.signal);
+  drafting = null;
+  without($('new-stop'), () => { $('new-stop').hidden = true; });
+  setText($('new-status'), '');
+  if (mine.signal.aborted) return 'Stopped.';
+  if (!result.ok) return explain(result);
+  setDraft({ values: result.data.draft, costUsd: result.data.costUsd, job: body.text || result.data.draft.description });
+  if (!$('new-pipeline').hidden) toggleNew(false);
+  if (view.pipeline === DRAFT) show(newView(DRAFT, ''));
+  else go('draft');
+  $('title').focus({ preventScroll: true });
+  return '';
+}
+
+async function openExample(name) {
+  $('new-error').textContent = await askDraft({ example: name });
+}
+
+async function saveDraft() {
+  const result = await sendEdit('/api/drafts/save', { draft: draft.values }, () => setDraft(null));
+  if (!result.ok) return result.text;
+  go('pipeline=' + encodeURIComponent(result.name));
+  return '';
+}
+
+$('new-draft').addEventListener('click', () => once($('new-draft'), async () => {
+  const text = $('new-job').value.trim();
+  $('new-error').textContent = '';
+  if (!text) { $('new-error').textContent = 'Write what it should do first.'; $('new-job').focus(); return; }
+  const problem = await askDraft({ text: text });
+  $('new-error').textContent = problem;
+  if (!problem) $('new-job').value = '';
+}));
+$('new-stop').addEventListener('click', () => { if (drafting) drafting.abort(); });
+$('open-draft').addEventListener('click', () => go('draft'));
+$('read-draft').addEventListener('click', () => pick(DRAFT));
+
 function toggleNew(open) {
   $('new-pipeline').hidden = !open;
   $('add-pipeline').hidden = open;
   $('add-pipeline').setAttribute('aria-expanded', String(open));
   $('new-error').textContent = '';
-  (open ? $('new-name') : $('add-pipeline')).focus();
+  (open ? $('new-job') : $('add-pipeline')).focus();
 }
 $('add-pipeline').addEventListener('click', () => toggleNew(true));
-$('new-cancel').addEventListener('click', () => toggleNew(false));
+$('new-cancel').addEventListener('click', () => { if (drafting) drafting.abort(); toggleNew(false); });
 $('new-pipeline').addEventListener('submit', (ev) => {
   ev.preventDefault();
   once($('new-create'), async () => {
@@ -1106,6 +1215,7 @@ function makeSetup(definition) {
   if (definition.beside) extras.push('Runs at the same time as the step before it.');
   if (definition.mayAsk) extras.push('May ask you for what is missing.');
   if (definition.backTo) extras.push('Sends work back to ' + definition.backTo + (definition.kind === 'check' ? ', up to ' + (definition.tries || 1) + (definition.tries > 1 ? ' times.' : ' time.') : ' when you say so.'));
+  if (agent && agent.web) extras.push('The agent may search the web and open pages.');
   if (extras.length) nodes.push(part('How it runs', el('p', 'text', extras.join(' '))));
   if (definition.files.length) nodes.push(part('Gets the files of', el('p', 'text', definition.files.join(', '))));
   if (agent) {
@@ -1542,6 +1652,7 @@ $('zoom-in').addEventListener('click', () => canvas.zoomBy(0.12));
 $('zoom-out').addEventListener('click', () => canvas.zoomBy(-0.12));
 $('zoom-fit').addEventListener('click', () => canvas.zoomBy(0));
 window.addEventListener('hashchange', route);
+try { draft = JSON.parse(sessionStorage.getItem('draft')); } catch (err) { /* None was kept. */ }
 const start = readHash();
 view = newView(start.pipeline || '', start.run || '');
 connect();

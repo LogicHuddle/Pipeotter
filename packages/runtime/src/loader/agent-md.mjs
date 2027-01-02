@@ -74,9 +74,10 @@ export async function loadAgentMd(dir, from = disk) {
         checker: brainsIn.checker ?? DEFAULT_BRAINS.checker,
         fast: brainsIn.fast ?? DEFAULT_BRAINS.fast,
       },
+      ...(data.web === true && { web: true }),
     },
     identity: String(parsed.content ?? '').trim(),
     version: versionOf(raw),
-    problems: [],
+    problems: data.web === undefined || typeof data.web === 'boolean' ? [] : ['AGENT.md: web must be true or false'],
   };
 }

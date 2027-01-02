@@ -68,6 +68,7 @@ export async function freeform(opts) {
   const skill = opts.skill;
   const task = opts.task;
   const makerSystem = buildSystem({
+    web: opts.agent.meta?.web,
     identity,
     skill: { name: skill.name, body: skill.body },
     tools,

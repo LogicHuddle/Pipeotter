@@ -196,6 +196,7 @@ test('serves the page and describes the project', async (t) => {
     about: '# Who you are\nYou are writer.',
     version: body.agents[1].version,
     model: 'claude-code/sonnet',
+    web: false,
     skills: [],
     workflows: [],
   });

@@ -6,6 +6,8 @@ import express from 'express';
 import { z } from 'zod';
 import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
+import { DRAFT } from './draft.mjs';
+import { EXAMPLES } from './examples.mjs';
 import { KINDS } from './load.mjs';
 
 const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
@@ -24,6 +26,7 @@ const RUNNER_ERRORS = {
 const EDIT_ERRORS = {
   not_valid: 400, unknown_pipeline: 404, unknown_agent: 404, unknown_skill: 404,
   file_changed: 409, name_taken: 409, edit_by_hand: 409, not_writable: 409, undo_gone: 409, stopping: 503,
+  draft_busy: 409, draft_stopped: 409, draft_failed: 502,
 };
 
 /** @param {unknown} value */
@@ -43,6 +46,7 @@ function describe(project, live) {
       about: agent.identity,
       version: agent.version,
       model: String(agent.meta.brains.maker),
+      web: agent.meta.web === true,
       skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
@@ -50,10 +54,12 @@ function describe(project, live) {
     versions: Object.fromEntries([...project.pipelines.keys()].map((name) => [name, project.sources.get(name)?.version])),
     problems: live.problems,
     undo: live.newest,
+    examples: EXAMPLES.map(({ name, description }) => ({ name, description })),
   };
 }
 
 const text = z.string();
+const WEB = z.boolean().optional();
 const CHANGE = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('info'),
@@ -90,10 +96,20 @@ const CHANGE = z.discriminatedUnion('type', [
  * @returns {import('./edit-text.mjs').Change}
  */
 function readChange(value) {
-  const read = CHANGE.safeParse(value);
-  if (read.success) return /** @type {*} */ (read.data);
+  return readAs(CHANGE, 'change', value);
+}
+
+/**
+ * @param {import('zod').ZodType} schema
+ * @param {string} name
+ * @param {unknown} value
+ * @returns {any}
+ */
+function readAs(schema, name, value) {
+  const read = schema.safeParse(value);
+  if (read.success) return read.data;
   const [issue] = read.error.issues;
-  throw Object.assign(new Error(`change.${issue.path.join('.')}: ${issue.message}`), { code: 'not_valid' });
+  throw Object.assign(new Error(`${[name, ...issue.path].join('.')}: ${issue.message}`), { code: 'not_valid' });
 }
 
 /** @param {import('express').Response} res */
@@ -108,13 +124,14 @@ function sendExpired(res) {
  * @param {object} options
  * @param {import('./load.mjs').Project} options.project
  * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} options.live
+ * @param {ReturnType<typeof import('./draft.mjs').createDrafter>} options.drafter
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, live, agents, runner, pulse, log }) {
+export function createProjectServer({ project, live, drafter, agents, runner, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -229,13 +246,13 @@ export function createProjectServer({ project, live, agents, runner, pulse, log 
 
   app.post('/api/agents', async (req, res) => {
     const [name, text] = texts(req, 'name', 'text');
-    await live.addAgent(name, text);
+    await live.addAgent(name, text, readAs(WEB, 'web', req.body.web));
     sendEdited(res);
   });
 
   app.post('/api/agents/:name/text', async (req, res) => {
     const [version, text] = texts(req, 'version', 'text');
-    await live.changeText(req.params.name, null, version, text);
+    await live.changeText(req.params.name, null, version, text, readAs(WEB, 'web', req.body.web));
     sendEdited(res);
   });
 
@@ -243,6 +260,38 @@ export function createProjectServer({ project, live, agents, runner, pulse, log 
     const [version, text] = texts(req, 'version', 'text');
     await live.changeText(req.params.name, req.params.skill, version, text);
     sendEdited(res);
+  });
+
+  // Costs money, except for an example. Saves nothing.
+  app.post('/api/drafts', async (req, res) => {
+    const { example, previous, notes } = req.body ?? {};
+    if (example !== undefined) {
+      const found = EXAMPLES.find(({ name }) => name === example);
+      if (!found) {
+        sendError(res, 404, 'unknown_example', `unknown example: ${example}`);
+        return;
+      }
+      res.status(200).json({ draft: drafter.fit(found), costUsd: 0 });
+      return;
+    }
+    const [job] = texts(req, 'text');
+    if (job.trim() === '' || (notes !== undefined && typeof notes !== 'string')) {
+      sendError(res, 400, 'invalid_body', 'text must say what the pipeline is for');
+      return;
+    }
+    // Nobody waits for it any more once the page has gone.
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const made = await drafter.ask(
+      { text: job, previous: previous === undefined ? undefined : readAs(DRAFT, 'previous', previous), notes },
+      gone.signal,
+    );
+    res.status(200).json(made);
+  });
+
+  app.post('/api/drafts/save', async (req, res) => {
+    const made = await live.addDraft(readAs(DRAFT, 'draft', req.body?.draft));
+    sendEdited(res, { name: made.name });
   });
 
   app.post('/api/edits/:id/undo', async (req, res) => {
