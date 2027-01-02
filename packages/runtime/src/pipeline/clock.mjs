@@ -1,7 +1,120 @@
-import { Cron as DefaultCron } from 'croner';
+import { Cron } from 'croner';
 
+const MINUTE = 60_000;
 /** A start that is later than this is a missed time: nobody expects it any more. */
-const LATE_MS = 60_000;
+const LATE_MS = MINUTE;
+/** How long to wait at most before looking at the time again, as it can jump while a timer waits. */
+const LOOK_MS = 30_000;
+
+/**
+ * What a clock knows of the time. Tests give their own.
+ * @typedef {{ now: () => number, setTimeout: (run: () => void, ms: number) => any, clearTimeout: (timer: any) => void }} Time
+ */
+
+/** @type {Time} */
+const REAL_TIME = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (timer) => clearTimeout(timer) };
+
+/**
+ * The first time of a cron after this one. Of two equal local times, when
+ * summer time ends, it knows only one.
+ * @param {Cron} cron
+ * @param {number} after
+ * @returns {number | null} Null if it never comes.
+ */
+export function nextTime(cron, after) {
+  try {
+    // In the hour that comes twice, croner can answer with a time of the first one. It is past it a little later.
+    for (let from = after; from < after + 24 * 60 * MINUTE; from += MINUTE) {
+      const next = cron.nextRun(new Date(from))?.getTime();
+      if (next === undefined) return null;
+      if (next > after) return next;
+    }
+  } catch {
+    // It looks for some days that never come until the stack is full.
+  }
+  return null;
+}
+
+/**
+ * The newest time of a cron that is not after `now`, from `due` on.
+ * @param {Cron} cron
+ * @param {number} due Itself a time of the cron, and not after `now`.
+ * @param {number} now
+ */
+function newestTime(cron, due, now) {
+  let newest = due;
+  // Backwards in growing steps, as there can be very many times since `due`.
+  for (let back = LATE_MS; now - back > due; back *= 2) {
+    const found = nextTime(cron, now - back);
+    if (found === null || found > now) continue;
+    newest = found;
+    break;
+  }
+  for (;;) {
+    const next = nextTime(cron, newest);
+    if (next === null || next > now) return newest;
+    newest = next;
+  }
+}
+
+/**
+ * Calls back at the times of a cron. After a sleep, or when the clock was set
+ * forward, only for the newest of the times that have passed.
+ * @param {Cron} cron Used only to work out times.
+ * @param {(due: number) => void} onTime
+ * @param {Time} time
+ */
+function createTimer(cron, onTime, time) {
+  let seen = time.now();
+  let handled = -Infinity;
+  let due = nextTime(cron, seen);
+  /** @type {any} */
+  let timer;
+  let stopped = false;
+  wait();
+
+  function wait() {
+    if (due !== null && !stopped) timer = time.setTimeout(look, Math.min(Math.max(due - time.now(), 0), LOOK_MS));
+  }
+
+  function look() {
+    if (stopped) return;
+    const now = time.now();
+    if (now < seen && due !== null) {
+      // The clock was set back, so another time may come before `due`.
+      due = Math.min(due, nextTime(cron, Math.max(now, handled)) ?? due);
+    }
+    seen = now;
+    if (due === null || due > now) {
+      wait();
+      return;
+    }
+    handled = newestTime(cron, due, now);
+    due = nextTime(cron, handled);
+    wait();
+    onTime(handled);
+  }
+
+  return {
+    due: () => due,
+    stop() {
+      stopped = true;
+      time.clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Nobody would catch an error inside a timer, and it would end the process.
+ * @param {() => void} act
+ */
+function quietly(act) {
+  try {
+    act();
+  } catch {
+    // The times after it matter more than what was to be told.
+  }
+}
 
 /**
  * @typedef {Object} ScheduleState
@@ -20,11 +133,11 @@ const LATE_MS = 60_000;
  * @param {import('./store.mjs').PipelineStore} options.store
  * @param {() => void} options.onChange Called when the state of a schedule is another one.
  * @param {import('../store/runs.mjs').Logger} [options.log]
- * @param {typeof DefaultCron} [options.Cron]
+ * @param {Time} [options.time]
  */
-export function createProjectClock({ project, runner, store, onChange, log, Cron = DefaultCron }) {
+export function createProjectClock({ project, runner, store, onChange, log, time = REAL_TIME }) {
   const paused = new Set(store.pausedSchedules());
-  /** @type {Map<string, { times: string, crons: InstanceType<typeof DefaultCron>[] }>} By pipeline; only those that are on. */
+  /** @type {Map<string, { times: string, all: ReturnType<typeof createTimer>[] }>} By pipeline; only those that are on. */
   const timers = new Map();
   /** @type {Map<string, { at: string, reason: string }>} */
   const skipped = new Map();
@@ -34,20 +147,19 @@ export function createProjectClock({ project, runner, store, onChange, log, Cron
 
   /**
    * @param {string} name
-   * @param {Date} due
+   * @param {number} due
    * @returns {string | null} Why no run may start now.
    */
   function obstacle(name, due) {
-    // Timers stand still while the computer sleeps, and fire after it.
-    if (Date.now() - due.getTime() > LATE_MS) return 'the computer was asleep or too busy';
-    if (started.get(name) === due.getTime()) return 'another time in the same minute started a run';
+    if (time.now() - due > LATE_MS) return 'the computer was asleep or too busy';
+    if (started.get(name) === due) return 'another time in the same minute started a run';
     return store.scheduledRunOpen(name) ? 'the last scheduled run was not finished' : null;
   }
 
   /**
    * Never throws, as nobody would catch it.
    * @param {string} name
-   * @param {Date} due
+   * @param {number} due
    * @param {Record<string, string>} input
    */
   function startRun(name, due, input) {
@@ -58,22 +170,24 @@ export function createProjectClock({ project, runner, store, onChange, log, Cron
       if (reason === null) {
         const pipeline = /** @type {import('./load.mjs').Pipeline} */ (project.pipelines.get(name));
         runner.submit(pipeline, input, { startedBy: 'schedule' });
-        started.set(name, due.getTime());
+        started.set(name, due);
         skipped.delete(name);
       }
     } catch (err) {
       reason = `the run could not start: ${err instanceof Error ? err.message : String(err)}`;
     }
     if (reason !== null) {
-      skipped.set(name, { at: due.toISOString(), reason });
-      log?.warn?.('no scheduled run started', { pipeline: name, due: due.toISOString(), reason });
+      const at = new Date(due).toISOString();
+      const fields = { pipeline: name, due: at, reason };
+      skipped.set(name, { at, reason });
+      quietly(() => log?.warn?.('no scheduled run started', fields));
     }
-    onChange();
+    quietly(onChange);
   }
 
   /** @param {string} name */
   function turnOff(name) {
-    for (const cron of timers.get(name)?.crons ?? []) cron.stop();
+    for (const timer of timers.get(name)?.all ?? []) timer.stop();
     timers.delete(name);
   }
 
@@ -92,16 +206,10 @@ export function createProjectClock({ project, runner, store, onChange, log, Cron
     turnOff(name);
     const own = {
       times,
-      crons: schedule.map(({ cron, timezone, input }) => {
-        const job = new Cron(cron, { timezone }, () => {
-          const now = due;
-          due = job.nextRun();
-          if (now && timers.get(name) === own) startRun(name, now, input);
-        });
-        // Kept, because a timer does not say for which time it fires.
-        let due = job.nextRun();
-        return job;
-      }),
+      all: schedule.map(({ cron, timezone, input }) =>
+        createTimer(new Cron(cron, { timezone, paused: true }), (due) => {
+          if (timers.get(name) === own) startRun(name, due, input);
+        }, time)),
     };
     timers.set(name, own);
   }
@@ -117,7 +225,7 @@ export function createProjectClock({ project, runner, store, onChange, log, Cron
      * @returns {ScheduleState}
      */
     state(name) {
-      const times = (timers.get(name)?.crons ?? []).flatMap((cron) => cron.nextRun()?.getTime() ?? []);
+      const times = (timers.get(name)?.all ?? []).flatMap((timer) => timer.due() ?? []);
       return {
         next: times.length > 0 ? new Date(Math.min(...times)).toISOString() : null,
         paused: paused.has(name),

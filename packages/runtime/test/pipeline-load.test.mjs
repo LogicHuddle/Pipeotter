@@ -656,6 +656,8 @@ for (const [name, schedule, problem] of [
   ['a nickname', ` [{ cron: "@daily", ${INPUT} }]`, `schedule 1: cron "@daily" ${FIVE}`],
   ['a wrong cron', ` [{ cron: "0 25 * * *", ${INPUT} }]`, 'schedule 1: cron "0 25 * * *" is not a valid time'],
   ['a day that never comes', ` [{ cron: "0 9 30 2 *", ${INPUT} }]`, 'schedule 1: cron "0 9 30 2 *" never comes'],
+  ['days that never come', ` [{ cron: "0 9 31 2,4,6 *", ${INPUT} }]`, 'schedule 1: cron "0 9 31 2,4,6 *" never comes'],
+  ['a question mark', ` [{ cron: "0 9 ? * 1", ${INPUT} }]`, 'schedule 1: cron "0 9 ? * 1" is not a valid time'],
   ...['Asia/Nowhere', '+05:30', 'IST', '', '5'].map((zone) =>
     /** @type {const} */ ([`the time zone "${zone}"`, ` [{ ${TIME}, timezone: "${zone}", ${INPUT} }]`, `schedule 1: timezone "${zone}" ${ZONE}`])),
   ['no input', ` [{ ${TIME} }]`, 'schedule 1: input "topic" must be text'],

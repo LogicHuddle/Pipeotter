@@ -674,9 +674,12 @@ test('a single agent takes Ctrl+C at the prompt for no, as before', async (t) =>
 });
 
 test('start has the schedules on, run does not', async (t) => {
-  // Says so for every timer, instead of starting it.
-  const spy = `import { Cron } from 'croner';
-Cron.prototype.schedule = function () { console.error('timer ' + this.getPattern()); return this; };
+  // Says so for every timer of a schedule.
+  const spy = `const { setTimeout } = globalThis;
+globalThis.setTimeout = (...args) => {
+  if (new Error().stack.includes('pipeline/clock.mjs')) console.error('schedule is on');
+  return setTimeout(...args);
+};
 export default { port: 0 };
 `;
   const dir = await project({
@@ -685,7 +688,7 @@ export default { port: 0 };
   });
   const run = await runPipeline(t, dir, 'careless');
   assert.equal(run.code, 0, run.stderr);
-  assert.doesNotMatch(run.stderr, /timer/);
+  assert.doesNotMatch(run.stderr, /schedule is on/);
   const app = await launch(t, ['start', '--dir', dir]);
-  await app.saw('timer 0 9 * * *');
+  await app.saw('schedule is on');
 });

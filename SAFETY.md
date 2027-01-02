@@ -65,12 +65,12 @@
    A run keeps the list that its pipeline had when it started, also over a
    restart. When you give an ended run the steps its pipeline has now, it may
    use only the tools that are on both lists. A copy that you make of a pipeline
-   on the page starts without `allow` and `schedule`. Nothing sent with a run, and no text of
-   an agent, can add to it. If Pipeotter cannot tell which pipeline run a tool
-   is used for, it asks you. Pre-approved sign-offs are recorded as `signoff`
-   events with `preapproved: true`. `pipeotter validate` reports a name that no
-   step can use or that never asks, and warns when an allowed tool runs
-   commands.
+   on the page starts without `allow` and `schedule`. Nothing sent with a run,
+   and no text of an agent, can add to it. If Pipeotter cannot tell which
+   pipeline run a tool is used for, it asks you. Pre-approved sign-offs are
+   recorded as `signoff` events with `preapproved: true`. `pipeotter validate`
+   reports a name that no step can use or that never asks, and warns when an
+   allowed tool runs commands.
 
    Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`, `with two questions open, an answer only counts for its own`, `a tool that the pipeline allows runs without waiting, from a workflow`, `a tool that the pipeline allows runs without waiting, from a skill`, `a pipeline run asks when the tool is not allowed or nobody can tell`, `only runs of a pipeline use what it allows`, `lockdown and a deny policy beat what a pipeline allows`, `only the current agent run of an unfinished pipeline run is allowed anything`, `a run uses the tools its pipeline allows without waiting`, `a step that runs again after a retry or a send-back still uses an allowed tool without waiting`, `a pipeline uses the tools in allow without asking, and nothing sent can add to them`, `after a restart an allowed tool goes on without asking, before the runner is there`, `a run keeps the allow list it started with, also over a restart`, `an allowed tool that runs commands warns`, `allow covers the tools of that name of every agent in the pipeline`, `an ended run that takes over its pipeline may only use what both lists allow`, `a copied pipeline asks before every tool again`
 

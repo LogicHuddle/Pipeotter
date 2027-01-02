@@ -6,6 +6,7 @@ import { isCollection, parseDocument, visit } from 'yaml';
 import { disk, versionOf } from '../loader/disk.mjs';
 import { loadAgent, rereadAgent } from '../loader/index.mjs';
 import { asksForSignoff, isValidSchedule, preapprovedWarning, toolsUsedBy, validateAgent } from '../loader/validate.mjs';
+import { nextTime } from './clock.mjs';
 import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
@@ -66,7 +67,7 @@ const MAX_ACTIVE = { default: 3, highest: 20 };
  * @property {Map<string, { file: string, version: string }>} sources The file of each
  *   pipeline, from the project folder, and the state in which it was read.
  * @property {Set<string>} resting Those of `pipelines` that are no longer like this in the files,
- *   or whose agent is not, and could not be taken in. Empty after loading.
+ *   or that use an agent of which this is true, and could not be taken in. Empty after loading.
  * @property {string[]} problems
  * @property {string[]} warnings
  */
@@ -550,8 +551,9 @@ function isTimeZone(zone) {
 function checkCron(cron, report) {
   if (typeof cron !== 'string' || !isText(cron)) report('needs a cron time, such as "0 9 * * 1-5"');
   else if (cron.trim().split(/\s+/).length !== 5) report(`cron "${cron}" must have five parts: minute, hour, day, month and weekday`);
-  else if (!isValidSchedule(cron)) report(`cron "${cron}" is not a valid time`);
-  else if (!new Cron(cron, { paused: true }).nextRun()) report(`cron "${cron}" never comes`);
+  // To croner a question mark is the time at which it reads it.
+  else if (cron.includes('?') || !isValidSchedule(cron)) report(`cron "${cron}" is not a valid time`);
+  else if (nextTime(new Cron(cron, { paused: true }), Date.now()) === null) report(`cron "${cron}" never comes`);
 }
 
 /**

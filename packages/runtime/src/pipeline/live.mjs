@@ -98,12 +98,14 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     return loadProject(project.dir, { env, from, running });
   }
 
+  /** The versions of its texts. @param {import('../loader/index.mjs').Agent | undefined} agent */
+  function stampAgent(agent) {
+    return JSON.stringify(agent && [agent.version, [...agent.skills].map(([name, skill]) => [name, skill.version])]);
+  }
+
   /** @param {Project} state */
   function stamp({ sources, agents: known }) {
-    return JSON.stringify([
-      [...sources],
-      [...known].map(([name, agent]) => [name, agent.version, [...agent.skills.values()].map((skill) => skill.version)]),
-    ]);
+    return JSON.stringify([[...sources], [...known].map(([name, agent]) => [name, stampAgent(agent)])]);
   }
 
   /** @param {Project} next Without problems. */
@@ -120,14 +122,16 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
   }
 
   /**
-   * The pipelines that run on as they were, although their file or an agent of theirs is not right.
+   * The pipelines that are not as the files say: their own file or an agent of theirs is broken, or
+   * was changed and not taken in.
    * @param {Project} next
    */
   function outOfStep(next) {
     const names = [...project.pipelines].filter(([name, { steps }]) =>
       next.sources.get(name)?.version !== project.sources.get(name)?.version
       || !next.pipelines.has(name)
-      || steps.some(({ agent }) => next.problems.some((problem) => problem.startsWith(`agents/${agent}: `))));
+      || steps.some(({ agent }) => stampAgent(next.agents.get(agent)) !== stampAgent(project.agents.get(agent))
+        || next.problems.some((problem) => problem.startsWith(`agents/${agent}: `))));
     return new Set(names.map(([name]) => name));
   }
 

@@ -35,7 +35,7 @@ const MAX_QUEUE = 10_000;
  * @param {boolean} [options.requireIdle] Refuse a project with unfinished pipeline
  *   runs, which would otherwise be taken up again.
  * @param {boolean} [options.schedules] False starts no run by itself, whatever the pipelines say.
- * @param {typeof import('croner').Cron} [options.Cron] Cron class for the schedules; tests pass a fake to fire times by hand.
+ * @param {import('./clock.mjs').Time} [options.time] The time for the schedules; tests pass one that they move by hand.
  * @returns {Promise<{ url: string | null, app: import('express').Express, project: import('./load.mjs').Project, runner: ReturnType<typeof createPipelineRunner>, reload: () => Promise<void>, stop: () => Promise<void> }>}
  */
 export async function startProject({
@@ -46,7 +46,7 @@ export async function startProject({
   env = process.env,
   requireIdle = false,
   schedules = true,
-  Cron,
+  time,
 } = {}) {
   const project = await loadProject(dir, { env });
   if (project.problems.length > 0) throw new AgentInvalid(project.problems);
@@ -162,7 +162,7 @@ export async function startProject({
     runner.on('event', (event) => pulse.send({ type: 'step', ...event }));
 
     const tellPage = () => pulse.send({ type: 'project' });
-    const projectClock = createProjectClock({ project, runner, store, onChange: tellPage, log, Cron });
+    const projectClock = createProjectClock({ project, runner, store, onChange: tellPage, log, time });
     clock = projectClock;
     const onChange = () => {
       projectClock.update();

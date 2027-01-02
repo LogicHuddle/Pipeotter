@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { tempDir } from '@pipeotter/testing';
 import { startProject } from '../src/index.mjs';
+import { fakeTime } from './fixtures/fake-time.mjs';
 
 const agentFile = (name, text = `You are ${name}.`) => `---
 format: 1
@@ -24,7 +25,7 @@ steps:
 `;
 const SKILL = '---\nname: hook\ndescription: Strong openings\n---\nStart with a question.\n';
 
-async function open(t, { replies = [], files = {}, Cron } = {}) {
+async function open(t, { replies = [], files = {}, time } = {}) {
   const dir = await tempDir();
   const all = { 'agents/writer/AGENT.md': agentFile('writer'), 'agents/writer/skills/hook/SKILL.md': SKILL, 'pipelines/reel.yaml': FLOW, ...files };
   for (const [file, text] of Object.entries(all)) await put(dir, file, text);
@@ -40,7 +41,7 @@ async function open(t, { replies = [], files = {}, Cron } = {}) {
       return { text, session: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.001 } };
     },
   };
-  const project = await startProject({ dir, drivers: [brain], config: { port: 0 }, env: {}, Cron });
+  const project = await startProject({ dir, drivers: [brain], config: { port: 0 }, env: {}, time });
   t.after(() => project.stop());
   const call = async (url, body) => {
     const res = await fetch(project.url + url, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -257,27 +258,24 @@ test('a read-only file is reported, and edits at the same time do not mix', asyn
 });
 
 test('a schedule rests only while its own pipeline is broken, changed but not taken in, or gone', async (t) => {
-  const jobs = [];
-  class Cron {
-    constructor(pattern) { jobs.push(Object.assign(this, { pattern, on: true })); }
-
-    nextRun() { return new Date('2099-01-02T09:00:00.000Z'); }
-
-    stop() { this.on = false; }
-  }
+  const { time, waiting } = fakeTime('2027-01-04T00:30:00.000Z');
   const daily = (name, hour, text = 'Do it') =>
-    `name: ${name}\nsteps:\n  - id: one\n    agent: ${name}\n    ask: ${text}\nschedule: [{ cron: "0 ${hour} * * *" }]\n`;
+    `name: ${name}\nsteps:\n  - id: one\n    agent: ${name}\n    ask: ${text}\nschedule: [{ cron: "0 ${hour} * * *", timezone: UTC }]\n`;
   const files = { 'agents/a/AGENT.md': agentFile('a'), 'agents/b/AGENT.md': agentFile('b'), 'pipelines/a.yaml': daily('a', 1), 'pipelines/b.yaml': daily('b', 2) };
-  const { dir, project, now, call } = await open(t, { files, Cron });
-  const hours = () => jobs.filter((job) => job.on).map((job) => job.pattern.split(' ')[1]).sort();
+  const { dir, project, now, call } = await open(t, { files, time });
+  /** The hours of the next times, by which a schedule is known here. */
+  const hours = async () => {
+    const on = (await now()).pipelines.flatMap(({ schedule }) => schedule?.next ?? []);
+    assert.equal(waiting().length, on.length);
+    return on.map((next) => String(Number(next.slice(11, 13)))).sort();
+  };
   const after = async (file, text) => {
     if (text === null) await fs.rm(path.join(dir, file));
     else await put(dir, file, text);
     await project.reload();
     return hours();
   };
-  assert.deepEqual(hours(), ['1', '2']);
-  const [first] = jobs;
+  assert.deepEqual(await hours(), ['1', '2']);
 
   assert.deepEqual(await after('pipelines/a.yaml', 'name: a\n'), ['2']);
   const { pipelines } = await now();
@@ -286,19 +284,27 @@ test('a schedule rests only while its own pipeline is broken, changed but not ta
   assert.deepEqual(await after('pipelines/b.yaml', daily('b', 3)), []);
   assert.deepEqual(await after('pipelines/a.yaml', daily('a', 1)), ['1', '3']);
 
-  const made = jobs.length;
+  const timers = waiting();
   assert.deepEqual(await after('pipelines/a.yaml', daily('a', 1, 'Do more')), ['1', '3']);
-  assert.equal(jobs.length, made, 'the same times keep their timers');
-  assert.equal(first.on, false);
+  assert.deepEqual(waiting(), timers, 'the same times keep their timers');
 
   assert.deepEqual(await after('agents/a/AGENT.md', 'no settings'), ['3'], 'its agent is broken');
   assert.deepEqual(await after('agents/a/AGENT.md', agentFile('a')), ['1', '3']);
+
+  // The new text of an agent is not taken in either while `a` is broken.
+  assert.deepEqual(await after('pipelines/a.yaml', 'name: a\n'), ['3']);
+  assert.deepEqual(await after('agents/b/AGENT.md', agentFile('b', 'You are careful.')), []);
+  assert.deepEqual(await after('agents/b/AGENT.md', agentFile('b')), ['3']);
+  await put(dir, 'agents/b/skills/hook/SKILL.md', SKILL);
+  assert.deepEqual(await after('agents/b/AGENT.md', agentFile('b')), [], 'a new skill');
+  await fs.rm(path.join(dir, 'agents/b/skills'), { recursive: true });
+  assert.deepEqual(await after('pipelines/a.yaml', daily('a', 1)), ['1', '3']);
   assert.deepEqual(await after('pipelines/a.yaml', null), ['3']);
 
   const removed = await call('/api/pipelines/b/delete', { version: (await now()).versions.b });
-  assert.deepEqual(hours(), []);
+  assert.deepEqual(await hours(), []);
   await call(`/api/edits/${removed.body.project.undo.id}/undo`, {});
-  assert.deepEqual(hours(), ['3']);
+  assert.deepEqual(await hours(), ['3']);
   await call('/api/pipelines', { copyOf: 'b' });
-  assert.deepEqual(hours(), ['3'], 'a copy has no schedule');
+  assert.deepEqual(await hours(), ['3'], 'a copy has no schedule');
 });
