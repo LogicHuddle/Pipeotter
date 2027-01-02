@@ -77,14 +77,12 @@ export async function newPipelineWithClaude({ dir, name }) {
     return 1;
   }
 
-  if ((await validateCommand(dir)) !== 0) return 1;
+  const valid = (await validateCommand(dir)) === 0;
+  // Named also when the project is not valid, as the problem may be an older one.
   const made = (await pipelineNames(dir)).filter((pipeline) => !before.includes(pipeline));
-  if (made.length === 0) {
-    console.log('No new pipeline was made.');
-  } else {
-    console.log(`New pipeline${made.length > 1 ? 's' : ''}: ${made.join(', ')}`);
-    console.log('To run it, open the page with: pipeotter dev');
-  }
+  if (made.length > 0) console.log(`New pipeline${made.length > 1 ? 's' : ''}: ${made.join(', ')}`);
+  if (!valid) return 1;
+  console.log(made.length > 0 ? 'To run it, open the page with: pipeotter dev' : 'No new pipeline was made.');
   return code === 0 ? 0 : 1;
 }
 

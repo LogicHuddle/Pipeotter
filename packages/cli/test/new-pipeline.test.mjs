@@ -180,7 +180,8 @@ describe('new pipeline with Claude', { skip: process.platform === 'win32' }, () 
     const result = await newPipeline(t, await project(), [], { does: { write } });
     assert.equal(result.code, 1);
     assert.match(result.stdout, /^pipelines\/shorts\.yaml: needs at least one step$/m);
-    assert.doesNotMatch(result.stdout, /New pipeline|No new pipeline/);
+    assert.match(result.stdout, /^New pipeline: shorts$/m);
+    assert.doesNotMatch(result.stdout, /To run it|No new pipeline/);
   });
 
   test('a Claude that fails is an error, after the project is checked', async (t) => {

@@ -6,14 +6,14 @@ Help the person create one pipeline in the Pipeotter project in the current fold
 
 1. Read the existing `agents/` and `pipelines/` first. Reuse an agent when it fits.
 2. Ask one question at a time: what goes in, what comes out, what happens between. Use plain words.
-3. Show the steps as a short list and wait for a yes before writing any file.
+3. Show the steps as a short list and wait for a yes before writing any file. If an `approve` step comes before an irreversible tool, say that a run asks twice, which is safe.
 4. Use `ask` when a step only thinks and writes, `check` where a mistake would matter, and `approve` before anything is published or sent. Add a skill, tool or workflow only when a step must reach a website, a file or another program. For reading the web, `web: true` in `AGENT.md` is enough.
 5. A tool that posts, sends, pays or deletes has `reversible: false`, so a run asks for sign-off.
 6. Never ask for a password or key in the chat, and never write one in a file. Name the environment variable to set before starting Pipeotter.
-7. Write new agents first and the pipeline file last. Ask before changing an existing agent, because other pipelines may use it.
+7. Write in this order, so that an open `pipeotter dev` never restarts into a broken project: for each agent `AGENT.md`, then its tools, then the skills and workflows that use them; the pipeline file last. Write each code file complete, in one go. Ask before changing an existing agent, because other pipelines may use it.
 8. Before writing code (a tool, a workflow or `agent.config.mjs`), say that an open `pipeotter dev` restarts for it, and that a step working at that moment is paid for again.
 9. Run `npx pipeotter validate` and fix what it reports.
-10. Finish by saying what was made, that it is on the page of `npx pipeotter dev`, and that **Run** uses their Claude account. Never use `pipeotter run`, `start` or `dev` yourself. Tell them to close Claude with `/exit`.
+10. Finish by saying what was made, that it is on the page of `npx pipeotter dev`, and that **Run** uses their Claude account. Name the environment variables to set: an open `dev` must be stopped and started again from a terminal that has them. Pipeotter does not read `.env` files. Never use `pipeotter run`, `start` or `dev` yourself. Tell them to close Claude with `/exit`.
 11. Never touch `data/`, which holds their runs.
 
 # The pipeline file
@@ -146,7 +146,7 @@ name: publisher
 You send finished texts exactly as they are.
 ```
 
-A limit for one agent goes in `agents/<name>/agent.config.mjs`, such as `export default { caps: { maxCostUsd: 1 } };`. Schedules are not allowed in a project.
+A step stops after about 10 minutes. Limits for one agent go in `agents/<name>/agent.config.mjs`, such as `export default { caps: { maxCostUsd: 1, timeoutMs: 3600000 } };` to allow less money and an hour. Schedules are not allowed in a project.
 
 # Skills
 
@@ -163,7 +163,11 @@ Read the notes once. List what was done and what is blocked. If there are no not
 
 # Tools
 
-A tool is `agents/<agent>/tools/<name>/tool.mjs`: code that reaches a file, a website or a program. `reversible` is required. `run` gets `args`, `bench` (the step's folder), `sh` (runs a program, as in `sh(command, args)`) and `signal`. `sh` returns `{ code, stdout, stderr }` and does not throw when the program fails, so throw if `code` is not 0. Read keys and addresses from `process.env` inside `run`. A program started with `sh` sees only `PATH`, `HOME`, `LANG` and what you give it as `env`.
+A tool is `agents/<agent>/tools/<name>/tool.mjs`: code that reaches a file, a website or a program. `reversible` is required. `run` gets `args`, `bench` (the step's folder), `sh` (runs a program, as in `sh(command, args, { timeoutMs, env })`) and `signal`. `sh` stops a program after 2 minutes unless given `timeoutMs`. It returns `{ code, stdout, stderr }`; it does not throw on a non-zero exit, so throw if `code` is not 0, but it does throw on a timeout or a program that cannot start. Read keys and addresses from `process.env` inside `run`. A program started with `sh` sees only `PATH`, `HOME`, `LANG` and what you give it as `env`.
+
+- A string argument of a tool is refused if it is an absolute path, starts with `~/` or leads out of the step's folder, even a message such as `/standup`. `validate` cannot see this; the run fails. Take a location outside the folder from an environment variable read inside `run`, as `read-notes` does, or fix it in the code.
+- A tool result over 4,000 characters reaches a skill only as a short summary. When the full text matters, use a `workflow` step that returns the tool's result, and put its output into a later `ask`.
+- Prefer what Node has built in. Ask before installing a package in the project folder.
 
 ```js file=agents/collector/tools/read-notes/tool.mjs
 import fs from 'node:fs/promises';
@@ -208,7 +212,7 @@ export default defineTool({
 
 # Workflows
 
-A workflow is `agents/<agent>/workflows/<name>/workflow.mjs`: a fixed procedure in code. It can call only the tools in `meta.tools`. The step's `input` must fit `meta.inputSchema`. `run` gets `input`, `tool` and `decide`, which asks Claude a question: `decide({ question, context, returns })`, where `returns` is a zod schema. A skill and a workflow of one agent cannot share a name. A workflow has no schedule in a project.
+A workflow is `agents/<agent>/workflows/<name>/workflow.mjs`: a fixed procedure in code. It can call only the tools in `meta.tools`. The step's `input` must fit `meta.inputSchema`. `run` gets `input`, `tool`, `bench` (the step's folder) and `decide`, which asks Claude a question: `decide({ question, context, returns })`, where `returns` is a zod schema. A skill and a workflow of one agent cannot share a name. A workflow has no schedule in a project.
 
 ```js file=agents/publisher/workflows/post-update/workflow.mjs
 import { defineWorkflow, z } from '@pipeotter/runtime';
