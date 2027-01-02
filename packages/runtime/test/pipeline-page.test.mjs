@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { activityRuns, describeActivity, describeEvents, parseProse, roles, rounds, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
+import { activityRuns, describeActivity, describeEvents, doerModel, parseProse, roles, rounds, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -233,8 +233,25 @@ test('a check shows its verdict only while it is about the output and up to date
   assert.equal(state({ status: 'pending', runId: null, sentBack: 1, verdict: null }), 'Not started', 'an approval sent the work back');
   assert.equal(state({ status: 'failed', error: { code: 'brain_unavailable' } }), 'Failed');
   assert.equal(state({ status: 'stopped' }), 'Stopped');
-  // Runs from before verdicts were kept.
-  for (const output of ['PASS', 'FAIL']) assert.equal(state({ status: 'done', output }), 'Not started');
+});
+
+test('a finished check from before verdicts were kept says nothing about a reviewer', () => {
+  const old = (over, run = { status: 'done' }) => roles(CHECK, stepRun({ runId: 'c1', attempts: ['c1'], output: 'PASS', ...over }), AGENT, run);
+  assert.equal(old({ status: 'done' }), null);
+  assert.equal(old({ status: 'done', output: 'FAIL' }), null);
+  assert.equal(old({ status: 'done', changed: true }), null);
+  assert.equal(old({ status: 'done', verdict: null })[0].state, 'Not started', 'this version ran it');
+  assert.equal(old({ status: 'running' }, { status: 'running' })[0].state, 'Reviewing');
+  assert.equal(old({ status: 'pending', runId: null }, { status: 'running' })[0].state, 'Not started');
+});
+
+test('the doer of a skill step works with the model of the skill, its reviewer with that of the agent', () => {
+  const agent = { ...AGENT, skills: [{ name: 'hook', model: 'claude-code/haiku' }, { name: 'plain', model: 'claude-code/sonnet' }] };
+  const models = (name) => roles({ id: 'write', kind: 'skill', name, review: true }, stepRun(), agent, undefined).map((role) => role.model);
+  assert.deepEqual(models('hook'), ['haiku', 'opus']);
+  assert.deepEqual(models('plain'), ['sonnet', 'opus']);
+  assert.deepEqual(models('gone'), ['sonnet', 'opus']);
+  assert.equal(doerModel({ kind: 'ask' }, agent), 'claude-code/sonnet');
 });
 
 test('the rounds of a step come newest first, with the work that is not shown as its output', () => {

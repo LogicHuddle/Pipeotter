@@ -164,15 +164,29 @@ function oneLine(text) {
 }
 
 /**
+ * What to say about a step: its status or, in a step with a review, who works now.
+ * @param {PipelineRun['steps'][number]} step
+ * @returns {string}
+ */
+function stateOf(step) {
+  if (step.status !== 'running' || !step.reviewId) return step.status;
+  const last = step.reviews?.at(-1);
+  // The newest review is over, and the work is no longer what it was about.
+  const again = last?.reviewId === step.reviewId && last?.runId !== step.runId;
+  return again ? 'doer works again' : 'reviewer starts';
+}
+
+/**
  * Say on stderr which steps have changed since `seen`.
  * @param {PipelineRun} run
- * @param {Map<string, string>} seen Step id to the status last reported.
+ * @param {Map<string, string>} seen Step id to what was last said about it.
  */
 function reportSteps(run, seen) {
   for (const step of run.steps) {
-    if (step.status === 'pending' || seen.get(step.id) === step.status) continue;
-    seen.set(step.id, step.status);
-    console.error(`step ${step.id} (${step.agent || 'you'}) ${step.status}`);
+    const state = stateOf(step);
+    if (state === 'pending' || seen.get(step.id) === state) continue;
+    seen.set(step.id, state);
+    console.error(`step ${step.id} (${step.agent || 'you'}) ${state}`);
   }
 }
 

@@ -274,6 +274,25 @@ test('run prints the output as one JSON line, and progress on stderr', async (t)
   assert.match(result.stderr, /^step script \(writer\) running$/m);
 });
 
+test('run says when the reviewer starts and when the doer works again', async (t) => {
+  const review = 'name: reviewed\nsteps:\n  - id: script\n    agent: writer\n    ask: Write\n    review: true\n';
+  const dir = await project({ 'pipelines/reviewed.yaml': review });
+  const result = await runPipeline(t, dir, 'reviewed', {
+    replies: ['first', 'FAIL Too long', 'second', 'FAIL Too short', 'third', 'PASS Good'],
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, '"third"\n');
+  assert.deepEqual(result.stderr.match(/^step .*$/gm), [
+    'step script (writer) running',
+    'step script (writer) reviewer starts',
+    'step script (writer) doer works again',
+    'step script (writer) reviewer starts',
+    'step script (writer) doer works again',
+    'step script (writer) reviewer starts',
+    'step script (writer) done',
+  ]);
+});
+
 test('a failed step exits 1', async (t) => {
   const dir = await project();
   const result = await runPipeline(t, dir, 'reel-script', {

@@ -34,7 +34,7 @@ async function open(t, { replies = [], files = {} } = {}) {
     name: 'claude-code',
     calls,
     async ask(req) {
-      calls.push({ system: req.system, prompt: req.prompt });
+      calls.push({ system: req.system, prompt: req.prompt, model: req.model });
       const reply = left.shift();
       const text = typeof reply === 'function' ? await reply() : reply;
       return { text, session: null, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.001 } };
@@ -141,6 +141,26 @@ test('pipelines are added, copied and deleted', async (t) => {
   assert.deepEqual(body.project.pipelines.map((item) => item.name), ['post', 'reel-2']);
   await call(`/api/edits/${body.project.undo.id}/undo`, {});
   assert.equal(await read('pipelines/reel.yaml'), FLOW);
+});
+
+test('a skill is described with the model its doer uses, and a review uses the one of the agent', async (t) => {
+  const skill = (name, brains) => `---\nname: ${name}\ndescription: Writes.\n${brains}---\nWrite it.\n`;
+  const { now, call, brain } = await open(t, {
+    replies: [JSON.stringify({ thinking: '', action: 'done', tool: null, args: null, answer: 'the work' }), 'PASS'],
+    files: {
+      'agents/writer/skills/own/SKILL.md': skill('own', 'strategy: freeform\nbrains:\n  maker: claude-code/haiku\n  checker: claude-code/haiku\n'),
+      'agents/writer/skills/plain/SKILL.md': skill('plain', ''),
+      'pipelines/own.yaml': 'name: own\nsteps:\n  - id: one\n    agent: writer\n    skill: own\n    task: Write\n    review: true\n',
+    },
+  });
+  const [agent] = (await now()).agents;
+  const models = Object.fromEntries(agent.skills.map(({ name, model }) => [name, model]));
+  assert.equal(models.own, 'claude-code/haiku');
+  assert.equal(models.plain, agent.model);
+  const { body: { runId } } = await call('/api/pipelines/own/runs', { input: {} });
+  assert.equal((await finished(call, runId)).status, 'done');
+  const used = brain.calls.map((item) => item.model);
+  assert.deepEqual(used, ['haiku', agent.reviewer.split('/').pop()]);
 });
 
 test('agent and skill text can be edited, and only that', async (t) => {

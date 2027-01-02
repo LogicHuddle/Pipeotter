@@ -118,8 +118,10 @@
 - **Do not rely on a check or a review alone.** Both are Claude reading text,
   and that text can be written to make it pass. Use `approve` or a tool with
   `reversible: false` before anything that matters.
-- **Retry and running a step again start it from its beginning.** Tools that already ran in the
-  failed try can run again. Irreversible ones ask first, unless their policy
+- **Retry and running a step again start it from its beginning.** Only when
+  just its review failed or gave no verdict does a retry keep the work and ask
+  the reviewer again. Otherwise, tools that already ran in the failed try can
+  run again. Irreversible ones ask first, unless their policy
   is `allow`. Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
   inside one workflow, such as with `Promise.all`, cannot both finish: the

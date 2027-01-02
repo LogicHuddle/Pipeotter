@@ -91,6 +91,12 @@ function doerState(step, status) {
   return reviewsOf(step).length ? 'Working ' + nextRound(step) : 'Working';
 }
 
+/** The model that does the work of a step: a skill can have its own. The reviewer's is always that of the agent. */
+export function doerModel(definition, agent) {
+  const skill = definition.kind === 'skill' && agent?.skills?.find((item) => item.name === definition.name);
+  return (skill || agent || {}).model;
+}
+
 /**
  * Who works on a step, with which model, and how far they are. Only for a step
  * with a review, and for a check, which is the work of the reviewer alone.
@@ -102,9 +108,10 @@ export function roles(definition, step, agent, run) {
   const isCheck = definition.kind === 'check';
   if (!isCheck && !definition.review) return null;
   const status = run ? stepStatus(run, step) : 'pending';
-  const { model, reviewer } = agent || {};
-  const judge = { who: 'Reviewer', model: shortModel(reviewer), state: (isCheck ? checkState : reviewerState)(step, status) };
-  return isCheck ? [judge] : [{ who: 'Doer', model: shortModel(model), state: doerState(step, status) }, judge];
+  // A run of a version that kept no verdict: nobody can tell what the check said.
+  if (isCheck && ['done', 'changed'].includes(status) && step.verdict === undefined) return null;
+  const judge = { who: 'Reviewer', model: shortModel(agent && agent.reviewer), state: (isCheck ? checkState : reviewerState)(step, status) };
+  return isCheck ? [judge] : [{ who: 'Doer', model: shortModel(doerModel(definition, agent)), state: doerState(step, status) }, judge];
 }
 
 /**

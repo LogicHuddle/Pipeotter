@@ -49,7 +49,13 @@ function describe(project, live) {
       model: String(agent.meta.brains.maker),
       reviewer: String(agent.meta.brains.checker),
       web: agent.meta.web === true,
-      skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
+      skills: [...agent.skills.values()].map(({ name: id, description, body, version, brains }) => ({
+        name: id,
+        description,
+        about: body,
+        version,
+        model: String(brains.maker ?? agent.meta.brains.maker), // Its own checker never does the review of a step.
+      })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
     pipelines: [...project.pipelines.values()],

@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeActivity, describeEvents, duration, money, roles, rounds, shortModel, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
+import { asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, shortModel, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -1217,8 +1217,8 @@ function makeSetup(definition) {
     const about = makeText(LONG_TEXT, { pretty: true });
     about.set(agent.about, 'This agent has no text yet.');
     const models = definition.review || definition.kind === 'check'
-      ? 'The doer works with ' + shortModel(agent.model) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'
-      : 'Model: ' + agent.model;
+      ? 'The doer works with ' + shortModel(doerModel(definition, agent)) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'
+      : 'Model: ' + doerModel(definition, agent);
     nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. ' + models), about.node));
   }
   return nodes;
