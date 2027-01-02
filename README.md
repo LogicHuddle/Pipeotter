@@ -281,10 +281,12 @@ schedule:
 
 Each entry starts one run at its times. Its `input` must fill everything the pipeline asks for. The page shows the next run in the local time of your browser, and a run that a schedule started says so. **Pause schedule** stops the times and **Resume schedule** lets them go on. Your file stays as it is, and a pause also lasts over a restart. The times themselves are changed in the file, not on the page.
 
+If two entries fall in the same minute, only one of them starts a run. Leave enough time between entries for the run before to finish, or the later one is skipped. `npx pipeotter validate` warns when two entries have the same `cron` and `timezone`.
+
 - Schedules work only while `pipeotter dev` or `pipeotter start` is open and the computer is awake. Missed times are not made up, and `pipeotter run` starts no schedule.
 - A time is skipped while the last scheduled run of that pipeline is not finished, also when it waits for you. The page says which time was skipped last, and why.
 - Each run uses your Claude account, also when you are not there.
-- With `dev`, a changed file counts at once. While a changed file has a problem, the schedules it concerns rest. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
+- With `dev`, a changed file counts at once. If a changed pipeline, `AGENT.md` or `SKILL.md` has a problem, only the schedules it concerns rest. A change to code or settings restarts `dev`, and if any file has a problem then, nothing starts, so no schedule runs either. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
 - A pause belongs to the name of the pipeline. If you rename the file, the schedule starts unpaused.
 - On the page, an input that you rename or remove changes in the schedule too. A copy of a pipeline starts without `schedule` and `allow`.
 

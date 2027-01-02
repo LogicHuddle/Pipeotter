@@ -162,6 +162,16 @@ test('every example can be saved as it is, also twice', async (t) => {
   assert.equal(pipelines.length, 1 + 2 * EXAMPLES.length);
 });
 
+test('no example waits for a yes, and each ends with its own result', () => {
+  for (const { name, steps, output } of EXAMPLES) {
+    assert.ok(steps.every(({ kind }) => kind !== 'approve'), name);
+    assert.ok(output || steps.at(-1).kind === 'ask', name);
+  }
+  const byName = (name) => EXAMPLES.find((item) => item.name === name);
+  assert.equal(byName('ai-news-article').output, '{{steps.article.output}}');
+  assert.equal(byName('reel-content').steps.find(({ stage }) => stage === 'Post it').id, 'instagram');
+});
+
 test('an agent goes on the web only when it is switched on', async (t) => {
   const { post, calls, project, app, dir } = await open(t, ['one', 'two', 'three']);
   const run = async () => {

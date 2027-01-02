@@ -176,7 +176,7 @@ export function openPipelineStore(dbPath) {
     "SELECT * FROM pipeline_runs WHERE status NOT IN ('done', 'failed', 'stopped') ORDER BY status = 'queued', seq",
   );
   const lastScheduled = db.prepare(
-    "SELECT status FROM pipeline_runs WHERE pipeline = ? AND started_by = 'schedule' ORDER BY seq DESC LIMIT 1",
+    "SELECT status, created_at FROM pipeline_runs WHERE pipeline = ? AND started_by = 'schedule' ORDER BY seq DESC LIMIT 1",
   );
   const pausedNames = db.prepare('SELECT pipeline FROM paused_schedules');
   const pause = db.prepare('INSERT OR IGNORE INTO paused_schedules (pipeline) VALUES (?)');
@@ -246,6 +246,16 @@ export function openPipelineStore(dbPath) {
     scheduledRunOpen(pipeline) {
       const row = lastScheduled.get(pipeline);
       return row !== undefined && !ENDED.has(String(row.status));
+    },
+
+    /**
+     * When a schedule last started a run of this pipeline.
+     * @param {string} pipeline
+     * @returns {number | null}
+     */
+    lastScheduledAt(pipeline) {
+      const row = lastScheduled.get(pipeline);
+      return row === undefined ? null : Date.parse(String(row.created_at));
     },
 
     /** @returns {string[]} The pipelines whose schedule is paused. */

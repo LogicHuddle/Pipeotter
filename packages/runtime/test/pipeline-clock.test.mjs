@@ -29,6 +29,9 @@ function open(t, { schedule = [daily], file = ':memory:', at = '2027-01-04T08:00
   const store = openPipelineStore(file);
   const runner = createPipelineRunner({ agents: new Map(), store });
   const fake = fakeTime(at);
+  // The runner knows only the real time.
+  const { insert } = store;
+  store.insert = (run) => insert({ ...run, createdAt: new Date(fake.time.now()).toISOString() });
   const project = { pipelines: new Map([['reel', pipeline(schedule)]]), resting: new Set() };
   const logged = [];
   const log = {
@@ -317,6 +320,65 @@ test('a run that a clock far ahead has started comes again at its real time', as
   until('2027-01-11T09:01:00.000Z');
   assert.deepEqual([runs().length, clock.state('reel').skipped], [2, null]);
 });
+
+for (const [title, { closed, opened, back }] of Object.entries({
+  'restarted at 09:00:20, then set back 45 seconds': { opened: '2027-01-04T09:00:20.000Z', back: '2027-01-04T08:59:36.000Z' },
+  'restarted at 09:30, then set back one hour': { opened: '2027-01-04T09:30:00.000Z', back: '2027-01-04T08:30:01.000Z' },
+  'set back before 09:00, then restarted': { closed: '2027-01-04T08:50:00.000Z', opened: '2027-01-04T08:50:10.000Z' },
+})) {
+  test(`a time starts no second run: ${title}`, async (t) => {
+    const file = path.join(await tempDir(), 'pipeotter.db');
+    const before = open(t, { file });
+    before.until(MONDAY);
+    await before.end();
+    if (closed) before.jump(closed);
+    before.close();
+
+    const { until, jump, runs, clock } = open(t, { file, at: opened });
+    if (back) {
+      until(new Date(Date.parse(opened) + 1000).toISOString());
+      jump(back);
+    }
+    until('2027-01-04T12:00:00.000Z');
+    assert.equal(runs().length, 1);
+    assert.deepEqual(clock.state('reel').skipped, { at: MONDAY, reason: 'a run was already started for this time' });
+    until(TUESDAY);
+    assert.equal(runs().length, 2);
+  });
+}
+
+test('a time that started no run still does after a restart and a clock that goes back', async (t) => {
+  const file = path.join(await tempDir(), 'pipeotter.db');
+  const before = open(t, { file, at: '2027-01-03T08:00:00.000Z' });
+  before.until('2027-01-03T09:00:00.000Z');
+  await before.end();
+  before.close();
+  const { until, jump, runs, clock } = open(t, { file, at: '2027-01-04T09:30:00.000Z' });
+  until('2027-01-04T09:30:05.000Z');
+  jump('2027-01-04T08:59:50.000Z');
+  until('2027-01-04T12:00:00.000Z');
+  assert.deepEqual([runs().length, clock.state('reel').skipped], [2, null]);
+});
+
+for (const [title, opened, back] of [
+  ['the clock is right when it is opened again', '2027-01-04T10:00:00.000Z'],
+  ['the clock is set right only after that', '2027-01-11T09:05:00.000Z', '2027-01-04T10:00:00.000Z'],
+]) {
+  test(`a run that a clock far ahead has started comes again after a restart: ${title}`, async (t) => {
+    const file = path.join(await tempDir(), 'pipeotter.db');
+    const before = open(t, { file, schedule: [weekly], at: '2027-01-11T08:59:50.000Z' });
+    before.until('2027-01-11T09:00:00.000Z');
+    await before.end();
+    before.close();
+    const { until, jump, runs } = open(t, { file, schedule: [weekly], at: opened });
+    if (back) {
+      until('2027-01-11T09:05:05.000Z');
+      jump(back);
+    }
+    until('2027-01-11T09:01:00.000Z');
+    assert.equal(runs().length, 2);
+  });
+}
 
 test('a time that comes just after the clock was set back is not missed', (t) => {
   const { until, jump, starts, logged } = watch(t, '2027-01-04T09:30:00.000Z', '0 9 * * *', 'UTC');

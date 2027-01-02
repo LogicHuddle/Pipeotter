@@ -711,3 +711,24 @@ steps:
   assert.deepEqual(await warningsOf(`${schedule}allow: [send, pay]\n`), others);
   assert.deepEqual(await warningsOf(''), []);
 });
+
+test('two entries of a schedule with the same times warn, as only one of them starts a run', async () => {
+  const entry = (/** @type {string} */ cron, /** @type {string} */ zone = '') => `  - cron: "${cron}"\n${zone && `    timezone: ${zone}\n`}    input: { topic: x }\n`;
+  const warningsOf = async (/** @type {string[]} */ ...entries) => {
+    const loaded = await allowing('', { 'pipelines/reel-script.yaml': `name: reel-script
+input:
+  topic: Topic
+steps:
+  - id: one
+    agent: writer
+    ask: Write
+schedule:
+${entries.join('')}` });
+    assert.deepEqual(loaded.problems, []);
+    return loaded.warnings;
+  };
+  const same = (/** @type {number} */ later, /** @type {number} */ first) => `${IN_REEL}schedule ${later} has the same times as schedule ${first}, so only one of them starts a run`;
+  assert.deepEqual(await warningsOf(entry('0 9 * * *'), entry('30 9 * * *'), entry('0  9 * * *')), [same(3, 1)]);
+  assert.deepEqual(await warningsOf(entry('0 9 * * *', 'Asia/Kolkata'), entry('0 9 * * *', 'Asia/Kolkata')), [same(2, 1)]);
+  assert.deepEqual(await warningsOf(entry('0 9 * * *', 'Asia/Kolkata'), entry('0 9 * * *'), entry('0 9 * * *', 'UTC')), []);
+});

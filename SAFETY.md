@@ -65,8 +65,10 @@
    says so after saving.
 
    A run keeps the list that its pipeline had when it started, also over a
-   restart. When you give an ended run the steps its pipeline has now, it may
-   use only the tools that are on both lists. A copy that you make of a pipeline
+   restart. Taking a tool out of `allow` does not reach runs that were started
+   before: when you run a step of such a run again, the tool still does not
+   ask. **Use the new steps here** takes the permission away from an ended run:
+   it may then use only the tools that are on both lists. A copy that you make of a pipeline
    on the page starts without `allow` and `schedule`. Nothing sent with a run,
    and no text of an agent, can add to it. If Pipeotter cannot tell which
    pipeline run a tool is used for, it asks you. Pre-approved sign-offs are
@@ -141,7 +143,8 @@
   result before you continue the run.
 - **Do not rely on a check or a review alone.** Both are Claude reading text,
   and that text can be written to make it pass. Use `approve` or a tool with
-  `reversible: false` before anything that matters.
+  `reversible: false` before anything that matters. Such a tool stops the run
+  only if the pipeline does not name it under `allow`.
 - **Retry and running a step again start it from its beginning.** A retry keeps
   the work and asks the reviewer again only when just the review failed or gave
   no verdict, or when the run was stopped between the work and its review. If

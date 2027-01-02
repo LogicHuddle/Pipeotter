@@ -573,13 +573,16 @@ function checkCron(cron, report) {
  * @param {unknown} raw
  * @param {Record<string, string> | null} declared Null when the pipeline's `input` itself is wrong.
  * @param {(problem: string) => void} report
+ * @param {(warning: string) => void} warn
  * @returns {Pipeline['schedule']}
  */
-function readSchedule(raw, declared, report) {
+function readSchedule(raw, declared, report, warn) {
   if (!Array.isArray(raw)) {
     report('schedule must be a list of times');
     return [];
   }
+  /** @type {Map<string, number>} */
+  const known = new Map();
   return raw.map((entry, index) => {
     if (!isMapping(entry)) {
       report(`schedule ${index + 1} must be a mapping`);
@@ -592,6 +595,10 @@ function readSchedule(raw, declared, report) {
     if (timezone !== undefined && !isTimeZone(timezone)) {
       at(`timezone "${timezone}" is not a known time zone. Use a name such as Asia/Kolkata`);
     }
+    const times = JSON.stringify([String(cron).trim().split(/\s+/), timezone]);
+    const same = known.get(times);
+    if (same === undefined) known.set(times, index + 1);
+    else if (isText(cron)) warn(`schedule ${index + 1} has the same times as schedule ${same}, so only one of them starts a run`);
     if (!isMapping(input)) at('input must be a mapping');
     else if (declared && (!misspelled || Object.hasOwn(entry, 'input'))) inputProblems(declared, input).forEach(at);
     return /** @type {Pipeline['schedule'][number]} */ ({ cron, ...(timezone !== undefined && { timezone }), input });
@@ -669,7 +676,7 @@ function readPipeline(doc, name, project, report, warn) {
   const complete = list.length > 0 && steps.length === list.length;
   const allow = readAllow(doc.allow ?? [], steps, complete, project, report, warn);
 
-  const schedule = readSchedule(doc.schedule ?? [], input, report);
+  const schedule = readSchedule(doc.schedule ?? [], input, report, warn);
   if (schedule.length > 0) warnOfWaits(steps, allow, project, warn);
 
   return /** @type {Pipeline} */ ({ name, description, input, steps, output, allow, schedule });

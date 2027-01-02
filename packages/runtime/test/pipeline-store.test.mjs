@@ -64,6 +64,16 @@ test('a database from before schedules opens, and an older Pipeotter can still w
   assert.equal(version(file), 2);
 });
 
+test('the store knows when the last scheduled run of a pipeline was started', () => {
+  const store = openPipelineStore(':memory:');
+  assert.equal(store.lastScheduledAt('reel'), null);
+  store.insert(run('first', { startedBy: 'schedule', createdAt: '2027-01-04T09:00:00.000Z' }));
+  store.insert(run('by hand', { createdAt: '2027-01-05T09:00:00.000Z' }));
+  store.insert(run('other', { pipeline: 'post', startedBy: 'schedule', createdAt: '2027-01-06T09:00:00.000Z' }));
+  assert.equal(store.lastScheduledAt('reel'), Date.parse('2027-01-04T09:00:00.000Z'));
+  store.close();
+});
+
 test('the store knows whether the last scheduled run of a pipeline is unfinished', () => {
   const store = openPipelineStore(':memory:');
   assert.equal(store.scheduledRunOpen('reel'), false);
