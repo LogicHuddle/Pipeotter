@@ -12,7 +12,7 @@ export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
 const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
 export const LOOK_KEYS = ['stage', 'icon', 'summary'];
-const STEP_KEYS = [
+export const STEP_KEYS = [
   'id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve', 'files',
   'beside', 'may_ask', 'back_to', 'tries', ...LOOK_KEYS,
 ];

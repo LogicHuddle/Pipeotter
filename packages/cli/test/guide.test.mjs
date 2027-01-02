@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadProject, STEP_KEYS } from '@pipeotter/runtime/internal';
+import { tempDir } from '@pipeotter/testing';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const GUIDE = path.join(repoRoot, 'packages', 'cli', 'src', 'guide', 'new-pipeline.md');
+/** A fenced block that is a whole file: the language, then `file=` and its path in a project. */
+const FILE_BLOCK = /^```\w+ file=(\S+)\n([\s\S]*?)^```$/gm;
+
+const readGuide = () => fs.readFile(GUIDE, 'utf8');
+
+/** The project that the example files of the guide make up. */
+async function loadExamples() {
+  const dir = await tempDir();
+  await fs.symlink(path.join(repoRoot, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'guide-examples' }));
+  for (const [, file, text] of (await readGuide()).matchAll(FILE_BLOCK)) {
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await fs.writeFile(path.join(dir, file), text, { flag: 'wx' });
+  }
+  return loadProject(dir, { env: {} });
+}
+
+test('the examples in the guide are a valid project', async () => {
+  const project = await loadExamples();
+  assert.deepEqual(project.problems, []);
+  assert.deepEqual(project.warnings, []);
+});
+
+test('the guide shows each kind of step and file', async () => {
+  const project = await loadExamples();
+  const kinds = new Set([...project.pipelines.values()].flatMap((pipeline) => pipeline.steps.map((step) => step.kind)));
+  assert.deepEqual([...kinds].sort(), ['approve', 'ask', 'check', 'skill', 'workflow']);
+  for (const part of /** @type {const} */ (['tools', 'skills', 'workflows'])) {
+    assert.ok([...project.agents.values()].some((agent) => agent[part].size > 0), part);
+  }
+});
+
+test('the guide names every key of a step', async () => {
+  const guide = await readGuide();
+  for (const key of STEP_KEYS) assert.ok(guide.includes(`\`${key}\``), key);
+});

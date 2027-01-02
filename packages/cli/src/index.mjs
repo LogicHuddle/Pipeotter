@@ -109,14 +109,19 @@ export function buildProgram() {
 
   addDir(
     program.command('new')
-      .description('Scaffold a tool, skill, workflow, agent, or pipeline')
+      .description('Scaffold a tool, skill, workflow, or agent, or create a pipeline with Claude')
       .argument('<kind>', 'tool, skill, or workflow; in a project, agent or pipeline')
-      .argument('<name>', 'name matching /^[a-z][a-z0-9-]{0,63}$/'),
-  ).action(async function action(kind, name) {
+      .argument('[name]', 'name matching /^[a-z][a-z0-9-]{0,63}$/; a pipeline can do without one')
+      .option('--blank', 'write an example pipeline file instead of starting Claude'),
+  ).action(async function action(kind, name, options) {
+    if (name === undefined && kind !== 'pipeline') {
+      this.error("error: missing required argument 'name'", { code: 'commander.missingArgument' });
+    }
     process.exitCode = await newCommand({
       dir: resolveDir(this),
       kind,
       name,
+      blank: options.blank === true,
     });
   });
 

@@ -28,14 +28,24 @@ The researcher has no web access. It works from what the AI model already knows,
 - `pipelines/reel-script.yaml`: the steps, from top to bottom.
 - `data/`: your runs and their files. It is made on the first start and git ignores it. Deleting it deletes your history.
 
+## Make a new pipeline
+
+Run this in a second terminal, while `dev` is open or not:
+
+```sh
+npx pipeotter new pipeline
+```
+
+Claude Code opens, discusses the pipeline with you and builds it. It can also write the tools a step needs to reach a website, a file or another program. It uses your Claude account. Type `/exit` when you are done. `dev` restarts when code is added, so a step that is working at that moment is paid for again.
+
 ## Change it
 
 ```sh
 npx pipeotter new agent editor
-npx pipeotter new pipeline my-pipeline
+npx pipeotter new pipeline my-pipeline --blank
 npx pipeotter validate
 ```
 
-The first two make files with example text for you to fill in. `validate` finds mistakes before you spend anything. While `dev` is open, it starts again by itself when you save a change.
+The first two make files with example text for you to fill in. `validate` finds mistakes before you spend anything. While `dev` is open, it takes in your changes by itself.
 
 The page has no login. Keep it on your own computer.

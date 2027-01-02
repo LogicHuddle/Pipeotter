@@ -80,7 +80,15 @@ Press **New pipeline** on the page. There are three ways to start:
 
 Nothing is saved until you press **Save pipeline**, and saving runs nothing. **Undo** takes back the pipeline with the agents that came with it. Agents you already have are used as they are.
 
-A draft can only think, write, check and use the web. For posting, making a video or anything else outside, an agent needs a tool or a workflow, which is code that you add.
+A draft can only think, write, check and use the web. For posting, making a video or anything else outside, an agent needs a tool or a workflow, which is code.
+
+**In a terminal:** to have Claude write that code too, open a second terminal in your project and run:
+
+```sh
+npx pipeotter new pipeline
+```
+
+Claude Code opens, discusses the pipeline with you and builds it, with its tools if it needs any. It uses your Claude account, and asks for your approval as your Claude Code setup requires. Type `/exit` when you are done. The command then checks your project and names the new pipeline. While `dev` is open, the pipeline appears on the page by itself. `dev` restarts when code is added, so a step that is working at that moment is paid for again.
 
 ## Change your project
 
@@ -100,7 +108,7 @@ my-project/
 
 ```sh
 npx pipeotter new agent editor
-npx pipeotter new pipeline my-pipeline
+npx pipeotter new pipeline my-pipeline --blank
 ```
 
 Each command makes a file with example text and prints where it is. Open the file and write your own text in it. Then check your project:

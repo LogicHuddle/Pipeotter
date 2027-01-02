@@ -411,7 +411,7 @@ test('new agent and new pipeline add files that validate', async (t) => {
   const agent = await cli(t, ['new', 'agent', 'editor', '--dir', dir]);
   assert.equal(agent.code, 0, agent.stderr);
   assert.equal(agent.stdout, 'Created agents/editor/AGENT.md\n');
-  const pipeline = await cli(t, ['new', 'pipeline', 'shorts', '--dir', dir]);
+  const pipeline = await cli(t, ['new', 'pipeline', 'shorts', '--blank', '--dir', dir]);
   assert.equal(pipeline.code, 0, pipeline.stderr);
   assert.equal(pipeline.stdout, 'Created pipelines/shorts.yaml\n');
 
@@ -419,7 +419,8 @@ test('new agent and new pipeline add files that validate', async (t) => {
   assert.equal(valid.stdout, '✓ my-project is valid (3 agents, 2 pipelines)\n');
 
   for (const [kind, name] of [['agent', 'editor'], ['pipeline', 'shorts']]) {
-    const again = await cli(t, ['new', kind, name, '--dir', dir]);
+    const blank = kind === 'pipeline' ? ['--blank'] : [];
+    const again = await cli(t, ['new', kind, name, ...blank, '--dir', dir]);
     assert.equal(again.code, 1);
     assert.match(again.stderr, /already exists/);
   }
@@ -427,8 +428,8 @@ test('new agent and new pipeline add files that validate', async (t) => {
 
 test('new keeps names that YAML would read as something else', async (t) => {
   const dir = await project();
-  for (const kind of ['agent', 'pipeline']) {
-    assert.equal((await cli(t, ['new', kind, 'true', '--dir', dir])).code, 0);
+  for (const args of [['agent', 'true'], ['pipeline', 'true', '--blank']]) {
+    assert.equal((await cli(t, ['new', ...args, '--dir', dir])).code, 0);
   }
   const valid = await cli(t, ['validate', '--dir', dir]);
   assert.equal(valid.code, 0, valid.stdout);
@@ -444,14 +445,14 @@ test('a project without pipelines/ says so, and new pipeline adds it', async (t)
   assert.equal(start.code, 1);
   assertPlain(start.stderr, missing);
 
-  assert.equal((await cli(t, ['new', 'pipeline', 'first', '--dir', dir])).code, 0);
+  assert.equal((await cli(t, ['new', 'pipeline', 'first', '--blank', '--dir', dir])).code, 0);
   assert.equal((await cli(t, ['validate', '--dir', dir])).code, 0);
 });
 
 test('new pipeline needs an agent', async (t) => {
   const dir = await tempDir();
   await fs.mkdir(path.join(dir, 'pipelines'));
-  const result = await cli(t, ['new', 'pipeline', 'shorts', '--dir', dir]);
+  const result = await cli(t, ['new', 'pipeline', 'shorts', '--blank', '--dir', dir]);
   assert.equal(result.code, 1);
   assertPlain(result.stderr, 'add an agent first: pipeotter new agent <name>');
   assert.deepEqual(await fs.readdir(path.join(dir, 'pipelines')), []);
@@ -460,8 +461,8 @@ test('new pipeline needs an agent', async (t) => {
 test('new agent and new pipeline only work in a project', async (t) => {
   const dir = await tempDir();
   await put(dir, 'AGENT.md', agentFile('solo'));
-  for (const kind of ['agent', 'pipeline']) {
-    const result = await cli(t, ['new', kind, 'editor', '--dir', dir]);
+  for (const args of [['agent', 'editor'], ['pipeline', 'editor', '--blank']]) {
+    const result = await cli(t, ['new', ...args, '--dir', dir]);
     assert.equal(result.code, 1);
     assertPlain(result.stderr, 'not a pipeline project');
   }
@@ -524,7 +525,7 @@ test('new writes nothing through a dangling symlink', async (t) => {
   const agent = path.join(dir, 'agents/writer');
   await fs.mkdir(path.join(agent, 'tools'), { recursive: true });
   const cases = [
-    { args: ['pipeline', 'shorts'], at: dir, link: 'pipelines/shorts.yaml' },
+    { args: ['pipeline', 'shorts', '--blank'], at: dir, link: 'pipelines/shorts.yaml' },
     { args: ['tool', 'ping'], at: agent, link: 'tools/ping' },
   ];
   for (const { args, at, link } of cases) {
