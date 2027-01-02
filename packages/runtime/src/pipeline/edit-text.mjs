@@ -69,11 +69,30 @@ function open(text) {
 }
 
 /**
- * The document as text, indented as it was.
+ * Write each `[a]` and `{ a: b }` with the spaces it had. The library knows only one way for all of them.
  * @param {import('yaml').Document} doc
  * @param {string} before
  */
+function keepPadding(doc, before) {
+  visit(doc, {
+    Collection(_, found) {
+      const node = /** @type {*} */ (found);
+      if (!node.flow || !node.range) return;
+      const flowCollectionPadding = /\s/.test(before[node.range[0] + 1]) ? ' ' : '';
+      const { toString } = node;
+      node.toString = (/** @type {object | undefined} */ ctx, /** @type {unknown[]} */ ...rest) =>
+        toString.call(node, ctx && { ...ctx, flowCollectionPadding }, ...rest);
+    },
+  });
+}
+
+/**
+ * The document as text, indented as it was.
+ * @param {import('yaml').Document} doc
+ * @param {string} before The text it was read from.
+ */
 function write(doc, before) {
+  keepPadding(doc, before);
   const indent = /^( +)\S/m.exec(before)?.[1].length ?? 2;
   const text = doc.toString({
     lineWidth: 0,
@@ -128,6 +147,31 @@ function renameRefs(doc, root, names) {
 }
 
 /**
+ * Let the times of the schedule fill the inputs as they are now: a renamed one
+ * keeps its text, and that of a removed one goes.
+ * @param {import('yaml').YAMLMap} root
+ * @param {Array<{ name: string, was?: string }>} input
+ */
+function changeScheduled(root, input) {
+  const schedule = root.get('schedule', true);
+  // Whatever else is wrong there is for the loader to say.
+  const times = isSeq(schedule) ? schedule.items.filter((item) => isMap(item)) : [];
+  const names = new Map(input.map(({ name, was }) => [was ?? name, name]));
+  for (const time of times) {
+    const filled = time.get('input', true);
+    const items = isMap(filled) ? filled.items.filter((pair) => names.has(String(pair.key))) : [];
+    for (const { key } of items) if (isScalar(key)) key.value = names.get(String(key));
+    const missing = input.find(({ name }) => !items.some(({ key }) => String(key) === name));
+    if (missing) {
+      throw editError('not_valid', `the schedule has no text for the new input "${missing.name}". Add the input in the pipeline file instead, with its text for every time of the schedule`);
+    }
+    if (!isMap(filled) || filled.items.length === 0) continue;
+    if (items.length > 0) filled.items = items;
+    else time.delete('input');
+  }
+}
+
+/**
  * @param {import('yaml').Document} doc
  * @param {Extract<Change, { type: 'info' }>} change
  */
@@ -151,6 +195,7 @@ function changeInfo(doc, { description, output, input }) {
       return pair;
     });
     renameRefs(doc, 'input', new Map(input.flatMap(({ name, was }) => (was === undefined ? [] : [[was, name]]))));
+    changeScheduled(root, input);
     map.items = pairs;
     if (pairs.length === 0) root.delete('input');
     else if (!old) {

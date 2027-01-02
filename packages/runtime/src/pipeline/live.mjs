@@ -4,7 +4,7 @@ import path from 'node:path';
 import { disk, versionOf } from '../loader/disk.mjs';
 import { changeBody, changePipeline, changeWeb, copyName, copyPipeline, editError, newAgent, newPipeline } from './edit-text.mjs';
 import { draftFiles } from './draft.mjs';
-import { loadProject, NAME } from './load.mjs';
+import { loadProject, NAME, preapprovedIn } from './load.mjs';
 
 const MAX_UNDO = 50;
 const NOT_WRITABLE = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOSPC']);
@@ -280,6 +280,37 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
     return source;
   }
 
+  /**
+   * The loader names what is wrong in the file. To a person on the page that
+   * says little when it follows from a step they change or delete.
+   * @param {unknown} err
+   * @param {string} file
+   */
+  function inPlainWords(err, file) {
+    const { problems: found } = /** @type {{ problems?: string[] }} */ (err);
+    if (!found) return err;
+    const unused = `${file}: allow: no step can use the tool `;
+    const words = found.map((problem) => (problem.startsWith(unused)
+      ? `no other step can use ${problem.slice(unused.length)}, which "allow" in ${file} names. Take it out of "allow" in the file first`
+      : problem));
+    return Object.assign(editError('not_valid', words.join('\n')), { problems: words });
+  }
+
+  /**
+   * The tools that the changed or added step may use without asking, and could
+   * not use before. One of the same name of another agent is another tool.
+   * @param {import('./load.mjs').Pipeline} before
+   * @param {import('./load.mjs').Pipeline} after
+   * @param {import('./edit-text.mjs').Change} change
+   */
+  function newlyAllowed(before, after, change) {
+    const was = before.steps.find((step) => change.type === 'step' && step.id === change.id);
+    const step = after.steps.find(({ id }) => (change.type === 'step' ? id === change.step.id : !before.steps.some((old) => old.id === id)));
+    if (!step) return [];
+    const known = was?.agent === step.agent ? preapprovedIn(was, before.allow, project) : [];
+    return preapprovedIn(step, after.allow, project).filter((tool) => !known.includes(tool));
+  }
+
   /** @param {unknown} name */
   function checkName(name) {
     if (typeof name !== 'string' || !NAME.test(name)) {
@@ -315,13 +346,20 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
      * @param {string} name
      * @param {string} version
      * @param {import('./edit-text.mjs').Change} change
+     * @returns {Promise<{ allowed: string[] }>} The tools that the step may use without asking since this change.
      */
     changePipeline: (name, version, change) => inTurn(async () => {
       const { file } = sourceOf(name);
+      const before = /** @type {import('./load.mjs').Pipeline} */ (project.pipelines.get(name));
       const text = changePipeline(await textOf(file), change);
       const what = change.type === 'info' ? '' : `${change.type === 'step' ? change.step.id : change.id} in `;
       const verb = { info: 'Saved', step: change.type === 'step' && change.id === null ? 'Added' : 'Saved', 'copy-step': 'Duplicated', 'remove-step': 'Deleted' }[change.type];
-      return saveNew(`${verb} ${what}${name}`, [{ file, text, version }]);
+      try {
+        await saveNew(`${verb} ${what}${name}`, [{ file, text, version }]);
+      } catch (err) {
+        throw inPlainWords(err, file);
+      }
+      return { allowed: newlyAllowed(before, /** @type {typeof before} */ (project.pipelines.get(name)), change) };
     }),
 
     /**

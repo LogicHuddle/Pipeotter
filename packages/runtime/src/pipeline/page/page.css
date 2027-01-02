@@ -87,6 +87,7 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 /* Middle */
 .main { display: flex; flex-direction: column; min-height: 0; }
 .strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; background: var(--bad-bg); color: #f0c4ba; font-size: 14px; overflow-wrap: anywhere; }
+.strip .btn { flex: none; }
 .strip.calm { background: var(--card); color: var(--soft); }
 .away { padding: 24px 18px; }
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }

@@ -190,7 +190,7 @@ Each step does exactly one kind of work:
 | `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
 | `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
 | `check: "..."` | Looks at the work of earlier steps as the reviewer and lets it pass, or not. It too can use the web only if that is on for the agent. |
-| `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. |
+| `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. Claude adds one only when you ask for it. |
 
 To give an agent a skill, a tool or a workflow, name its folder:
 
@@ -267,6 +267,44 @@ A step can also use files that earlier steps made. Add `files: [research]` to co
 - The same file may come from two steps. Two different files with one name stop the step.
 - Long tool results that Pipeotter saved for the agent are not copied. They have names like `results/1:0:search.json`, or 32 letters and digits. Your own files in `results/` are copied.
 
+### Run on a schedule
+
+A pipeline can start by itself at set times. Add `schedule` at the end of its file, or ask for it when Claude builds the pipeline with `npx pipeotter new pipeline`:
+
+```yaml
+schedule:
+  - cron: "0 9 * * 1-5"        # minute, hour, day, month, weekday: 9:00 on workdays
+    timezone: Asia/Kolkata     # left out: the time zone of your computer
+    input:
+      topic: Something new about octopuses
+```
+
+Each entry starts one run at its times. Its `input` must fill everything the pipeline asks for. The page shows the next run in the local time of your browser, and a run that a schedule started says so. **Pause schedule** stops the times and **Resume schedule** lets them go on. Your file stays as it is, and a pause also lasts over a restart. The times themselves are changed in the file, not on the page.
+
+- Schedules work only while `pipeotter dev` or `pipeotter start` is open and the computer is awake. Missed times are not made up, and `pipeotter run` starts no schedule.
+- A time is skipped while the last scheduled run of that pipeline is not finished, also when it waits for you. The page says which time was skipped last, and why.
+- Each run uses your Claude account, also when you are not there.
+- With `dev`, a changed file counts at once. While a changed file has a problem, the schedules it concerns rest. With `start`, a file that you changed in an editor counts only after a restart, and that includes its schedule.
+- A pause belongs to the name of the pipeline. If you rename the file, the schedule starts unpaused.
+- On the page, an input that you rename or remove changes in the schedule too. A copy of a pipeline starts without `schedule` and `allow`.
+
+### Let a tool run without asking
+
+A tool that cannot be undone, such as one that posts a message, makes a run wait for your sign-off. To let a pipeline finish without you, name the tool under `allow` in its file:
+
+```yaml
+allow: [post-message]
+```
+
+Every run of this pipeline may then use `post-message` as often as its steps do, whoever started the run, and nobody looks at what is sent. What Claude wrote goes out as it is, and a tool can run a second time after a retry or a restart. So allow only a tool that may be wrong or run twice without much harm.
+
+- There is no word for all tools: every other tool that cannot be undone still asks. `npx pipeotter validate` warns when a scheduled run will wait for you.
+- A name covers every tool of that name in any step, also that of another agent. When a step that you add or change on the page can use one of them, the page says so.
+- A run keeps the list that its pipeline had when it started.
+- On the page, you cannot delete the last step that uses an allowed tool. Take the tool out of `allow` in the file first.
+
+Read [SAFETY.md](SAFETY.md) before you use `allow`.
+
 ### Spending limits
 
 Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. In a step with `review: true`, every try and every review has its own limit, so it could reach about $30. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
@@ -325,7 +363,7 @@ A new agent has an `AGENT.md` and four folders:
 - `workflows/`: fixed procedures with several steps
 - `trials/`: tests that check the agent behaves
 
-An agent inside a project can have the same folders, but no schedules.
+An agent inside a project can have the same folders, but no schedules. There, the pipeline has the [schedule](#run-on-a-schedule).
 
 ### Bench cleanup and scheduled runs
 

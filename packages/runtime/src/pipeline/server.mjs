@@ -256,8 +256,8 @@ export function createProjectServer({ project, live, drafter, agents, runner, cl
   app.post('/api/pipelines/:name/change', async (req, res) => {
     const [version] = texts(req, 'version');
     const change = readChange(req.body.change);
-    await live.changePipeline(req.params.name, version, change);
-    sendEdited(res);
+    const { allowed } = await live.changePipeline(req.params.name, version, change);
+    sendEdited(res, { allowed });
   });
 
   app.post('/api/pipelines/:name/delete', async (req, res) => {

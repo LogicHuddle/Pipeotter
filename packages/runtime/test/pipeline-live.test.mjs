@@ -159,6 +159,80 @@ test('a copied pipeline asks before every tool again', async (t) => {
   assert.equal(await read('pipelines/post-2.yaml'), (await read('pipelines/post.yaml')).replace('name: post', 'name: post-2').replace('allow: [send]\n', ''));
 });
 
+/** Two agents that both have a tool `send` which asks. `post` may use it without asking. */
+const SENDERS = (() => {
+  const tool = (reversible) => `export default { name: 'send', description: 'Sends', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: ${reversible}, run: async () => ({}) };\n`;
+  const skill = (name) => `---\nname: ${name}\ndescription: Posts\ntools: [send]\n---\nPost.\n`;
+  const agent = (name, skills, reversible = false) => ({
+    [`agents/${name}/AGENT.md`]: agentFile(name),
+    [`agents/${name}/tools/send/tool.mjs`]: tool(reversible),
+    ...Object.fromEntries(skills.map((id) => [`agents/${name}/skills/${id}/SKILL.md`, skill(id)])),
+  });
+  const use = (agentName, name) => ({ agent: agentName, kind: 'skill', name });
+  return {
+    files: {
+      ...agent('mailer', ['post', 'greet']),
+      ...agent('poster', ['post']),
+      ...agent('keeper', ['post'], true),
+      'pipelines/post.yaml': 'name: post\nsteps:\n  - id: one\n    agent: mailer\n    skill: post\n    task: Do it\n  - id: two\n    agent: writer\n    ask: Do it\nallow: [send] # safe\n',
+    },
+    use,
+  };
+})();
+
+test('says when a step that is added or changed can use an allowed tool that it could not use before', async (t) => {
+  const { files, use } = SENDERS;
+  const { change } = await open(t, { files });
+  const allowed = async (value) => {
+    const { status, body } = await change(value, 'post');
+    assert.equal(status, 200, JSON.stringify(body));
+    return body.allowed;
+  };
+  const edit = (id, more) => allowed({ type: 'step', id, step: step(id, more) });
+  assert.deepEqual(await edit('two', { input: 'Do more' }), []);
+  assert.deepEqual(await edit('two', use('poster', 'post')), ['send']);
+  assert.deepEqual(await edit('two', { ...use('poster', 'post'), input: 'Do more' }), [], 'it could before');
+  assert.deepEqual(await edit('two', use('mailer', 'post')), ['send'], 'the tool of another agent');
+  assert.deepEqual(await edit('two', use('mailer', 'greet')), [], 'the same tool');
+  assert.deepEqual(await allowed({ type: 'step', id: 'two', step: step('second', use('mailer', 'greet')) }), [], 'only a new name');
+  assert.deepEqual(await allowed({ type: 'step', id: null, step: step('three', use('poster', 'post')) }), ['send']);
+  assert.deepEqual(await allowed({ type: 'copy-step', id: 'three' }), ['send']);
+  assert.deepEqual(await edit('three', use('keeper', 'post')), [], 'this one never asks');
+  assert.deepEqual(await allowed({ type: 'remove-step', id: 'three' }), []);
+  assert.deepEqual(await allowed({ type: 'info', description: 'New' }), []);
+});
+
+test('the last step that uses an allowed tool can go only after the tool is out of allow', async (t) => {
+  const { files, use } = SENDERS;
+  const { change, dir, project, read } = await open(t, { files });
+  const answer = 'no other step can use "send", which "allow" in pipelines/post.yaml names. Take it out of "allow" in the file first';
+  for (const value of [{ type: 'remove-step', id: 'one' }, { type: 'step', id: 'one', step: step('one') }]) {
+    const { status, body } = await change(value, 'post');
+    assert.deepEqual([status, body.error, body.problems], [400, 'not_valid', [answer]]);
+  }
+  assert.equal((await change({ type: 'step', id: 'two', step: step('two', use('poster', 'post')) }, 'post')).status, 200);
+  assert.equal((await change({ type: 'remove-step', id: 'one' }, 'post')).status, 200);
+
+  await put(dir, 'pipelines/post.yaml', files['pipelines/post.yaml'].replace('allow: [send] # safe\n', ''));
+  await project.reload();
+  assert.equal((await change({ type: 'remove-step', id: 'one' }, 'post')).status, 200);
+  assert.equal((await read('pipelines/post.yaml')).includes('mailer'), false);
+});
+
+test('inputs of a scheduled pipeline are renamed in its schedule too, and a new one needs a text there', async (t) => {
+  const { time } = fakeTime('2027-01-04T00:30:00.000Z');
+  const schedule = '# Times\nschedule:\n  - cron: "0 9 * * *" # daily\n    timezone: UTC\n    input:\n      topic: Otters\n';
+  const { change, now, read } = await open(t, { time, files: { 'pipelines/reel.yaml': FLOW + schedule } });
+  const input = [{ name: 'animal', label: 'Which animal', was: 'topic' }];
+  const { status, body } = await change({ type: 'info', input });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.ok((await read('pipelines/reel.yaml')).endsWith(schedule.replace('topic', 'animal')));
+  assert.equal((await now()).pipelines[0].schedule.next, '2027-01-04T09:00:00.000Z');
+  const refused = await change({ type: 'info', input: [{ ...input[0], was: 'animal' }, { name: 'tone', label: 'Tone' }] });
+  assert.equal(refused.body.error, 'not_valid');
+  assert.match(refused.body.problems[0], /^the schedule has no text for the new input "tone"/);
+});
+
 test('a skill is described with the model its doer uses, and a review uses the one of the agent', async (t) => {
   const skill = (name, brains) => `---\nname: ${name}\ndescription: Writes.\n${brains}---\nWrite it.\n`;
   const { now, call, brain } = await open(t, {

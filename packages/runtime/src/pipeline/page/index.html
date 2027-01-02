@@ -79,6 +79,7 @@
         <div class="top-text">
           <h2 id="title" tabindex="-1"></h2>
           <p class="hint" id="about"></p>
+          <p class="hint" id="started-by"></p>
         </div>
         <div class="totals" id="totals">
           <span class="status" id="run-status"></span>
@@ -94,6 +95,13 @@
           <button type="button" class="btn sand" id="open-input">New run</button>
         </div>
       </header>
+      <div class="strip calm" id="schedule" role="group" aria-label="Schedule" hidden>
+        <div>
+          <p id="schedule-next"></p>
+          <p class="hint" id="schedule-skipped"></p>
+        </div>
+        <button type="button" class="btn" id="schedule-pause"></button>
+      </div>
       <div class="strip calm" id="outdated" hidden>
         <span>The pipeline was changed after this run.</span>
         <button type="button" class="btn" id="update-run">Use the new steps here</button>

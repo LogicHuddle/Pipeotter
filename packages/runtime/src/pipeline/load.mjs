@@ -479,6 +479,18 @@ function toolsOf(step, project) {
 }
 
 /**
+ * The tools that a step uses without asking only because `allow` names them.
+ * @param {Step} step
+ * @param {string[]} allow
+ * @param {Project} project
+ * @returns {string[]}
+ */
+export function preapprovedIn(step, allow, project) {
+  const { agent, tools } = toolsOf(step, project) ?? { tools: [] };
+  return [...tools].filter((tool) => agent && allow.includes(tool) && asksForSignoff(agent, tool));
+}
+
+/**
  * The tools that runs may use without asking. Each has to be one that a step
  * can use and that would ask, so that a wrong name does not go unseen.
  * @param {unknown} raw

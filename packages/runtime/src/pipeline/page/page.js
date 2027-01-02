@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, shortModel, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
+import { allowedWords, asText, bytes, clock, describeActivity, describeEvents, doerModel, duration, money, roles, rounds, scheduleWords, shortModel, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -12,6 +12,8 @@ const CARD_TEXT = 160;
 const SETTLE_MS = 400;
 /** How long a button that started something stays locked. */
 const STARTED_MS = 1000;
+/** How often to look whether the next run is now "today" and no longer "tomorrow". */
+const DAY_CHECK_MS = 60_000;
 const PREVIEWS = [
   ['img', /\.(png|jpe?g|gif|webp)$/i],
   ['video', /\.(mp4|webm)$/i],
@@ -146,6 +148,7 @@ function explain(result) {
   if (code === 'invalid_input') return 'The pipeline now asks for something this run does not have (' + message + '). Start a new run instead.';
   if (code === 'draft_busy') return 'Claude is already writing another draft.';
   if (code === 'draft_failed') return message.replace(/[.\s]*$/, '.');
+  if (code === 'no_schedule') return 'This pipeline no longer has a schedule.';
   if (code === 'unknown_run') return 'This run could not be found.';
   if (code === 'unknown_pipeline') return 'This pipeline is no longer in the project.';
   if (result.status === 413 || message === 'body too large') return 'That text is too long to send.';
@@ -401,6 +404,7 @@ function draw() {
   drawDock(run);
   // While something runs, its time goes on.
   if (run && !isOver(run) && run.status !== 'queued' && !offline) tickTimer = setTimeout(draw, 1000);
+  else if (!run && pipeline.schedule) tickTimer = setTimeout(draw, DAY_CHECK_MS);
 }
 
 const pipelineItems = new Map();
@@ -452,6 +456,7 @@ function drawRuns() {
       const row = el('span', 'item-row');
       row.append(item.time, item.status);
       item.node.append(el('span', 'item-name', run.pipeline), row);
+      if (startedWords(run)) item.node.append(el('span', 'item-note', startedWords(run)));
       runItems.set(run.id, item);
     }
     setText(item.time, clock(run.createdAt));
@@ -485,11 +490,38 @@ function drawTop(run, pipeline) {
   $('add-step').hidden = $('open-settings').hidden = isDraft || Boolean(run);
   if (pipeline) for (const [id, target] of [['add-step', NEW_STEP], ['open-settings', SETTINGS]]) $(id).setAttribute('aria-pressed', String(view.picked === target));
   document.title = (run ? WORDS[run.status] + ' · ' : '') + name + ' · Pipeotter';
+  drawSchedule(run ? null : pipeline.schedule);
+  setText($('started-by'), run ? startedWords(run) : '');
+  $('started-by').hidden = !$('started-by').textContent;
   if (!run) return;
   setStatus($('run-status'), run.status);
   setText($('total-time'), duration(run.steps.reduce((sum, step) => sum + stepTime(run, step), 0)));
   setText($('total-cost'), money(run.usage.costUsd));
 }
+
+/** When the pipeline starts by itself. The times themselves are changed in its file. */
+function drawSchedule(schedule) {
+  if (!schedule) { without($('schedule'), () => { $('schedule').hidden = true; }); return; }
+  const words = scheduleWords(schedule, new Date());
+  setText($('schedule-next'), words.next);
+  setText($('schedule-skipped'), words.skipped);
+  $('schedule-skipped').hidden = !words.skipped;
+  setText($('schedule-pause'), schedule.paused ? 'Resume schedule' : 'Pause schedule');
+  $('schedule').hidden = false;
+}
+
+$('schedule-pause').addEventListener('click', (ev) => {
+  if (isRepeat(ev)) return;
+  once($('schedule-pause'), async () => {
+    const name = view.pipeline;
+    const result = await post(pipelinePath(name, '/schedule'), { paused: !findPipeline(name).schedule.paused });
+    if (!result.ok) { notify(explain(result)); await loadProject(); return; }
+    projectCount += 1;
+    project = result.data.project;
+    draw();
+    say('the schedule', scheduleWords(findPipeline(name).schedule, new Date()).next);
+  });
+});
 
 // ---------- input form ----------
 let formShape = '';
@@ -920,16 +952,16 @@ async function sendEdit(url, body, done) {
   projectCount += 1;
   project = result.data.project;
   if (done) done();
-  showSaved(project.undo ? project.undo.label : '');
+  showSaved(project.undo ? project.undo.label : '', allowedWords(result.data.allowed || []));
   draw();
   return { ok: true, name: result.data.name };
 }
 
 function pipelinePath(name, tail) { return '/api/pipelines/' + encodeURIComponent(name) + tail; }
 
-function showSaved(text) {
+function showSaved(text, more) {
   if (!text) { without($('saved'), () => { $('saved').hidden = true; }); return; }
-  $('saved-text').textContent = text + '.';
+  $('saved-text').textContent = text + '.' + (more ? ' ' + more : '');
   $('undo').hidden = !project.undo;
   $('saved').hidden = false;
 }

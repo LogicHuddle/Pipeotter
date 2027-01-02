@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { activityRuns, describeActivity, describeEvents, doerModel, parseProse, roles, rounds, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
+import { activityRuns, allowedWords, describeActivity, describeEvents, doerModel, parseProse, roles, rounds, scheduleWords, shownRuns, startedWords, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -14,7 +14,7 @@ const steps = (...ids) => ids.map((id) => ({ id }));
 const plain = (text) => [{ text, kind: 'plain' }];
 
 test('the page has one element for each part', () => {
-  for (const id of ['pipelines', 'runs', 'inputs', 'run', 'steps', 'ask', 'step', 'result', 'dock']) {
+  for (const id of ['pipelines', 'runs', 'inputs', 'run', 'steps', 'ask', 'step', 'result', 'dock', 'schedule']) {
     assert.equal(html.split(` id="${id}"`).length - 1, 1, id);
   }
 });
@@ -147,6 +147,61 @@ test('the list of pipelines shows a run that waits for you before a newer one', 
     assert.equal(shown.get('reel'), waiting);
     assert.equal(shown.get('news').status, 'failed');
   }
+});
+
+// ---------- schedules ----------
+/** The words in this time zone, on Monday the 4th of January 2027 at 10:30 there. */
+function wordsIn(t, zone, now) {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  t.after(() => {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  });
+  return (over) => scheduleWords({ next: null, paused: false, skipped: null, ...over }, new Date(now));
+}
+
+test('the next run is told in the local time of the browser', (t) => {
+  const words = wordsIn(t, 'Asia/Kolkata', '2027-01-04T05:00:00.000Z');
+  const next = (at) => words({ next: at }).next;
+  assert.equal(next('2027-01-04T18:29:00.000Z'), 'Next run: today 23:59');
+  assert.equal(next('2027-01-04T18:30:00.000Z'), 'Next run: tomorrow 00:00');
+  assert.equal(next('2027-01-06T03:30:00.000Z'), 'Next run: Wed 09:00');
+  assert.equal(next('2027-01-10T03:30:00.000Z'), 'Next run: Sun 09:00');
+  // Not "Mon", which could be today.
+  assert.equal(next('2027-01-11T03:30:00.000Z'), 'Next run: Jan 11, 09:00');
+  assert.equal(next('2028-02-29T03:30:00.000Z'), 'Next run: Feb 29, 2028, 09:00');
+});
+
+test('the days of the next run are right over a change of summer time', (t) => {
+  const words = wordsIn(t, 'Europe/Berlin', '2027-03-27T22:30:00.000Z');
+  assert.equal(words({ next: '2027-03-28T01:30:00.000Z' }).next, 'Next run: tomorrow 03:30');
+  assert.equal(words({ next: '2027-03-28T22:30:00.000Z' }).next, 'Next run: Mon 00:30');
+});
+
+test('a schedule that is paused or rests says so and promises no time', () => {
+  const words = (over) => scheduleWords({ next: null, paused: false, skipped: null, ...over }, new Date());
+  assert.deepEqual(words({ paused: true }), { next: 'The schedule is paused. No run starts by itself.', skipped: '' });
+  assert.equal(words({}).next, 'No run starts by itself until the problem in the changed files is fixed.');
+});
+
+test('a time that was skipped is told with its reason', (t) => {
+  const words = wordsIn(t, 'Asia/Kolkata', '2027-01-04T05:00:00.000Z');
+  const skipped = (at, reason = 'the last scheduled run was not finished') => words({ skipped: { at, reason } }).skipped;
+  assert.equal(skipped('2027-01-04T03:30:00.000Z'), 'Skipped today 09:00: the last scheduled run was not finished.');
+  assert.equal(skipped('2027-01-03T03:30:00.000Z'), 'Skipped yesterday 09:00: the last scheduled run was not finished.');
+  assert.equal(skipped('2026-12-31T03:30:00.000Z', 'the run could not start: no room.'), 'Skipped Dec 31, 2026, 09:00: the run could not start: no room.');
+});
+
+test('a run says when a schedule started it', () => {
+  assert.equal(startedWords({ startedBy: 'schedule' }), 'Started by the schedule');
+  assert.equal(startedWords({ startedBy: 'person' }), '');
+});
+
+test('says which tools a changed step may now use without asking', () => {
+  assert.equal(allowedWords([]), '');
+  assert.equal(allowedWords(['post-message']), 'post-message in this step runs without asking, as "allow" in the file names it.');
+  assert.equal(allowedWords(['pay', 'post-message']), 'pay and post-message in this step run without asking, as "allow" in the file names them.');
 });
 
 // ---------- a doer and a reviewer ----------

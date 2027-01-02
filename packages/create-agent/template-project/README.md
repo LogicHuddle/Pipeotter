@@ -50,4 +50,17 @@ npx pipeotter validate
 
 The first two make files with example text for you to fill in. `validate` finds mistakes before you spend anything. While `dev` is open, it takes in your changes by itself.
 
+## Run it on a schedule
+
+Add this at the end of `pipelines/reel-script.yaml` to start a run at 9:00 on workdays:
+
+```yaml
+schedule:
+  - cron: "0 9 * * 1-5"
+    input:
+      topic: Something new about octopuses
+```
+
+It works only while `dev` or `npx pipeotter start` is open and the computer is awake. Each run uses your Claude account. You can pause the schedule on the page. A tool that cannot be undone still waits for your sign-off, unless you name it under `allow` in the same file. Every run of this pipeline then uses it without asking you.
+
 The page has no login. Keep it on your own computer.

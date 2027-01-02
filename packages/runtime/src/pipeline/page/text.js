@@ -183,6 +183,45 @@ export function clock(iso, withSeconds) {
   return date.toLocaleString([], { month: 'short', day: 'numeric', ...time });
 }
 
+// ---------- schedules ----------
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A day and its time where the browser is. Only the next six days go by their name, as one later has the name of today. */
+function dayAndTime(at, now) {
+  const dayOf = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+  const days = dayOf(at) - dayOf(now);
+  const near = { '-1': 'yesterday', 0: 'today', 1: 'tomorrow' }[days];
+  const time = at.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  if (near) return near + ' ' + time;
+  if (days > 0 && days < 7) return at.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + time;
+  const year = at.getFullYear() === now.getFullYear() ? undefined : 'numeric';
+  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: year }) + ', ' + time;
+}
+
+/**
+ * What a pipeline does by itself, in words.
+ * @param {{ next: string | null, paused: boolean, skipped: { at: string, reason: string } | null }} schedule
+ * @param {Date} now
+ */
+export function scheduleWords({ next, paused, skipped }, now) {
+  let words = 'No run starts by itself until the problem in the changed files is fixed.';
+  if (paused) words = 'The schedule is paused. No run starts by itself.';
+  else if (next) words = 'Next run: ' + dayAndTime(new Date(next), now);
+  return {
+    next: words,
+    skipped: skipped ? 'Skipped ' + dayAndTime(new Date(skipped.at), now) + ': ' + skipped.reason.replace(/[.\s]*$/, '.') : '',
+  };
+}
+
+export function startedWords(run) { return run.startedBy === 'schedule' ? 'Started by the schedule' : ''; }
+
+/** What to know after saving a step that may now use these tools without asking. */
+export function allowedWords(tools) {
+  if (!tools.length) return '';
+  const one = tools.length === 1;
+  return tools.join(' and ') + ' in this step ' + (one ? 'runs' : 'run') + ' without asking, as "allow" in the file names ' + (one ? 'it' : 'them') + '.';
+}
+
 export function bytes(n) {
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';

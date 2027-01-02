@@ -132,6 +132,59 @@ test('a copy may use no tool without asking and has no schedule; all else stays'
   assert.deepEqual(parse(copyPipeline('{ name: reel, allow: [send], steps: [], schedule: [] }', 'other')), { name: 'other', steps: [] });
 });
 
+const BY_ITSELF = `${FLOW}# Only what is safe to do twice
+allow: [send] # it is safe
+# Times
+schedule:
+  - cron: "0 9 * * 1-5" # before work
+    timezone: Asia/Kolkata
+    input:
+      topic: Otters # the usual
+      tone: Warm
+  # And once a week
+  - cron: "0 9 * * 6"
+    input: { topic: Seals, tone: Calm }
+`;
+
+test('edits keep allow, the schedule and their comments', () => {
+  const [, kept] = BY_ITSELF.split('# Only what');
+  const changes = [
+    { type: 'info', description: 'New', output: '{{steps.script.output}}' },
+    { type: 'step', id: 'title', step: step('title', { input: 'A new title' }) },
+    { type: 'step', id: 'script', step: step('text') },
+    { type: 'step', id: null, step: step('last') },
+    { type: 'copy-step', id: 'title' },
+    { type: 'remove-step', id: 'research' },
+  ];
+  for (const change of changes) assert.ok(changePipeline(BY_ITSELF, change).includes(`# Only what${kept}`), change.type);
+});
+
+test('the schedule follows when an input is renamed or removed', () => {
+  const change = (...input) => changePipeline(BY_ITSELF, { type: 'info', input });
+  const topic = { name: 'topic', label: 'Topic', was: 'topic' };
+  const tone = { name: 'tone', label: 'Tone', was: 'tone' };
+  const scheduled = (text) => parse(text).schedule.map((entry) => entry.input);
+
+  const renamed = change({ ...topic, name: 'animal' }, tone);
+  assert.deepEqual(scheduled(renamed), [{ animal: 'Otters', tone: 'Warm' }, { animal: 'Seals', tone: 'Calm' }]);
+  for (const line of ['allow: [send] # it is safe', '# before work', '      animal: Otters # the usual', '  # And once a week']) assert.ok(renamed.includes(line), line);
+  assert.deepEqual(scheduled(change({ ...topic, name: 'tone' }, { ...tone, name: 'topic' }))[0], { tone: 'Otters', topic: 'Warm' });
+
+  assert.deepEqual(scheduled(change(tone)), [{ tone: 'Warm' }, { tone: 'Calm' }]);
+  assert.deepEqual(scheduled(change()), [undefined, undefined]);
+  // Taken out and added again under the same name.
+  assert.deepEqual(scheduled(change({ name: 'topic', label: 'Topic' }, tone))[0], { topic: 'Otters', tone: 'Warm' });
+});
+
+test('a new input that the schedule has no text for is refused in plain words', () => {
+  const input = [...['topic', 'tone'].map((name) => ({ name, label: name, was: name })), { name: 'length', label: 'How long' }];
+  assert.throws(() => changePipeline(BY_ITSELF, { type: 'info', input }), {
+    code: 'not_valid',
+    message: 'the schedule has no text for the new input "length". Add the input in the pipeline file instead, with its text for every time of the schedule',
+  });
+  assert.equal(parse(changePipeline(FLOW, { type: 'info', input })).input.length, 'How long');
+});
+
 test('agent text changes below the settings only', () => {
   const settings = '---\nformat: 1 # keep\nname: x\n---\n';
   assert.equal(changeBody(`${settings}\n# Old\n`, '\nNew\n---\nmore'), `${settings}New\n---\nmore\n`);

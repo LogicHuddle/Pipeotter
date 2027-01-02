@@ -93,6 +93,16 @@ test('a draft that does not work is tried once more with what was wrong', async 
   assert.equal(calls.length, 4);
 });
 
+test('a draft stops for a yes only when the job asks for it, and never runs by itself', async (t) => {
+  const { post, calls } = await open(t, [DRAFT]);
+  assert.equal((await post('/api/drafts', { text: 'x' })).status, 200);
+  assert.match(calls[0].system, /"approve": [^\n]*Add one only when the person asks/);
+  assert.match(calls[0].system, /cannot start by itself/);
+  for (const more of [{ allow: ['send'] }, { schedule: [] }]) {
+    assert.deepEqual(code(await post('/api/drafts/save', { draft: { ...DRAFT, ...more } })), [400, 'not_valid']);
+  }
+});
+
 test('a review on a step that cannot have one is sent back to Claude', async (t) => {
   const broken = { ...DRAFT, steps: [...DRAFT.steps.slice(0, 2), { ...DRAFT.steps[2], review: true }] };
   const { post, calls } = await open(t, [broken, DRAFT]);
