@@ -1,9 +1,17 @@
 #!/usr/bin/env node
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findInstalled } from '../src/installed.mjs';
 import { nodeProblem } from '../src/node-version.mjs';
 
 const problem = nodeProblem();
 if (problem) {
   console.error(problem);
+  process.exit(1);
+}
+
+const installed = findInstalled(process.argv.slice(2), fileURLToPath(import.meta.url));
+if (installed.problem) {
+  console.error(installed.problem);
   process.exit(1);
 }
 
@@ -15,6 +23,10 @@ process.on('warning', (warning) => {
   for (const print of printers) print.call(process, warning);
 });
 
-// Imported only now: it loads `node:sqlite`, which an older Node does not have.
-const { main } = await import('../src/index.mjs');
-await main();
+if (installed.bin) {
+  await import(pathToFileURL(installed.bin).href);
+} else {
+  // Imported only now: it loads `node:sqlite`, which an older Node does not have.
+  const { main } = await import('../src/index.mjs');
+  await main();
+}

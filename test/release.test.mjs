@@ -31,7 +31,7 @@ async function checkAgreement(dir, expected) {
       }
     }
   }
-  const create = await readFile(path.join(dir, 'packages/create-agent/bin/create.mjs'), 'utf8');
+  const create = await readFile(path.join(dir, 'packages/create-agent/src/index.mjs'), 'utf8');
   assert.equal(create.match(/const VERSION = '([^']+)'/)[1], version);
   const docker = await readFile(path.join(dir, 'packages/create-agent/template/Dockerfile'), 'utf8');
   assert.equal(docker.match(/^FROM ghcr\.io\/logichuddle\/pipeotter-base:(\S+)$/m)[1], version);
@@ -81,8 +81,8 @@ test('setVersion rewrites every location', async () => {
     await mkdir(path.join(tmp, 'packages', d), { recursive: true });
     await cp(path.join(root, 'packages', d, 'package.json'), path.join(tmp, 'packages', d, 'package.json'));
   }
-  await mkdir(path.join(tmp, 'packages/create-agent/bin'), { recursive: true });
-  await cp(path.join(root, 'packages/create-agent/bin/create.mjs'), path.join(tmp, 'packages/create-agent/bin/create.mjs'));
+  await mkdir(path.join(tmp, 'packages/create-agent/src'), { recursive: true });
+  await cp(path.join(root, 'packages/create-agent/src/index.mjs'), path.join(tmp, 'packages/create-agent/src/index.mjs'));
   await mkdir(path.join(tmp, 'packages/create-agent/template'), { recursive: true });
   for (const f of ['package.json', 'Dockerfile']) {
     await cp(path.join(root, 'packages/create-agent/template', f), path.join(tmp, 'packages/create-agent/template', f));
@@ -153,8 +153,11 @@ test('README leads from nothing to a pipeline, then to a single agent', async ()
     'node scripts/local-agent.mjs create my-agent --agent --dir ..',
     '## Later: with npm',
     'do not work yet',
-    'npm create pipeotter my-project',
-    'npm create pipeotter my-agent -- --agent',
+    'npm install -g pipeotter',
+    'pipeotter create my-project',
+    'pipeotter dev',
+    'pipeotter create my-agent --agent',
+    'npx pipeotter create my-project',
   ]) {
     const at = readme.indexOf(s, from);
     assert.notEqual(at, -1, `README missing, or out of order: ${s}`);
@@ -213,4 +216,11 @@ test('base image carries source and license labels', async () => {
   const d = await readFile(path.join(root, 'docker/Dockerfile.base'), 'utf8');
   assert.ok(d.includes('org.opencontainers.image.source="https://github.com/LogicHuddle/Pipeotter"'));
   assert.ok(d.includes('org.opencontainers.image.licenses="Apache-2.0"'));
+});
+
+test('the first publish by hand has the same order as the release', async () => {
+  const y = await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const doc = await readFile(path.join(root, 'docs/releasing.md'), 'utf8');
+  const byHand = doc.match(/npm publish --access public([^`]+)```/)[1].match(/(?<=-w )\S+/g);
+  assert.deepEqual(byHand, y.match(/^ +for name in (.+); do$/m)[1].split(' '));
 });

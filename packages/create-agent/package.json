@@ -11,6 +11,7 @@
     "url": "git+https://github.com/LogicHuddle/Pipeotter.git",
     "directory": "packages/create-agent"
   },
+  "exports": "./src/index.mjs",
   "bin": {
     "create-pipeotter": "bin/create.mjs"
   },

@@ -25,7 +25,7 @@ hand:
    ```sh
    npm login
    npm publish --access public -w @pipeotter/runtime -w @pipeotter/testing \
-     -w @pipeotter/brain-claude-code -w pipeotter -w create-pipeotter
+     -w @pipeotter/brain-claude-code -w create-pipeotter -w pipeotter
    ```
 
 3. On npmjs.com, open the settings of each of the five packages and add a **Trusted publisher**:

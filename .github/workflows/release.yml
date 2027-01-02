@@ -72,7 +72,7 @@ jobs:
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          for name in @pipeotter/runtime @pipeotter/testing @pipeotter/brain-claude-code pipeotter create-pipeotter; do
+          for name in @pipeotter/runtime @pipeotter/testing @pipeotter/brain-claude-code create-pipeotter pipeotter; do
             code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$name/$VERSION")
             case "$code" in
               200) echo "::notice::$name $VERSION is already on npm, so it was skipped." ;;

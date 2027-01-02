@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Command } from 'commander';
+import { createCommand } from './commands/create.mjs';
 import { devCommand } from './commands/dev.mjs';
 import { doctorCommand } from './commands/doctor.mjs';
 import { newCommand } from './commands/new.mjs';
@@ -55,6 +56,19 @@ export function buildProgram() {
     .option('--dir <path>', 'agent or project directory', process.cwd())
     .exitOverride(usageExit)
     .showHelpAfterError();
+
+  program.command('create')
+    .description('Make a new project and install it')
+    .argument('<name>', 'name of the project and its folder')
+    .option('--agent', 'make a single agent instead of a project')
+    .option('--dir <path>', 'folder to make it in (default: the current one)')
+    .action(async function action(name, options) {
+      process.exitCode = await createCommand({
+        parent: resolveDir(this),
+        name,
+        agent: options.agent === true,
+      });
+    });
 
   addDir(program.command('start').description('Run the agent or project'))
     .action(async function action() {

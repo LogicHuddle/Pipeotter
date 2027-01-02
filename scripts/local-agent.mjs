@@ -54,13 +54,15 @@ export function pointAtPacks(agentDir, tarballs) {
       pkg[field][name] = `file:${tarballs[name]}`;
     }
   }
+  // No dependency of the project itself, but of `pipeotter`.
+  pkg.overrides = { ...pkg.overrides, 'create-pipeotter': `file:${tarballs['create-pipeotter']}` };
   fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
 }
 
 function install(agentDir) {
   // Tarball contents change between packs; drop the lock so npm re-reads them.
   fs.rmSync(path.join(agentDir, 'package-lock.json'), { force: true });
-  for (const own of ['@pipeotter', 'pipeotter']) {
+  for (const own of ['@pipeotter', 'pipeotter', 'create-pipeotter']) {
     fs.rmSync(path.join(agentDir, 'node_modules', own), { recursive: true, force: true });
   }
   run(npm, ['install', '--no-audit', '--no-fund'], agentDir);

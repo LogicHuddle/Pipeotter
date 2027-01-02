@@ -224,14 +224,25 @@ Without `preapprove`, a scheduled run waits for sign-off at any irreversible ste
 
 ## Later: with npm
 
-**These commands do not work yet.** Once the packages are on npm, you will not need a copy of this repo:
+**These commands do not work yet.** Once the packages are on npm, you will not need a copy of this repo. You install Pipeotter once:
 
 ```sh
-npm create pipeotter my-project            # a project with two agents
-npm create pipeotter my-agent -- --agent   # a single agent; keep the extra --
+npm install -g pipeotter
 ```
 
-Then, in the new folder, run `npm install`, `npx pipeotter doctor` and `npx pipeotter dev`.
+Then, for each new project:
+
+```sh
+pipeotter create my-project
+cd my-project
+pipeotter dev
+```
+
+`create` also installs the project. For a single agent, use `pipeotter create my-agent --agent`. In all the commands above you can then type `pipeotter` instead of `npx pipeotter`.
+
+If the first command stops with a permissions error (`EACCES`), skip it. Use `npx pipeotter create my-project`, and keep typing `npx pipeotter` in your project.
+
+Each project keeps its own version of Pipeotter, and `pipeotter` uses that one. Updating the one on your computer changes no project.
 
 ## Stay safe
 
