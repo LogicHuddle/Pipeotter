@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {import('./load.mjs').Step['kind']} kind
  * @property {string | null} name The skill or workflow.
  * @property {'pending' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'} status
+ * @property {boolean} [inLine] Whether its agent run still waits for the agent to be free. The step is `running` meanwhile.
  * @property {string | null} runId The agent run of the current attempt.
  * @property {string[]} attempts Every run id used for this step, the current one last.
  * @property {*} input The step's input with all references filled in.
