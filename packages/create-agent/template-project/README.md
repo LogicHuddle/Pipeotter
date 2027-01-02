@@ -20,6 +20,8 @@ npx pipeotter dev
 
 `dev` prints an address, usually http://127.0.0.1:3000. Open it in your browser, type a topic and press **Run**. Press Ctrl+C in the terminal to stop.
 
+Up to three runs work at the same time, which spends money faster; to change the number, make a file `pipeotter.config.mjs` with the line `export default { maxActive: 1 };`.
+
 The researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use the script.
 
 ## What is in here
@@ -36,7 +38,7 @@ Run this in a second terminal, while `dev` is open or not:
 npx pipeotter new pipeline
 ```
 
-Claude Code opens, discusses the pipeline with you and builds it. It can also write the tools a step needs to reach a website, a file or another program. It uses your Claude account. Type `/exit` when you are done. `dev` restarts when code is added, so a step that is working at that moment is paid for again.
+Claude Code opens, discusses the pipeline with you and builds it. It can also write the tools a step needs to reach a website, a file or another program. It uses your Claude account. Type `/exit` when you are done. `dev` restarts when code is added, so the steps that are working at that moment are paid for again.
 
 ## Change it
 

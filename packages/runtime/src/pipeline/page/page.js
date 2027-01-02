@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeEvents, duration, money, WORDS } from './text.js';
+import { asText, bytes, clock, describeEvents, duration, money, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -99,16 +99,14 @@ function runPath(id, tail) { return '/api/pipeline-runs/' + encodeURIComponent(i
 function stepPath(runId, stepId, tail) { return runPath(runId, '/steps/' + encodeURIComponent(stepId) + tail); }
 function isOver(run) { return run.status === 'done' || run.status === 'failed' || run.status === 'stopped'; }
 
-/** A run that could not be saved fails with its step still marked as running. */
-function stepStatus(run, step) {
-  if (step.status === 'done' && step.changed) return 'changed';
-  return run.status === 'failed' && (step.status === 'running' || step.status === 'waiting') ? 'stopped' : step.status;
-}
 function stepTime(run, step) {
   if (!step.startedAt) return 0;
   const end = step.finishedAt || (isOver(run) ? run.updatedAt : '');
   return Math.max(0, (end ? Date.parse(end) : Date.now()) - Date.parse(step.startedAt));
 }
+
+/** Whether to show a cost. A new try that is in line has no time yet, but its earlier ones were paid for. */
+function hasCost(step) { return Boolean(step.startedAt) || step.usage.costUsd > 0; }
 
 // ---------- requests ----------
 /** Never rejects; status 0 means that nobody answered. */
@@ -312,26 +310,23 @@ function toggleSide(open) {
 }
 
 // ---------- news for screen readers ----------
-let news = [];
+/** By what they are about, so that only the newest of each is read. */
+const news = new Map();
 let newsTimer = null;
-function say(text) {
-  news.push(text);
+function say(about, text) {
+  news.set(about, text);
   if (newsTimer) return;
   // Changes that come together are read together.
   newsTimer = setTimeout(() => {
     newsTimer = null;
-    $('news').textContent = news.join('. ');
-    news = [];
+    $('news').textContent = [...news.values()].join('. ');
+    news.clear();
   }, 400);
 }
 function announce(before, after) {
-  after.steps.forEach((step, i) => {
-    const was = before.steps[i];
-    if (was && was.status !== step.status && step.status !== 'pending') {
-      say('Step ' + (i + 1) + ', ' + step.id + ': ' + WORDS[step.status]);
-    }
-  });
-  if (before.status !== after.status && (isOver(after) || after.status === 'queued')) say('Run: ' + WORDS[after.status]);
+  for (const [id, text] of stepNews(before, after)) say(id, text);
+  // No step id has a space, so the run cannot take the place of a step.
+  if (before.status !== after.status && (isOver(after) || after.status === 'queued')) say('the run', 'Run: ' + WORDS[after.status]);
 }
 
 // ---------- choosing a card ----------
@@ -410,11 +405,7 @@ function draw() {
 const pipelineItems = new Map();
 function drawPipelines() {
   const list = project ? project.pipelines : [];
-  const newest = new Map();
-  for (const run of runs.values()) {
-    const known = newest.get(run.pipeline);
-    if (!known || known.createdAt < run.createdAt) newest.set(run.pipeline, run);
-  }
+  const shown = shownRuns(runs.values());
   place($('pipelines'), list.map((pipeline) => {
     let item = pipelineItems.get(pipeline.name);
     if (!item) {
@@ -423,7 +414,7 @@ function drawPipelines() {
       item.node.append(el('span', 'item-name', pipeline.name), item.note, item.dots);
       pipelineItems.set(pipeline.name, item);
     }
-    const run = newest.get(pipeline.name);
+    const run = shown.get(pipeline.name);
     const count = pipeline.steps.length + (pipeline.steps.length === 1 ? ' step' : ' steps');
     setText(item.note, run ? LAST_RUN[run.status] : count + ', not run yet');
     item.note.classList.toggle('need', Boolean(run && (run.status === 'waiting' || run.status === 'failed')));
@@ -609,7 +600,7 @@ function drawCards(run, pipeline) {
       title: definition.id,
       text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent || 'Waits for your yes',
       status: run ? stepStatus(run, step) : 'pending',
-      figures: step.startedAt ? duration(stepTime(run, step)) + '  ' + money(step.usage.costUsd) : '',
+      figures: [step.startedAt && duration(stepTime(run, step)), hasCost(step) && money(step.usage.costUsd)].filter(Boolean).join('  '),
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
     });
   });
@@ -1292,7 +1283,8 @@ function makePanel(runId, definition) {
     update(current, step) {
       const state = current ? stepStatus(current, step) : 'pending';
       tabs.paint();
-      timeBox.hidden = costBox.hidden = !step.startedAt;
+      timeBox.hidden = !step.startedAt;
+      costBox.hidden = !hasCost(step);
       setStatus(status, state);
       setText(time, step.startedAt ? duration(stepTime(current, step)) : '');
       setText(cost, money(step.usage.costUsd));
@@ -1306,7 +1298,7 @@ function makePanel(runId, definition) {
       else problem.hidden = !broken;
 
       input.set(step.input, 'What the step gets appears here when it starts.');
-      const waitingFor = { pending: 'Nothing yet. It appears here when the step is done.', running: 'Working on it…', waiting: 'Goes on after your answer.' };
+      const waitingFor = { pending: 'Nothing yet. It appears here when the step is done.', queued: 'Starts when its agent is free.', running: 'Working on it…', waiting: 'Goes on after your answer.' };
       output.set(step.output, waitingFor[state] || 'No output.');
       answer = asText(step.output);
       const over = Boolean(current && isOver(current));
@@ -1328,7 +1320,7 @@ function makePanel(runId, definition) {
       setText(now, last ? shown.length + (shown.length === 1 ? ' event' : ' events') + ', the newest: ' + last.label : 'Nothing yet');
 
       // Both belong to one agent run, and files change until it stops.
-      const settled = state !== 'running' && state !== 'pending';
+      const settled = !['running', 'queued', 'pending'].includes(state);
       const key = step.runId + ' ' + state;
       if (key !== self.loaded) {
         self.loaded = key;
@@ -1549,7 +1541,7 @@ function drawResult(run) {
     $('result').replaceChildren(result.text.node, actions);
   }
   let text = 'Appears here when the run is finished.';
-  if (run && run.status === 'queued') text = 'This run starts when the one before it is finished.';
+  if (run && run.status === 'queued') text = 'Starts when another run finishes or waits for you.';
   if (run && run.status === 'done') text = 'The run finished without a result text.';
   if (run && run.status === 'failed') {
     const at = run.steps.findIndex((step) => step.status === 'failed');
@@ -1571,9 +1563,11 @@ function dockState(run) {
     return { icon: 'refresh', title: old === 1 ? 'One step is out of date' : old + ' steps are out of date', text: 'What they use has changed.', run: run.id, label: 'Run them again', tail: '/rerun', body: { mode: 'changed' } };
   }
   if (run.status === 'stopped') return { icon: 'flag', title: 'Stopped', text: 'Steps that are done stay.', run: run.id, label: 'Continue', tail: '/retry', body: {} };
-  if (run.status === 'queued') return { icon: 'list', title: 'In line', text: 'Starts when the run before it is finished.' };
+  if (run.status === 'queued') return { icon: 'list', title: 'In line', text: 'Starts when another run finishes or waits for you.' };
   if (run.status === 'done') return { icon: 'check', title: 'Finished', text: 'The result is ready.', action: 'Read the result', target: RESULT };
-  const at = run.steps.findIndex((step) => step.status === (run.status === 'waiting' ? 'waiting' : run.status === 'failed' ? 'failed' : 'running'));
+  const at = run.status === 'waiting' || run.status === 'failed'
+    ? run.steps.findIndex((step) => step.status === run.status)
+    : stepAtWork(run.steps);
   const step = run.steps[at];
   if (run.status === 'failed') {
     if (!step) return { icon: 'x', title: 'The run could not be finished', text: run.error ? run.error.message : '', action: 'See why', target: RESULT };
@@ -1585,6 +1579,7 @@ function dockState(run) {
     const need = { signoff: 'your sign-off', approval: 'your approval' }[step.waiting && step.waiting.kind] || 'your answer';
     return { icon: made, title: step.id + ' needs ' + need, text: 'The run waits until you choose.', action: 'Open it', target: step.id };
   }
+  if (step.inLine) return { icon: made, title: step.id, text: 'In line. Starts when its agent is free.' };
   return { icon: made, title: step.id, text: 'Working now', live: step.runId };
 }
 

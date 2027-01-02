@@ -7,6 +7,7 @@ import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
 import { boundAddress, closeServer, listen, resolveDrivers, start } from '../start.mjs';
 import { createBrains } from '../brains/registry.mjs';
+import { loadAgent } from '../loader/index.mjs';
 import { createDrafter } from './draft.mjs';
 import { createLiveProject } from './live.mjs';
 import { loadProject } from './load.mjs';
@@ -14,6 +15,9 @@ import { lockProject } from './lock.mjs';
 import { createPipelineRunner } from './runner.mjs';
 import { createProjectServer } from './server.mjs';
 import { openPipelineStore } from './store.mjs';
+
+/** How many steps may wait in line for one agent, unless the agent says so itself. */
+const MAX_QUEUE = 10_000;
 
 /**
  * Boot a project in one process: every agent, the pipeline runner and one HTTP
@@ -114,11 +118,24 @@ export async function startProject({
     /** @param {string} name */
     const startAgent = async (name) => {
       const home = path.join(data, 'agents', name);
+      const dir = path.join(project.dir, 'agents', name);
+      // As the file says it, before the defaults: only then is it the agent's own choice.
+      const { rawConfig } = await loadAgent(dir);
+      const own = /** @type {{ concurrency?: number, maxQueue?: number } | undefined} */ (rawConfig.runs);
       const agent = await start({
-        dir: path.join(project.dir, 'agents', name),
+        dir,
         drivers: driverList,
-        // Both: a loaded agent config already names a database inside the agent folder.
-        config: { benchDir: path.join(home, 'bench'), storePath: path.join(home, 'pipeotter.db') },
+        config: {
+          // Both: a loaded agent config already names a database inside the agent folder.
+          benchDir: path.join(home, 'bench'),
+          storePath: path.join(home, 'pipeotter.db'),
+          runs: {
+            // So that runs of the pipeline do not wait for each other at an agent.
+            ...(own?.concurrency === undefined && { concurrency: Math.max(2, project.config.maxActive) }),
+            // A step that cannot get in line fails, so there is room for every run.
+            ...(own?.maxQueue === undefined && { maxQueue: MAX_QUEUE }),
+          },
+        },
         listen: false,
         env,
       });
@@ -127,7 +144,7 @@ export async function startProject({
     };
     for (const name of project.agents.keys()) await startAgent(name);
     const log = createLogger();
-    runner = createPipelineRunner({ agents, store, log });
+    runner = createPipelineRunner({ agents, store, log, maxActive: project.config.maxActive });
 
     // The page loads a run itself, so there is nothing to replay on connect.
     const pulse = createPulse({ events: /** @type {*} */ ({ list: () => [] }) });

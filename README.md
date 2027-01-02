@@ -88,7 +88,7 @@ A draft can only think, write, check and use the web. For posting, making a vide
 npx pipeotter new pipeline
 ```
 
-Claude Code opens, discusses the pipeline with you and builds it, with its tools if it needs any. It uses your Claude account, and asks for your approval as your Claude Code setup requires. Type `/exit` when you are done. The command then checks your project and names the new pipeline. While `dev` is open, the pipeline appears on the page by itself. `dev` restarts when code is added, so a step that is working at that moment is paid for again.
+Claude Code opens, discusses the pipeline with you and builds it, with its tools if it needs any. It uses your Claude account, and asks for your approval as your Claude Code setup requires. Type `/exit` when you are done. The command then checks your project and names the new pipeline. While `dev` is open, the pipeline appears on the page by itself. `dev` restarts when code is added, so the steps that are working at that moment are paid for again.
 
 ## Change your project
 
@@ -119,7 +119,7 @@ npx pipeotter validate
 
 `validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it takes in changed pipelines, `AGENT.md` and `SKILL.md` files by itself. A run that has started keeps its steps. If a file has a mistake, the page says so and goes on with the last version that worked.
 
-After a change to code or settings, `dev` starts again. Save those between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
+After a change to code or settings, `dev` starts again. Save those between runs: for every step that is working at that moment, the last question to Claude is asked, and paid for, again.
 
 ### Change a run
 
@@ -130,6 +130,18 @@ On the page, **Stop** ends a run where it is, and **Continue** goes on from ther
 - go back to an older version of its output. The last 10 are kept.
 
 Steps that used something you changed are marked as out of date. **Run them again** runs those and the steps that use them, and leaves the rest. If you changed the pipeline since, **Use the new steps here** brings the new steps into the old run.
+
+### Several runs at once
+
+Up to three runs work at the same time, also several of one pipeline. The rest wait in line. A run that only waits for you does not count, and once you answer it does not wait for a place again, even if three others are working. Its next step may still wait in line for its agent. Money is then spent faster: three runs at once spend about three times as fast as one.
+
+To change the number, from 1 to 20, put `maxActive` in `pipeotter.config.mjs` in your project:
+
+```js
+export default { maxActive: 1 };
+```
+
+Each agent then works on as many steps at once as that number, and at least on two. An agent that sets `runs.concurrency` in its `agent.config.mjs` keeps to its own number, and a step that has to wait for its agent shows **In line**.
 
 ### The pipeline file
 

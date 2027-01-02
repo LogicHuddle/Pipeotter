@@ -124,19 +124,25 @@ for settings. Claude therefore warns before it writes code, so the owner can let
   runs can be opened but not started *(my call)*.
 - The filter is done by the server, so old runs of a rarely used pipeline are always found.
 
-## Part 4: pipelines at the same time
+## Part 4: runs at the same time
 
-- Different pipelines run together. Runs of the same pipeline go one after the other.
-- At most three pipelines work at once, and the rest wait in line *(my call)*. This limits how
-  fast money is spent. `maxActive` in `pipeotter.config.mjs` changes it.
-- A run waiting for the owner doesn't count toward the three, but still holds back later runs of
-  its own pipeline. When answered it goes on at once, even if that briefly makes four.
-- An agent does at most two steps at once, which is its existing default. This corrects what was
-  said in the conversation: two pipelines can use the same agent together, and only a third waits.
+Changed on 2027-01-02, after the owner tried the command: runs of the same pipeline may now
+overlap too, so that one pipeline can work on several inputs together.
+
+- Up to three runs work at once, of different pipelines or of the same one, and the rest wait
+  in line in the order they were started. This limits how fast money is spent. `maxActive` in
+  `pipeotter.config.mjs` changes it.
+- A run in which every open step waits for the owner doesn't count toward the three. When
+  answered it does not wait for a place again, even if that briefly makes four. Its next step may
+  still wait for its agent.
+- An agent does as many steps at once as `maxActive` allows, and never fewer than its default of
+  two. An agent whose own `agent.config.mjs` sets `runs.concurrency` keeps that number.
 - A step waiting for its agent shows as in line, not as working.
-- Answers, sign-offs, retries, saving and restarts work for each run separately. After a
-  restart, every unfinished run is continued without paying twice for finished steps.
-- Retrying a run while another run of that pipeline is active puts it in line.
+- Answers, sign-offs, stopping, retries, saving and restarts work for each run separately. After a
+  restart, every run that had started goes on at once without paying twice for finished steps,
+  even if that is more than `maxActive`. Runs that were in line stay in line.
+- Tools that write outside their step's folder can now run at the same time as themselves. The
+  guide for Claude says so.
 
 ## Testing
 
@@ -144,8 +150,8 @@ for settings. Claude therefore warns before it writes code, so the owner can let
   missing terminal, `--blank`, and the check at the end.
 - Every example in the instructions passes `validate`.
 - History: filtering, **Show older**, runs that arrive while paging, and removed pipelines.
-- Running together: two pipelines overlap, the same pipeline doesn't, the limit holds, answers
-  reach the right run, and a restart continues several runs.
+- Running together: two pipelines overlap, and so do two runs of one pipeline, the limit holds,
+  answers reach the right run, and a restart continues several runs.
 - By hand, with the owner's approval because it costs money: one real conversation that creates
   a pipeline, and one run of it.
 

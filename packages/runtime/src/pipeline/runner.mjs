@@ -31,10 +31,9 @@ import { fill, findRefs } from './template.mjs';
  */
 
 /**
- * @typedef {Object} Active The run being worked on.
+ * @typedef {Object} Active A run being worked on.
  * @property {PipelineRun} run
  * @property {boolean} cancelled
- * @property {Map<string, Watch>} watches By agent run.
  * @property {Map<string, (value: unknown) => void>} asked Questions of the pipeline itself, by id.
  */
 
@@ -194,6 +193,14 @@ function basisOf(run, definition, scope) {
   }
 }
 
+/**
+ * Whether a run counts toward the limit. One that only waits for a person does not.
+ * @param {PipelineRun} run
+ */
+function takesPlace({ steps }) {
+  return steps.some((step) => step.status === 'running') || !steps.some((step) => step.status === 'waiting');
+}
+
 /** @param {PipelineRun} run */
 function outputs(run) {
   const done = run.steps.filter((step) => step.status === 'done');
@@ -238,28 +245,34 @@ function addVersion(step, by, at) {
 }
 
 /**
- * Run pipelines one at a time and their steps in order, one agent run per
- * step. Steps marked as `beside` run together with the one before them. Every
- * change is saved before it is acted on, so `resume()` can go on after a
- * restart without paying for an agent run twice.
- * @param {{ agents: Map<string, RunningAgent>, store: import('./store.mjs').PipelineStore, log?: import('../store/runs.mjs').Logger }} options
+ * Run up to `maxActive` pipelines at the same time and the steps of each in
+ * order, one agent run per step. Steps marked as `beside` run together with the
+ * one before them. Every change is saved before it is acted on, so `resume()`
+ * can go on after a restart without paying for an agent run twice.
+ *
+ * A run that waits for a person gives up its place. It goes on at once when it
+ * is answered, even if that is one run too many for a while.
+ * @param {{ agents: Map<string, RunningAgent>, store: import('./store.mjs').PipelineStore, log?: import('../store/runs.mjs').Logger, maxActive?: number }} options
  */
-export function createPipelineRunner({ agents, store, log }) {
+export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
   /** @type {{ update: Array<(run: PipelineRun) => void>, event: Array<(payload: { runId: string, stepId: string, event: object }) => void> }} */
   const listeners = { update: [], event: [] };
   /** @type {string[]} Ids of the runs to work on next. */
   const queue = [];
-  /** @type {string | null} */
-  let activeId = null;
-  /** @type {Active | null} */
-  let active = null;
+  /** @type {Map<string, Active>} By run. */
+  const active = new Map();
+  /** @type {Map<string, Watch>} Of all active runs, by agent run. */
+  const watches = new Map();
   let stopped = false;
+  /** How many calls of `tell` are going on, one inside the other. */
+  let telling = 0;
+  let pumpPlanned = false;
 
   /** @param {RunningAgent} agent */
   function follow({ runs }) {
     runs.on('update', observe);
     runs.on('emit', (event) => {
-      const watch = active?.watches.get(event.runId);
+      const watch = watches.get(event.runId);
       if (watch) tell('event', { runId: watch.run.id, stepId: watch.step.id, event });
     });
   }
@@ -270,6 +283,7 @@ export function createPipelineRunner({ agents, store, log }) {
    * @param {*} payload
    */
   function tell(type, payload) {
+    telling += 1;
     for (const fn of [...listeners[type]]) {
       try {
         fn(payload);
@@ -278,6 +292,7 @@ export function createPipelineRunner({ agents, store, log }) {
         log?.warn?.('pipeline listener failed', { message: errorMessage(err) });
       }
     }
+    telling -= 1;
   }
 
   function now() {
@@ -317,7 +332,7 @@ export function createPipelineRunner({ agents, store, log }) {
    */
   function getEnded(id) {
     const run = getRun(id);
-    if (!ENDED.has(run.status) || id === activeId) throw codedError('run_busy', 'the run is still going on. Stop it first');
+    if (!ENDED.has(run.status) || active.has(id)) throw codedError('run_busy', 'the run is still going on. Stop it first');
     return run;
   }
 
@@ -342,19 +357,22 @@ export function createPipelineRunner({ agents, store, log }) {
    * @param {AgentRun | null} agentRun
    */
   function observe(agentRun) {
-    const watch = agentRun && active?.watches.get(agentRun.id);
+    const watch = agentRun && watches.get(agentRun.id);
     if (!watch) return;
     const { run, step, earlier, resolve } = watch;
     clearTimeout(watch.saveAgain);
     step.usage = sumUsage([earlier, agentRun.usage]);
+    step.inLine = agentRun.status === 'queued';
     if (['done', 'failed', 'paused'].includes(agentRun.status)) {
-      active?.watches.delete(agentRun.id);
+      watches.delete(agentRun.id);
       resolve(agentRun);
       return;
     }
     step.status = agentRun.status === 'waiting' ? 'waiting' : 'running';
+    if (!step.inLine) step.startedAt ??= now();
     step.waiting = withId(agentRun.waiting, step.waiting);
     run.status = statusOf(run);
+    pumpSoon(); // It may have given up its place.
     try {
       save(run);
     } catch (err) {
@@ -402,7 +420,6 @@ export function createPipelineRunner({ agents, store, log }) {
    */
   async function runAgent(going, step, definition) {
     const { run } = going;
-    step.startedAt ??= now();
     const agent = getAgent(step.agent);
     if (!step.runId) {
       const scope = outputs(run);
@@ -412,6 +429,7 @@ export function createPipelineRunner({ agents, store, log }) {
       step.runId = randomUUID();
       step.attempts.push(step.runId);
       step.status = 'running';
+      step.startedAt = null; // Until the agent works on this attempt.
       run.status = statusOf(run);
       save(run);
     }
@@ -427,7 +445,7 @@ export function createPipelineRunner({ agents, store, log }) {
       .filter((id) => id !== runId)
       .flatMap((id) => agent.runs.get(id)?.usage ?? []);
     return new Promise((resolve) => {
-      going.watches.set(runId, { run, step, agent, earlier: sumUsage(earlier), resolve });
+      watches.set(runId, { run, step, agent, earlier: sumUsage(earlier), resolve });
       if (isNew) {
         agent.runs.submit({
           id: runId,
@@ -457,9 +475,11 @@ export function createPipelineRunner({ agents, store, log }) {
     going.run.status = 'waiting';
     const id = String(step.waiting?.id);
     save(going.run);
+    pumpSoon(); // It may have given up its place.
     return new Promise((resolve) => {
       going.asked.set(id, (value) => {
         going.asked.delete(id);
+        step.status = 'running'; // Takes its place back before another run can start.
         resolve(value);
       });
     });
@@ -565,12 +585,15 @@ export function createPipelineRunner({ agents, store, log }) {
     try {
       result = await runStep(going, step, run.definition.steps[index]);
     } catch (err) {
-      going.watches.delete(String(step.runId));
+      watches.delete(String(step.runId));
       result = { error: stepFailed(err) };
     }
     if (!result || stopped) return { index };
+    pumpSoon(); // If a step beside this one waits for a person, the run now gives up its place.
     step.waiting = null;
+    step.inLine = false;
     step.finishedAt = now();
+    step.startedAt ??= step.finishedAt; // It failed before its agent worked, or nobody saw it work.
     step.output = result.output ?? null;
     if ('error' in result && result.error) {
       step.status = 'failed';
@@ -642,9 +665,9 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   /**
-   * Never rejects. Besides a broken store nothing gets past `drive`, so the run
-   * is marked failed with one more save: steps that are done stay done, and
-   * `retry` goes on from there.
+   * Work on a run as one of the active ones. Never rejects. Besides a broken
+   * store nothing gets past `drive`, so the run is marked failed with one more
+   * save: steps that are done stay done, and `retry` goes on from there.
    * @param {string} id
    */
   async function work(id) {
@@ -652,8 +675,9 @@ export function createPipelineRunner({ agents, store, log }) {
     let run;
     try {
       run = getRun(id);
-      active = { run, cancelled: false, watches: new Map(), asked: new Map() };
-      await drive(active);
+      const going = { run, cancelled: false, asked: new Map() };
+      active.set(id, going);
+      await drive(going);
     } catch (err) {
       if (stopped) return;
       try {
@@ -670,14 +694,35 @@ export function createPipelineRunner({ agents, store, log }) {
     }
   }
 
+  /** @param {string} id */
+  function begin(id) {
+    const ended = work(id);
+    const going = active.get(id);
+    ended.then(() => {
+      // If the run could not even be read, a retry may have started it anew by now.
+      if (active.get(id) === going) active.delete(id);
+      pump();
+    });
+  }
+
+  /** Start the runs that are next in line while there is room. */
   function pump() {
-    if (stopped || activeId) return;
-    const id = queue.shift();
-    if (!id) return;
-    activeId = id;
-    work(id).then(() => {
-      activeId = null;
-      active = null;
+    // A listener may have been called from inside an agent's queue, where no other agent run may start.
+    if (telling > 0) return pumpSoon();
+    while (!stopped && [...active.values()].filter(({ run }) => takesPlace(run)).length < maxActive) {
+      // A run that was retried while its failure was being told is still active for a moment.
+      const at = queue.findIndex((id) => !active.has(id));
+      if (at < 0) return;
+      begin(queue.splice(at, 1)[0]);
+    }
+  }
+
+  /** `pump` once the current call is through. */
+  function pumpSoon() {
+    if (pumpPlanned) return;
+    pumpPlanned = true;
+    queueMicrotask(() => {
+      pumpPlanned = false;
       pump();
     });
   }
@@ -792,17 +837,19 @@ export function createPipelineRunner({ agents, store, log }) {
      */
     cancel(id) {
       const run = getRun(id);
-      if (id !== activeId || !active) {
-        const at = queue.indexOf(id);
-        if (at < 0) throw codedError('not_running', 'the run has already ended');
+      // First, as a run that was just retried may be in line and still active.
+      const at = queue.indexOf(id);
+      if (at >= 0) {
         queue.splice(at, 1);
         run.status = 'stopped';
         save(run);
         return;
       }
-      active.cancelled = true;
-      for (const answer of [...active.asked.values()]) answer(null);
-      for (const [runId, { agent }] of [...active.watches]) agent.runs.cancel(runId);
+      const going = active.get(id);
+      if (!going) throw codedError('not_running', 'the run has already ended');
+      going.cancelled = true;
+      for (const answer of [...going.asked.values()]) answer(null);
+      for (const [runId, watch] of [...watches]) if (watch.run === going.run) watch.agent.runs.cancel(runId);
     },
 
     /**
@@ -915,15 +962,16 @@ export function createPipelineRunner({ agents, store, log }) {
      */
     answer(id, value, questionId) {
       getRun(id);
-      const waiting = active?.run.id === id ? active.run.steps.filter((step) => step.status === 'waiting') : [];
-      if (!active || waiting.length === 0) {
+      const going = active.get(id);
+      const waiting = going?.run.steps.filter((step) => step.status === 'waiting') ?? [];
+      if (!going || waiting.length === 0) {
         throw codedError('not_waiting', 'the run is not waiting for an answer');
       }
       const step = questionId && waiting.find((item) => item.waiting?.id === questionId);
       if (!step) {
         throw codedError('stale_question', 'the run is waiting for the answer to another question');
       }
-      const own = active.asked.get(questionId);
+      const own = going.asked.get(questionId);
       if (own) own(value);
       else getAgent(step.agent).runs.answer(String(step.runId), value);
     },
@@ -936,19 +984,22 @@ export function createPipelineRunner({ agents, store, log }) {
       listeners[type].push(fn);
     },
 
-    /** Go on with the runs that an earlier process left unfinished. */
+    /**
+     * Go on with the runs that an earlier process left unfinished. Those that
+     * had started go on at once, whatever the limit: their agent runs do too.
+     */
     resume() {
-      const known = new Set([activeId, ...queue]);
-      const left = store.unfinished().filter((run) => !known.has(run.id));
-      queue.unshift(...left.map((run) => run.id));
+      const left = store.unfinished().filter(({ id }) => !active.has(id) && !queue.includes(id));
+      queue.unshift(...left.filter((run) => run.status === 'queued').map((run) => run.id));
+      for (const run of left) if (run.status !== 'queued') begin(run.id);
       pump();
     },
 
     /** Leave everything as it is; agent runs go on, but are no longer followed. */
     stop() {
       stopped = true;
-      for (const watch of active?.watches.values() ?? []) clearTimeout(watch.saveAgain);
-      active?.watches.clear();
+      for (const watch of watches.values()) clearTimeout(watch.saveAgain);
+      watches.clear();
     },
   };
 }

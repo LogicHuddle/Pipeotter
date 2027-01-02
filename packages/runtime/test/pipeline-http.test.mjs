@@ -129,12 +129,17 @@ async function makeProject() {
   }
   for (const [rel, text] of Object.entries(MAKER_FILES)) files[`agents/maker/${rel}`] = text;
   for (const [rel, text] of Object.entries(PIPELINES)) files[`pipelines/${rel}`] = text;
+  await writeFiles(dir, files);
+  return dir;
+}
+
+/** @param {string} dir @param {Record<string, string>} files */
+async function writeFiles(dir, files) {
   for (const [rel, text] of Object.entries(files)) {
     const file = path.join(dir, rel);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, text);
   }
-  return dir;
 }
 
 /**
@@ -563,6 +568,135 @@ function holdSlowTool(t) {
 const DATABASES = ['data/pipeotter.db', 'data/agents/maker/pipeotter.db', 'data/agents/writer/pipeotter.db'];
 // Closing the last connection of a database removes its write-ahead log.
 const isOpen = (dir, rel) => existsSync(path.join(dir, `${rel}-wal`));
+
+/**
+ * A project with this `maxActive`, whose `slow` runs stay at work until let go.
+ * @param {import('node:test').TestContext} t
+ * @param {number} maxActive
+ * @param {Record<string, string>} [files]
+ */
+async function bootSlow(t, maxActive, files = {}) {
+  const calls = holdSlowTool(t);
+  const dir = await makeProject();
+  await writeFiles(dir, { 'pipeotter.config.mjs': `export default { maxActive: ${maxActive} };\n`, ...files });
+  const app = await boot(t, { dir });
+  const stepOf = async (id) => (await app.json(`/api/pipeline-runs/${id}`)).body.steps[0];
+  /** Three runs of one pipeline. */
+  const three = async (name = 'slow') => [await app.submit(name, {}), await app.submit(name, {}), await app.submit(name, {})];
+  const finish = async (ids) => {
+    let done = 0;
+    await eventually(async () => {
+      while (done < calls.length) calls[done++]();
+      const runs = await Promise.all(ids.map((id) => app.json(`/api/pipeline-runs/${id}`)));
+      return runs.every((run) => run.body.status === 'done');
+    });
+  };
+  return { ...app, calls, stepOf, three, finish };
+}
+
+const ONE_AT_A_TIME = 'export default { cycle: { maxStepRejects: 0 }, runs: { concurrency: 1 } };\n';
+
+test('agents of a project work on as many steps at once as it has runs at work', async (t) => {
+  const app = await bootSlow(t, 3);
+  const ids = await app.three();
+
+  await eventually(() => app.calls.length === 3);
+  for (const id of ids) {
+    const step = await app.stepOf(id);
+    assert.equal(step.status, 'running');
+    assert.notEqual(step.inLine, true);
+  }
+  await app.finish(ids);
+});
+
+test('a project may let only one run work at a time', async (t) => {
+  const app = await bootSlow(t, 1);
+  const ids = await app.three();
+
+  await eventually(() => app.calls.length === 1);
+  assert.equal((await app.json(`/api/pipeline-runs/${ids[1]}`)).body.status, 'queued');
+  await app.finish(ids);
+});
+
+test('an agent that says how many runs it works on keeps to that', async (t) => {
+  const app = await bootSlow(t, 3, { 'agents/maker/agent.config.mjs': ONE_AT_A_TIME });
+  const ids = await app.three();
+
+  await eventually(async () => {
+    const steps = await Promise.all(ids.map(app.stepOf));
+    return app.calls.length === 1 && steps.filter((step) => step.inLine === true).length === 2;
+  });
+  await app.finish(ids);
+});
+
+for (const [title, files, atOnce] of [
+  ['with default settings', {}, 3],
+  ['that sets only its own concurrency', { 'agents/maker/agent.config.mjs': ONE_AT_A_TIME }, 1],
+]) {
+  test(`many steps handed at once to an agent ${title} wait in line, and none fails`, async (t) => {
+    const app = await bootSlow(t, 3, {
+      ...files,
+      'pipelines/signed.yaml': 'name: signed\nsteps:\n  - id: ok\n    approve: Good?\n  - id: work\n    agent: maker\n    workflow: slow\n',
+    });
+    const ids = [];
+    for (let i = 0; i < 30; i += 1) ids.push(await app.submit('signed', {}));
+    const runs = () => ids.map((id) => app.runner.get(id));
+    await eventually(() => runs().every((run) => run.status === 'waiting'));
+    for (const run of runs()) app.runner.answer(run.id, { decision: 'approved' }, run.steps[0].waiting.id);
+
+    await eventually(() => app.calls.length === atOnce && runs().every((run) => run.steps[1].status !== 'pending'));
+    assert.deepEqual(runs().map((run) => run.error).filter(Boolean), []);
+    assert.equal(runs().filter((run) => run.steps[1].inLine).length, 30 - atOnce);
+    await app.finish(ids);
+  });
+}
+
+test('an agent that says how many steps may wait in line keeps to that', async (t) => {
+  const app = await bootSlow(t, 3, {
+    'agents/maker/agent.config.mjs': ONE_AT_A_TIME.replace('concurrency: 1', 'concurrency: 1, maxQueue: 1'),
+  });
+  const [first, second, third] = await app.three();
+
+  assert.equal((await app.until(third, 'failed')).error.message, 'step "one": queue is full');
+  await app.finish([first, second]);
+});
+
+test('two steps side by side on one agent both work, also with room for one run', async (t) => {
+  const app = await bootSlow(t, 1, {
+    'pipelines/pair.yaml': `${flow('pair', 'slow')}  - id: two\n    agent: maker\n    beside: true\n    workflow: slow\n`,
+  });
+  const id = await app.submit('pair', {});
+
+  await eventually(() => app.calls.length === 2);
+  const { steps } = app.runner.get(id);
+  assert.deepEqual(steps.map((step) => [step.status, step.inLine]), [['running', false], ['running', false]]);
+  await app.finish([id]);
+});
+
+for (const [title, config, atOnce] of [
+  ['gets the limit of the project', null, 3],
+  ['keeps its own limit', ONE_AT_A_TIME, 1],
+]) {
+  test(`an agent added while the project runs ${title}`, async (t) => {
+    const app = await bootSlow(t, 3);
+    const added = {
+      'agents/extra/AGENT.md': '---\nformat: 1\nname: extra\n---\nYou wait.\n',
+      'agents/extra/workflows/slow/workflow.mjs': MAKER_FILES['workflows/slow/workflow.mjs'],
+      'agents/extra/tools/slow/tool.mjs': MAKER_FILES['tools/slow/tool.mjs'],
+      'pipelines/later.yaml': flow('later', 'slow').replace('agent: maker', 'agent: extra'),
+    };
+    if (config) added['agents/extra/agent.config.mjs'] = config;
+    await writeFiles(app.dir, added);
+    await app.reload();
+    const ids = await app.three('later');
+
+    await eventually(async () => {
+      const steps = await Promise.all(ids.map(app.stepOf));
+      return app.calls.length === atOnce && steps.filter((step) => step.inLine === true).length === 3 - atOnce;
+    });
+    await app.finish(ids);
+  });
+}
 
 test('a taken port starts nothing', async (t) => {
   const dir = await makeProject();
