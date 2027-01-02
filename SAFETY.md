@@ -140,12 +140,13 @@
 - **Do not rely on a check or a review alone.** Both are Claude reading text,
   and that text can be written to make it pass. Use `approve` or a tool with
   `reversible: false` before anything that matters.
-- **Retry and running a step again start it from its beginning.** Only when
-  just its review failed or gave no verdict does a retry keep the work and ask
-  the reviewer again. Otherwise, tools that already ran in the failed try can
-  run again. Irreversible ones ask first, unless their policy
-  is `allow` or the pipeline names them under `allow`. Check the real result
-  before you sign again.
+- **Retry and running a step again start it from its beginning.** A retry keeps
+  the work and asks the reviewer again only when just the review failed or gave
+  no verdict, or when the run was stopped between the work and its review. If
+  the step or what it uses has changed since, the work is done again in any
+  case. Tools that already ran can then run again. Irreversible ones ask first,
+  unless their policy is `allow` or the pipeline names them under `allow`.
+  Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
   inside one workflow, such as with `Promise.all`, cannot both finish: the
   second question replaces the first, and the run gets stuck. In a workflow,

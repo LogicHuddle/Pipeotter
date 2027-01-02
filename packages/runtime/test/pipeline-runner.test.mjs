@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mockBrain, tempDir } from '@pipeotter/testing';
+import { roles } from '../src/pipeline/page/text.js';
 import { allowedTools, createPipelineRunner } from '../src/pipeline/runner.mjs';
 import { openPipelineStore } from '../src/pipeline/store.mjs';
 import { start } from '../src/start.mjs';
@@ -1909,6 +1910,16 @@ test('a retry, and an approval that sends the work back, forget the verdict of a
   other.runner.on('update', (run) => seen.push(run.steps[1].verdict));
   other.runner.retry(second);
   assert.equal(seen[0], null);
+});
+
+test('a check that has not run yet says that it has no verdict, also once its output is written by hand', async (t) => {
+  const { runner } = await boot(t, { replies: [failure] });
+  const { id } = runner.submit(pipeline([write, review]), {});
+  const before = await until(runner, id, is('failed'));
+  assert.equal(before.steps[1].verdict, null);
+  await whenFree(() => runner.setOutput(id, 'review', 'PASS'));
+  const [, check] = runner.get(id).steps;
+  assert.equal(roles(review, check, undefined, runner.get(id))[0].state, 'Not started');
 });
 
 test('a review without a verdict is kept as one that did not pass', async (t) => {

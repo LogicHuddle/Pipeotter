@@ -96,6 +96,7 @@ function newStepRun({ id, agent, kind, name }) {
     usage: sumUsage([]),
     startedAt: null,
     finishedAt: null,
+    verdict: null, // Older versions left it out, so that nobody can tell what their checks said.
   };
 }
 

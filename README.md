@@ -217,7 +217,7 @@ The card shows both roles, their models and how far they are. The details of the
 
 - Each review is one more paid call to Claude. A step that is sent back twice costs three tries and three reviews instead of one try. The cost of the step includes them.
 - The reviewer does not get the files of the step.
-- Each try starts in an empty folder, so the doer has to make all its files again.
+- Each try starts in a new folder, so the doer has to make its own files again. The files of the steps named in `files` are there for every try.
 - A skill with a tool that cannot be undone cannot have a review, because doing the work again would use that tool again.
 - Use a `check` step instead when something other than one step has to be judged, or when another agent should judge it.
 
