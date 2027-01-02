@@ -84,6 +84,16 @@ test('an edit is saved, used by the next run, and can be undone', async (t) => {
   assert.equal((await call(`/api/edits/${undo.id}/undo`, {})).body.error, 'undo_gone');
 });
 
+test('a review can be switched on and off for a step', async (t) => {
+  const { change, now, read } = await open(t);
+  const script = { input: 'Script from {{steps.research.output}}' };
+  assert.equal((await change({ type: 'step', id: 'script', step: step('script', { ...script, review: true }) })).status, 200);
+  assert.equal((await now()).pipelines[0].steps[1].review, true);
+  assert.equal((await change({ type: 'step', id: 'script', step: step('script', { ...script, review: false }) })).status, 200);
+  assert.equal(await read('pipelines/reel.yaml'), FLOW);
+  assert.equal((await change({ type: 'step', id: 'script', step: step('script', { ...script, review: 'yes' }) })).status, 400);
+});
+
 test('an edit that would break the pipeline is refused and changes nothing', async (t) => {
   const { read, change, now, call } = await open(t);
   const removed = await change({ type: 'remove-step', id: 'research' });

@@ -411,6 +411,8 @@ test('new agent and new pipeline add files that validate', async (t) => {
   const agent = await cli(t, ['new', 'agent', 'editor', '--dir', dir]);
   assert.equal(agent.code, 0, agent.stderr);
   assert.equal(agent.stdout, 'Created agents/editor/AGENT.md\n');
+  const text = await fs.readFile(path.join(dir, 'agents/editor/AGENT.md'), 'utf8');
+  assert.match(text, /\n  maker: claude-code\/opus\n  checker: claude-code\/opus\n  fast: claude-code\/haiku\n/);
   const pipeline = await cli(t, ['new', 'pipeline', 'shorts', '--blank', '--dir', dir]);
   assert.equal(pipeline.code, 0, pipeline.stderr);
   assert.equal(pipeline.stdout, 'Created pipelines/shorts.yaml\n');

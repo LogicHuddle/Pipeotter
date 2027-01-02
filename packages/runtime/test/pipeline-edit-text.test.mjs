@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { changeBody, changePipeline, copyName, renamePipeline } from '../src/pipeline/edit-text.mjs';
+import { changeBody, changePipeline, copyName, newAgent, renamePipeline } from '../src/pipeline/edit-text.mjs';
 
 const FLOW = `# My reel maker
 name: reel
@@ -154,4 +154,21 @@ test('checks and approvals are written, renamed and turned back into other steps
   assert.deepEqual(parse(approve).steps[2], { id: 'c', approve: 'Good?', back_to: 'a' });
   const ask = changePipeline(approve, { type: 'step', id: 'c', step: step('c', { mayAsk: true, backTo: 'a' }) });
   assert.deepEqual(parse(ask).steps[2], { id: 'c', agent: 'writer', ask: 'Do c', may_ask: true });
+});
+
+test('a review is switched on and off, and everything else stays', () => {
+  const ask = { agent: 'researcher', input: 'Facts about {{input.topic}}', stage: 'Find' };
+  const on = changePipeline(FLOW, { type: 'step', id: 'research', step: step('research', { ...ask, review: true }) });
+  assert.equal(parse(on).steps[0].review, true);
+  assert.deepEqual(on.split('\n').filter((line) => !/review/.test(line)), FLOW.split('\n'));
+  assert.equal(changePipeline(on, { type: 'step', id: 'research', step: step('research', ask) }), on, 'not named, it stays');
+  assert.equal(changePipeline(on, { type: 'step', id: 'research', step: step('research', { ...ask, review: false }) }), FLOW);
+  const shape = (more) => parse(changePipeline(on, { type: 'step', id: 'research', step: step('research', { ...ask, review: true, ...more }) })).steps[0].review;
+  assert.equal(shape({ kind: 'skill', name: 'hook' }), true);
+  for (const kind of ['check', 'approve', 'workflow']) assert.equal(shape({ kind, name: 'x' }), undefined, kind);
+});
+
+test('a new agent does and reviews its work with Opus', () => {
+  const [, settings] = newAgent('editor', 'You edit.').split('---\n');
+  assert.deepEqual(parse(settings).brains, { maker: 'claude-code/opus', checker: 'claude-code/opus', fast: 'claude-code/haiku' });
 });

@@ -10,6 +10,9 @@ const MAX_ZOOM = 1.5;
 const HOT = '#ec9a3c';
 const COLD = '#4b4842';
 
+/** How the state of a doer or reviewer stands out; the others are quiet. */
+const ROLE_LOOKS = { Reviewing: 'now', 'Waiting for you': 'now', Passed: 'good', 'Sent it back': 'bad', 'Did not pass': 'bad', Failed: 'bad' };
+
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 /**
@@ -44,7 +47,8 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     const badge = el('span', 'badge');
     badge.setAttribute('aria-hidden', 'true');
     const state = el('span', 'sr');
-    node.append(box, words, badge, state);
+    const roles = el('span', 'roles');
+    node.append(box, words, roles, badge, state);
     node.dataset.id = id;
     const wrap = el('div', 'spot');
     wrap.append(node);
@@ -55,7 +59,17 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
       tool.append(round, el('span', '', info.tool.name));
       wrap.append(tool);
     }
-    return { wrap: wrap, node: node, text: text, figures: figures, badge: badge, state: state, status: '', lane: 0, tool: wrap.querySelector('.tool-icon') };
+    return { wrap: wrap, node: node, text: text, figures: figures, badge: badge, state: state, roles: roles, rolesKey: '', status: '', lane: 0, tool: wrap.querySelector('.tool-icon') };
+  }
+
+  /** One line for the doer or the reviewer: who, with which model, and how far. */
+  function makeRole({ who, model, state }) {
+    const look = state.startsWith('Working') ? 'now' : ROLE_LOOKS[state] || '';
+    const line = el('span', 'role');
+    const name = el('span', 'role-who', who + ' ');
+    if (model) name.append(el('span', 'role-model', model));
+    line.append(name, ' ', el('span', 'role-state ' + look, state));
+    return line;
   }
 
   function build(infos) {
@@ -91,6 +105,12 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     setText(card.text, info.text || '');
     setText(card.figures, info.figures || '');
     card.figures.hidden = !info.figures;
+    const key = JSON.stringify(info.roles || []);
+    card.roles.hidden = !info.roles;
+    if (card.rolesKey !== key) {
+      card.rolesKey = key;
+      card.roles.replaceChildren(...(info.roles || []).map(makeRole));
+    }
     if (card.status !== info.status) {
       card.status = info.status;
       card.node.className = 'node ' + info.status;
@@ -229,7 +249,7 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     /**
      * @param {string} key Changes with what is shown.
      * @param {Array<{ id: string, stage?: string, beside?: boolean, backTo?: string, input: unknown, files?: string[] }>} newSteps
-     * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, tool?: { icon: string, name: string } }>} infos
+     * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, roles?: Array<{ who: string, model: string, state: string }> | null, tool?: { icon: string, name: string } }>} infos
      * @param {string} newPicked
      */
     draw(key, newSteps, infos, newPicked) {

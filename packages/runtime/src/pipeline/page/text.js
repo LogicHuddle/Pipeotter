@@ -39,13 +39,119 @@ export function shownRuns(runs) {
   return shown;
 }
 
+// ---------- a doer and a reviewer ----------
+const reviewsOf = (step) => step.reviews || [];
+const nextRound = (step) => 'again, round ' + (reviewsOf(step).length + 1);
+
+/** A model without the name of its driver: "claude-code/opus" becomes "opus". */
+export function shortModel(model) { return String(model || '').split('/').pop(); }
+
+/** The round that judged the output the step has now. None if that was changed since. */
+function roundOfOutput(step) {
+  return reviewsOf(step).find((round) => round.runId === step.runId && round.output === step.output);
+}
+
+/** Whether the newest review has given no verdict, as it is open, failed or said neither PASS nor FAIL. */
+function isReviewOpen(step) {
+  return Boolean(step.reviewId) && !reviewsOf(step).some((round) => round.reviewId === step.reviewId);
+}
+
+function checkState(step, status) {
+  if (status === 'running') return 'Reviewing';
+  if (status === 'pending') return step.sentBack ? 'Sent it back' : WORDS.pending;
+  if (status === 'failed' && step.error && step.error.code === 'check_failed') return 'Did not pass';
+  if (status !== 'done' && status !== 'changed') return WORDS[status];
+  if (!step.runId) return WORDS.pending; // A person wrote the output.
+  // Only what passed is kept as made by the run; what a person accepted is not.
+  const first = (step.versions || []).find((version) => version.runId === step.runId) || { by: 'run', output: step.output };
+  return first.by === 'run' && /^\W*PASS\b/i.test(asText(first.output)) ? 'Passed' : 'Did not pass';
+}
+
+function reviewerState(step, status) {
+  const last = reviewsOf(step).at(-1);
+  const earlier = last && !last.passed ? 'Sent it back' : WORDS.pending;
+  if (status === 'running' || status === 'queued') {
+    if (!step.reviewing) return earlier;
+    return status === 'queued' ? WORDS.queued : 'Reviewing';
+  }
+  if (status === 'done' || status === 'changed') {
+    const round = roundOfOutput(step);
+    if (round) return round.passed ? 'Passed' : 'Did not pass';
+    return isReviewOpen(step) ? 'Did not pass' : WORDS.pending;
+  }
+  if (step.error && step.error.code === 'check_failed') return 'Did not pass';
+  return isReviewOpen(step) ? WORDS[status] : earlier;
+}
+
+function doerState(step, status) {
+  const atWork = status === 'running' || status === 'queued';
+  const handedIn = atWork ? step.reviewing : isReviewOpen(step) || Boolean(step.error && step.error.code === 'check_failed');
+  if (handedIn || status === 'changed') return WORDS.done;
+  if (status !== 'running') return WORDS[status];
+  return reviewsOf(step).length ? 'Working ' + nextRound(step) : 'Working';
+}
+
+/**
+ * Who works on a step, with which model, and how far they are. Only for a step
+ * with a review, and for a check, which is the work of the reviewer alone.
+ * @param agent The one in the project; undefined if it is gone.
+ * @param run Undefined before any run.
+ * @returns {Array<{ who: 'Doer' | 'Reviewer', model: string, state: string }> | null}
+ */
+export function roles(definition, step, agent, run) {
+  const isCheck = definition.kind === 'check';
+  if (!isCheck && !definition.review) return null;
+  const status = run ? stepStatus(run, step) : 'pending';
+  const { model, reviewer } = agent || {};
+  const judge = { who: 'Reviewer', model: shortModel(reviewer), state: (isCheck ? checkState : reviewerState)(step, status) };
+  return isCheck ? [judge] : [{ who: 'Doer', model: shortModel(model), state: doerState(step, status) }, judge];
+}
+
+/**
+ * The rounds since the step was last started, newest first. `work` is what was
+ * judged, or null if that is the output the step shows anyway. `outdated` tells
+ * that no round was about that output.
+ */
+export function rounds(step) {
+  const all = reviewsOf(step);
+  const list = all.map((round, i) => {
+    const isLast = i === all.length - 1 && round.runId === step.attempts.at(-1);
+    return {
+      number: i + 1,
+      at: round.at,
+      verdict: round.passed ? 'Passed' : isLast ? 'Did not pass' : 'Sent it back',
+      notes: round.notes,
+      work: round.output === step.output ? null : round.output,
+    };
+  });
+  return { list: list.reverse(), outdated: step.status === 'done' && all.length > 0 && !roundOfOutput(step) };
+}
+
+/** The step at work in words: who does it, and the agent run to follow. */
+export function whoWorks(definition, step) {
+  const byReviewer = definition.kind === 'check' || Boolean(step.reviewing);
+  if (step.inLine) return { title: step.id, text: 'In line. ' + (step.reviewing ? 'The reviewer starts' : 'Starts') + ' when its agent is free.' };
+  let title = step.id;
+  if (byReviewer) title += ': the reviewer is checking it';
+  else if (definition.review) title += reviewsOf(step).length ? ': the doer is working ' + nextRound(step) : ': the doer is working';
+  return { title: title, text: 'Working now', live: step.reviewing ? step.reviewId : step.runId };
+}
+
+/** What a step is doing, to be read out. */
+function newsOf(run, step) {
+  const status = stepStatus(run, step);
+  if (status === 'running' && step.reviewing) return 'The reviewer is checking it';
+  if (status === 'running' && reviewsOf(step).length) return 'The doer is working ' + nextRound(step);
+  return WORDS[status];
+}
+
 /** What changed about the steps, to be read out: each as its id and the words. */
 export function stepNews(before, after) {
   return after.steps.flatMap((step, i) => {
     const was = before.steps[i];
-    const now = stepStatus(after, step);
-    if (!was || now === 'pending' || now === stepStatus(before, was)) return [];
-    return [[step.id, 'Step ' + (i + 1) + ', ' + step.id + ': ' + WORDS[now]]];
+    const now = newsOf(after, step);
+    if (!was || now === WORDS.pending || now === newsOf(before, was)) return [];
+    return [[step.id, 'Step ' + (i + 1) + ', ' + step.id + ': ' + now]];
   });
 }
 
@@ -99,6 +205,33 @@ export function describeEvents(list) {
   }
   for (const row of rows.values()) if (row.key.startsWith('think') && !looksProse(row.text)) row.text = '';
   return [...rows.values()];
+}
+
+/**
+ * The agent runs whose events a step shows: those of all tries and reviews, or
+ * only of the newest try if nobody reviews it.
+ * @returns {Array<{ runId: string, who: 'Doer' | 'Reviewer' | '' }>}
+ */
+export function activityRuns(definition, step) {
+  const reviews = step.reviewRuns || [];
+  if (!definition.review && !reviews.length) return step.runId ? [{ runId: step.runId, who: '' }] : [];
+  return [...step.attempts.map((runId) => ({ runId: runId, who: 'Doer' })), ...reviews.map((runId) => ({ runId: runId, who: 'Reviewer' }))];
+}
+
+/**
+ * What happened in a step, by agent run in the order they started. Each run
+ * counts its events from 1, so the keys of the rows have its id.
+ * @param {Map<string, object[]>} events By agent run.
+ */
+export function describeActivity(definition, step, events) {
+  return activityRuns(definition, step)
+    .filter(({ runId }) => events.has(runId))
+    .map(({ runId, who }) => {
+      const list = events.get(runId);
+      return { runId: runId, who: who, at: list[0].at, rows: describeEvents(list).map((row) => ({ ...row, key: runId + row.key })) };
+    })
+    .filter(({ rows }) => rows.length > 0)
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
 function describeEvent(event) {

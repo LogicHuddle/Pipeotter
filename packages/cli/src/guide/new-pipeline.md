@@ -7,7 +7,7 @@ Help the person create one pipeline in the Pipeotter project in the current fold
 1. Read the existing `agents/` and `pipelines/` first. Reuse an agent when it fits.
 2. Ask one question at a time: what goes in, what comes out, what happens between. Use plain words.
 3. Show the steps as a short list and wait for a yes before writing any file. If an `approve` step comes before an irreversible tool, say that a run asks twice, which is safe.
-4. Use `ask` when a step only thinks and writes, `check` where a mistake would matter, and `approve` before anything is published or sent. Add a skill, tool or workflow only when a step must reach a website, a file or another program. For reading the web, `web: true` in `AGENT.md` is enough.
+4. Use `ask` when a step only thinks and writes, and `approve` before anything is published or sent. Add `review: true` to a step where quality matters, such as the text the person will use, but not to every step. Use a separate `check` only when it judges something other than the one step before it, or needs another agent, such as one that can look up facts. Say what this costs: each review or check is one more paid call, and a reviewed step that is sent back twice costs six calls instead of one. Add a skill, tool or workflow only when a step must reach a website, a file or another program. For reading the web, `web: true` in `AGENT.md` is enough.
 5. A tool that posts, sends, pays or deletes has `reversible: false`, so a run asks for sign-off.
 6. Never ask for a password or key in the chat, and never write one in a file. Name the environment variable to set before starting Pipeotter.
 7. Write in this order, so that an open `pipeotter dev` never restarts into a broken project: for each agent `AGENT.md`, then its tools, then the skills and workflows that use them; the pipeline file last. Write each code file complete, in one go. Ask before changing an existing agent, because other pipelines may use it.
@@ -40,6 +40,7 @@ steps:
   - id: draft
     agent: writer
     may_ask: true
+    review: true
     ask: "Write a short update for {{input.audience}}.\n\nNotes:\n{{steps.notes.output}}\n\nNews:\n{{steps.news.output}}"
     stage: Write
     icon: pen
@@ -106,10 +107,16 @@ A step has exactly one of `ask`, `skill`, `workflow`, `check` or `approve`. No o
 
 An agent is `agents/<name>/AGENT.md`. `format: 1` is required. `web: true` lets the agent search the web and open pages.
 
+`brains` names the models: `maker` does the work, `checker` does reviews and `check` steps, and `fast` does small side jobs. Write new agents with Opus as `maker` and `checker`, as below. Opus costs more than Sonnet; if the person wants to spend less, use `claude-code/sonnet` as `maker`. Do not change the models of an agent that exists unless asked.
+
 ```markdown file=agents/researcher/AGENT.md
 ---
 format: 1
 name: researcher
+brains:
+  maker: claude-code/opus
+  checker: claude-code/opus
+  fast: claude-code/haiku
 web: true
 ---
 # Who you are
@@ -124,6 +131,10 @@ You find facts and check the work of others against sources.
 ---
 format: 1
 name: writer
+brains:
+  maker: claude-code/opus
+  checker: claude-code/opus
+  fast: claude-code/haiku
 ---
 # Who you are
 You write short, clear updates in everyday words.
@@ -133,6 +144,10 @@ You write short, clear updates in everyday words.
 ---
 format: 1
 name: collector
+brains:
+  maker: claude-code/opus
+  checker: claude-code/opus
+  fast: claude-code/haiku
 ---
 # Who you are
 You sort notes into what was done and what is blocked. You add nothing of your own.
@@ -142,6 +157,10 @@ You sort notes into what was done and what is blocked. You add nothing of your o
 ---
 format: 1
 name: publisher
+brains:
+  maker: claude-code/opus
+  checker: claude-code/opus
+  fast: claude-code/haiku
 ---
 # Who you are
 You send finished texts exactly as they are.

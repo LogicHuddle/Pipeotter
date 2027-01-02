@@ -189,7 +189,7 @@ Each step does exactly one kind of work:
 | `ask: "..."` | Answers directly. It has no tools. It can use the web only if that is on for the agent. |
 | `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
 | `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
-| `check: "..."` | Looks at the work of earlier steps and lets it pass, or not. It too can use the web only if that is on for the agent. |
+| `check: "..."` | Looks at the work of earlier steps as the reviewer and lets it pass, or not. It too can use the web only if that is on for the agent. |
 | `approve: "..."` | Nothing: this step has no agent. It shows you the text and waits for your yes. |
 
 To give an agent a skill, a tool or a workflow, name its folder:
@@ -199,6 +199,37 @@ npx pipeotter new skill fact-check --dir agents/researcher
 ```
 
 This too makes a file for you to fill in.
+
+### A doer and a reviewer
+
+Add `review: true` to a step with `ask` or `skill`, or switch on **A reviewer checks the work** on the page:
+
+```yaml
+  - id: script
+    agent: writer
+    ask: "Write a script about {{input.topic}}"
+    review: true
+```
+
+The agent now has two roles. The doer does the work. Then the reviewer, a fresh call that sees only the task and the work, passes it or sends it back with notes. The doer works again with those notes, at most twice. If the third try does not pass either, the step stops, and you can retry it or accept the work anyway.
+
+The card shows both roles, their models and how far they are. The details of the step list every round under **Reviews**: what the reviewer said, and the work it sent back.
+
+- Each review is one more paid call to Claude. A step that is sent back twice costs six calls instead of one. The cost of the step includes them.
+- The reviewer does not see files.
+- A skill with a tool that cannot be undone cannot have a review, because doing the work again would use that tool again.
+- Use a `check` step instead when something other than one step has to be judged, or when another agent should judge it.
+
+**Which model does what.** Each `AGENT.md` names the models of its agent at the top:
+
+```yaml
+brains:
+  maker: claude-code/opus      # the doer
+  checker: claude-code/opus    # the reviewer, and every check step
+  fast: claude-code/haiku      # small side jobs, such as shortening long results
+```
+
+New agents use Opus for both roles. In Pipeotter's price table Opus costs 5 times as much as Sonnet. To spend less, open `agents/<name>/AGENT.md` in an editor and write `claude-code/sonnet` instead. A change counts from the next step that starts. Agents you already have keep their models; one without these lines uses Sonnet as the doer and Opus as the reviewer.
 
 ### Checks, approvals and steps side by side
 
@@ -237,7 +268,7 @@ A step can also use files that earlier steps made. Add `files: [research]` to co
 
 ### Spending limits
 
-Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
+Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again, and so does each time a check or you send it back, or it asks you something. In a step with `review: true`, every try and every review has its own limit, so it could reach about $30. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
 
 ```js
 export default { caps: { maxCostUsd: 1 } };

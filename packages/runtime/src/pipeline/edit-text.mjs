@@ -15,6 +15,7 @@ const FRONTMATTER = /^\uFEFF?---[^\n]*\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/;
  * @property {string[]} [files]
  * @property {boolean} [beside]
  * @property {boolean} [mayAsk]
+ * @property {boolean} [review]
  * @property {string} [backTo]
  * @property {number} [tries]
  * @property {string} [stage]
@@ -227,6 +228,7 @@ function fillStep(doc, map, values) {
   const judges = values.kind === 'check' || values.kind === 'approve';
   put(doc, map, 'beside', values.beside);
   put(doc, map, 'may_ask', values.kind === 'ask' ? values.mayAsk : false);
+  put(doc, map, 'review', values.kind === 'ask' || values.kind === 'skill' ? values.review : false);
   put(doc, map, 'back_to', judges ? values.backTo : null);
   put(doc, map, 'tries', values.kind === 'check' && map.has('back_to') ? values.tries : null);
   put(doc, map, 'files', values.kind === 'approve' ? null : values.files);
@@ -326,7 +328,7 @@ export function newAgent(name, body, web = false) {
 format: 1
 name: ${JSON.stringify(name)}
 brains:
-  maker: claude-code/sonnet
+  maker: claude-code/opus
   checker: claude-code/opus
   fast: claude-code/haiku
 ${web ? 'web: true\n' : ''}---

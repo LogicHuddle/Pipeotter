@@ -1604,6 +1604,13 @@ test('work that does not pass is done again with the notes', async (t) => {
   near(run.usage.costUsd, 4 * COST);
 });
 
+test('the notes of a review keep their own marks, such as bold words and lists', async (t) => {
+  const { runner } = await boot(t, { replies: ['a', 'FAIL\n\n**Wrong:** no source', 'b', '**FAIL:** - first\n- second', 'c', 'PASS - **good**'] });
+  const { id } = runner.submit(REVIEWED, TOPIC);
+  const [done] = (await until(runner, id, is('done'))).steps;
+  assert.deepEqual(done.reviews.map((item) => item.notes), ['**Wrong:** no source', 'first\n- second', '**good**']);
+});
+
 test('after two redos the step fails and can be accepted', async (t) => {
   const { runner, brain } = await boot(t, { replies: ['one', 'FAIL\nNo', 'two', 'FAIL\nStill no', 'three', 'FAIL\nNever', 'posted'] });
   const { id } = runner.submit(REVIEWED_TWO, TOPIC);

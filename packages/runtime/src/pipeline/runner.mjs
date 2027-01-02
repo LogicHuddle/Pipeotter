@@ -271,7 +271,7 @@ function verdictOf(ended) {
   const verdict = /^\W*(PASS|FAIL)\b/i.exec(text)?.[1].toUpperCase();
   return {
     passed: verdict ? verdict === 'PASS' : null,
-    notes: text.replace(/^\W*(PASS|FAIL)\b\W*/i, '').trim() || 'No reasons were given.',
+    notes: text.replace(/^\W*(PASS|FAIL)\b[:.!]?(\*\*|__)?[ \t:.,–—-]*/i, '').trim() || 'No reasons were given.',
   };
 }
 

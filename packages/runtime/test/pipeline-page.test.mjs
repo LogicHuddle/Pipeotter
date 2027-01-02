@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ICONS, STEP_ICONS } from '../src/pipeline/page/icons.js';
 import { INPUT, makeLanes, RESULT, usedBy } from '../src/pipeline/page/layout.js';
-import { describeEvents, parseProse, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from '../src/pipeline/page/text.js';
+import { activityRuns, describeActivity, describeEvents, parseProse, roles, rounds, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from '../src/pipeline/page/text.js';
 
 const folder = new URL('../src/pipeline/page/', import.meta.url);
 const html = await readFile(new URL('index.html', folder), 'utf8');
@@ -147,4 +147,139 @@ test('the list of pipelines shows a run that waits for you before a newer one', 
     assert.equal(shown.get('reel'), waiting);
     assert.equal(shown.get('news').status, 'failed');
   }
+});
+
+// ---------- a doer and a reviewer ----------
+const AGENT = { name: 'writer', model: 'claude-code/sonnet', reviewer: 'claude-code/opus' };
+const REVIEWED = { id: 'write', kind: 'ask', review: true };
+const CHECK = { id: 'look', kind: 'check' };
+const stepRun = (over) => ({ id: 'write', status: 'pending', runId: null, attempts: [], output: null, error: null, ...over });
+const round = (number, passed, output = `work ${number}`) => ({ runId: `d${number}`, reviewId: `r${number}`, at: `2027-01-02T00:0${number}:00.000Z`, passed, notes: `note ${number}`, output });
+/** What the doer and the reviewer show, in short. */
+const statesOf = (over, definition = REVIEWED, run = { status: 'running' }) => roles(definition, stepRun(over), AGENT, run).map((role) => role.state);
+
+test('only a reviewed step has a doer and a reviewer, each with its model', () => {
+  const run = { status: 'running' };
+  assert.deepEqual(roles(REVIEWED, stepRun(), AGENT, run), [
+    { who: 'Doer', model: 'sonnet', state: 'Not started' },
+    { who: 'Reviewer', model: 'opus', state: 'Not started' },
+  ]);
+  assert.deepEqual(roles(CHECK, stepRun(), AGENT, run), [{ who: 'Reviewer', model: 'opus', state: 'Not started' }]);
+  for (const kind of ['ask', 'skill', 'workflow', 'approve']) assert.equal(roles({ id: 'a', kind }, stepRun(), AGENT, run), null);
+  // Before any run, and with an agent that is gone.
+  assert.deepEqual(roles(REVIEWED, stepRun(), undefined, undefined).map((role) => [role.model, role.state]), [['', 'Not started'], ['', 'Not started']]);
+});
+
+test('the states of the doer and the reviewer while the step goes on', () => {
+  const first = { status: 'running', runId: 'd1', attempts: ['d1'] };
+  assert.deepEqual(statesOf({ ...first, inLine: true }), ['In line', 'Not started']);
+  assert.deepEqual(statesOf(first), ['Working', 'Not started']);
+  assert.deepEqual(statesOf({ ...first, status: 'waiting' }), ['Waiting for you', 'Not started']);
+  const review = { ...first, reviewId: 'r1', reviewing: true };
+  assert.deepEqual(statesOf({ ...review, inLine: true }), ['Done', 'In line']);
+  assert.deepEqual(statesOf(review), ['Done', 'Reviewing']);
+  // `reviewId` still names the review before.
+  const redo = { status: 'running', runId: 'd2', attempts: ['d1', 'd2'], reviewId: 'r1', reviewing: false, reviews: [round(1, false)] };
+  assert.deepEqual(statesOf(redo), ['Working again, round 2', 'Sent it back']);
+  assert.deepEqual(statesOf({ ...redo, inLine: true }), ['In line', 'Sent it back']);
+  assert.deepEqual(statesOf({ ...redo, reviewId: 'r2', reviewing: true }), ['Done', 'Reviewing']);
+});
+
+test('the states of the doer and the reviewer once the step has ended', () => {
+  const passed = { status: 'done', runId: 'd1', attempts: ['d1'], reviewId: 'r1', reviews: [round(1, true)], output: 'work 1' };
+  assert.deepEqual(statesOf(passed), ['Done', 'Passed']);
+  assert.deepEqual(statesOf({ ...passed, changed: true }), ['Done', 'Passed']);
+
+  const third = { status: 'failed', runId: 'd3', attempts: ['d1', 'd2', 'd3'], reviewId: 'r3', reviews: [round(1, false), round(2, false), round(3, false)], output: 'work 3', error: { code: 'check_failed' } };
+  assert.deepEqual(statesOf(third), ['Done', 'Did not pass']);
+  assert.deepEqual(statesOf({ ...third, status: 'done', error: null }), ['Done', 'Did not pass'], 'accepted anyway');
+  const noVerdict = { status: 'failed', runId: 'd1', attempts: ['d1'], reviewId: 'r1', output: 'work', error: { code: 'check_failed' } };
+  assert.deepEqual(statesOf(noVerdict), ['Done', 'Did not pass']);
+  assert.deepEqual(statesOf({ ...noVerdict, status: 'done', error: null }), ['Done', 'Did not pass'], 'accepted anyway');
+
+  const down = { status: 'failed', runId: 'd1', attempts: ['d1'], error: { code: 'brain_unavailable' } };
+  assert.deepEqual(statesOf(down), ['Failed', 'Not started']);
+  assert.deepEqual(statesOf({ ...down, reviewId: 'r1' }), ['Done', 'Failed']);
+  assert.deepEqual(statesOf({ ...down, runId: 'd2', reviewId: 'r1', reviews: [round(1, false)] }), ['Failed', 'Sent it back']);
+  assert.deepEqual(statesOf({ ...down, status: 'stopped', error: null }), ['Stopped', 'Not started']);
+  assert.deepEqual(statesOf({ ...down, status: 'stopped', error: null, reviewId: 'r1' }), ['Done', 'Stopped']);
+  // A run that could not be saved leaves its step marked as running.
+  assert.deepEqual(statesOf({ ...down, status: 'running', error: null, reviewId: 'r1', reviewing: true }, REVIEWED, { status: 'failed' }), ['Done', 'Stopped']);
+});
+
+test('work that was changed by hand after its review does not show as passed', () => {
+  const step = { status: 'done', runId: 'd1', attempts: ['d1'], reviewId: 'r1', reviews: [round(1, true)], output: 'my own text' };
+  assert.deepEqual(statesOf(step), ['Done', 'Not started']);
+  // A version from before the step was started again.
+  assert.deepEqual(statesOf({ ...step, runId: 'd0', output: 'work 1' }), ['Done', 'Not started']);
+});
+
+test('a check shows what the reviewer said, also when it was accepted anyway', () => {
+  const state = (over) => statesOf({ runId: 'c1', attempts: ['c1'], ...over }, CHECK)[0];
+  const version = (by, output, runId = 'c1') => ({ at: '', by, output, runId });
+  assert.equal(state({ status: 'running', inLine: true }), 'In line');
+  assert.equal(state({ status: 'running' }), 'Reviewing');
+  assert.equal(state({ status: 'done', output: '**PASS** good', versions: [version('run', '**PASS** good')] }), 'Passed');
+  assert.equal(state({ status: 'done', output: 'PASS' }), 'Passed', 'a run from before there were versions');
+  assert.equal(state({ status: 'pending', sentBack: 1 }), 'Sent it back');
+  assert.equal(state({ status: 'failed', output: 'FAIL', error: { code: 'check_failed' } }), 'Did not pass');
+  assert.equal(state({ status: 'done', output: 'FAIL', versions: [version('you', 'FAIL')] }), 'Did not pass');
+  assert.equal(state({ status: 'done', output: 'PASS', versions: [version('you', 'PASS')] }), 'Did not pass', 'written by hand');
+  assert.equal(state({ status: 'done', runId: null, output: 'PASS', versions: [version('you', 'PASS', null)] }), 'Not started');
+  assert.equal(state({ status: 'failed', error: { code: 'brain_unavailable' } }), 'Failed');
+  assert.equal(state({ status: 'stopped' }), 'Stopped');
+});
+
+test('the rounds of a step come newest first, with the work that is not shown as its output', () => {
+  const step = stepRun({ status: 'done', attempts: ['d1', 'd2'], runId: 'd2', reviews: [round(1, false), round(2, true)], output: 'work 2' });
+  assert.deepEqual(rounds(step).list.map(({ number, verdict, notes, work }) => [number, verdict, notes, work]), [
+    [2, 'Passed', 'note 2', null],
+    [1, 'Sent it back', 'note 1', 'work 1'],
+  ]);
+  assert.equal(rounds(step).outdated, false);
+  const edited = rounds({ ...step, output: 'mine' });
+  assert.deepEqual([edited.outdated, edited.list[0].work], [true, 'work 2']);
+  const failed = stepRun({ status: 'failed', attempts: ['d1'], runId: 'd1', reviews: [round(1, false, null)] });
+  assert.deepEqual(rounds(failed).list.map((item) => [item.verdict, item.work]), [['Did not pass', null]]);
+  const again = rounds(stepRun({ status: 'running', attempts: ['d1', 'd2'], runId: 'd2', reviews: [round(1, false)] }));
+  assert.deepEqual([again.outdated, again.list[0].verdict, again.list[0].work], [false, 'Sent it back', 'work 1']);
+  assert.deepEqual(rounds(stepRun()), { list: [], outdated: false });
+});
+
+test('the activity has the events of the doer and the reviewer, in the order they happened', () => {
+  const step = stepRun({ status: 'running', runId: 'd2', attempts: ['d1', 'd2'], reviewRuns: ['r1'] });
+  const event = (minute, seq = 1, type = 'answer') => ({ seq, type, at: `2027-01-02T00:0${minute}:00.000Z` });
+  const events = new Map([['d1', [event(1), event(2, 2, 'compact')]], ['d2', [event(4)]], ['r1', [event(3)]], ['other', [event(1)]]]);
+  const shown = describeActivity(REVIEWED, step, events);
+  assert.deepEqual(shown.map(({ who, rows }) => [who, rows.map((row) => row.label)]), [
+    ['Doer', ['Wrote the answer', 'Shortened its notes to go on']],
+    ['Reviewer', ['Wrote the answer']],
+    ['Doer', ['Wrote the answer']],
+  ]);
+  // No two rows share a key, though each agent run counts its own events.
+  const keys = shown.flatMap(({ rows }) => rows.map((row) => row.key));
+  assert.equal(new Set(keys).size, keys.length);
+  // Without a review, only the newest try.
+  assert.deepEqual(activityRuns({ kind: 'ask' }, { ...step, reviewRuns: undefined }), [{ runId: 'd2', who: '' }]);
+  assert.deepEqual(describeActivity({ kind: 'ask' }, stepRun(), events), []);
+});
+
+test('says who works on a reviewed step', () => {
+  const step = { id: 'write', status: 'running', runId: 'd1', reviewId: 'r1' };
+  assert.deepEqual(whoWorks(REVIEWED, step), { title: 'write: the doer is working', text: 'Working now', live: 'd1' });
+  assert.equal(whoWorks(REVIEWED, { ...step, reviews: [round(1, false)] }).title, 'write: the doer is working again, round 2');
+  assert.deepEqual(whoWorks(REVIEWED, { ...step, reviewing: true }), { title: 'write: the reviewer is checking it', text: 'Working now', live: 'r1' });
+  assert.deepEqual(whoWorks(CHECK, step), { title: 'write: the reviewer is checking it', text: 'Working now', live: 'd1' });
+  assert.deepEqual(whoWorks({ kind: 'ask' }, step), { title: 'write', text: 'Working now', live: 'd1' });
+  assert.deepEqual(whoWorks({ kind: 'ask' }, { ...step, inLine: true }), { title: 'write', text: 'In line. Starts when its agent is free.' });
+  assert.deepEqual(whoWorks(REVIEWED, { ...step, reviewing: true, inLine: true }), { title: 'write', text: 'In line. The reviewer starts when its agent is free.' });
+});
+
+test('the news tells when the reviewer starts and when the work is done again', () => {
+  const run = (over) => ({ status: 'running', steps: [{ id: 'a', status: 'running', ...over }] });
+  const review = run({ reviewing: true });
+  const again = run({ reviews: [round(1, false)] });
+  assert.deepEqual(stepNews(run({}), review), [['a', 'Step 1, a: The reviewer is checking it']]);
+  assert.deepEqual(stepNews(review, again), [['a', 'Step 1, a: The doer is working again, round 2']]);
+  assert.deepEqual(stepNews(again, again), []);
 });

@@ -40,6 +40,16 @@ test('the guide shows each kind of step and file', async () => {
   }
 });
 
+test('the agents in the guide work and review with Opus', async () => {
+  const { agents } = await loadExamples();
+  assert.ok(agents.size > 0);
+  for (const [name, { meta }] of agents) {
+    assert.deepEqual(meta.brains, { maker: 'claude-code/opus', checker: 'claude-code/opus', fast: 'claude-code/haiku' }, name);
+  }
+  // Without these lines an agent works with Sonnet, so they must really be there.
+  assert.equal((await readGuide()).match(/^ {2}maker: claude-code\/opus$/gm)?.length, agents.size);
+});
+
 test('the guide names every key of a step', async () => {
   const guide = await readGuide();
   for (const key of STEP_KEYS) assert.ok(guide.includes(`\`${key}\``), key);

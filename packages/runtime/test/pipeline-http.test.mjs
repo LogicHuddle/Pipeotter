@@ -201,6 +201,7 @@ test('serves the page and describes the project', async (t) => {
     about: '# Who you are\nYou are writer.',
     version: body.agents[1].version,
     model: 'claude-code/sonnet',
+    reviewer: 'claude-code/opus',
     web: false,
     skills: [],
     workflows: [],
@@ -446,6 +447,20 @@ test('lists and serves the files of a step', async (t) => {
   await fs.rm(path.join(app.dir, 'data/agents/maker/bench/jobs', run.steps[0].runId), { recursive: true });
   assert.deepEqual(code(await app.json(`${step}/files`)), [410, 'files_expired']);
   assert.deepEqual(code(await app.json(`${step}/file?path=page.html`)), [410, 'files_expired']);
+});
+
+test('the events of a step have those of each round and review, once each', async (t) => {
+  const dir = await makeProject();
+  await writeFiles(dir, { 'pipelines/reviewed.yaml': 'name: reviewed\nsteps:\n  - id: one\n    agent: writer\n    ask: Write\n    review: true\n' });
+  const app = await boot(t, { dir, script: { maker: ['long', 'FAIL\nToo long', 'short', 'PASS', 'plain'] } });
+  const id = await app.submit('reviewed', {});
+  const [step] = (await app.until(id, 'done')).steps;
+  const { events } = (await app.json(`/api/pipeline-runs/${id}/steps/one/events`)).body;
+  const answers = events.filter((event) => event.type === 'answer').map((event) => [event.runId, event.text]);
+  assert.deepEqual(answers.sort(), [
+    [step.attempts[0], 'long'], [step.reviewRuns[0], 'FAIL\nToo long'], [step.attempts[1], 'short'], [step.reviewRuns[1], 'PASS'],
+  ].sort());
+  assert.equal(new Set(events.map((event) => event.runId + ' ' + event.seq)).size, events.length);
 });
 
 test('a step that has not run yet has no events and no files', async (t) => {

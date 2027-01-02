@@ -9,6 +9,7 @@ import { parseLimit, sendError } from '../http/server.mjs';
 import { DRAFT } from './draft.mjs';
 import { EXAMPLES } from './examples.mjs';
 import { KINDS } from './load.mjs';
+import { activityRuns } from './page/text.js';
 
 const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
 const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
@@ -46,6 +47,7 @@ function describe(project, live) {
       about: agent.identity,
       version: agent.version,
       model: String(agent.meta.brains.maker),
+      reviewer: String(agent.meta.brains.checker),
       web: agent.meta.web === true,
       skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
@@ -80,6 +82,7 @@ const CHANGE = z.discriminatedUnion('type', [
       files: z.array(text).optional(),
       beside: z.boolean().optional(),
       mayAsk: z.boolean().optional(),
+      review: z.boolean().optional(),
       backTo: text.optional(),
       tries: z.number().optional(),
       stage: text.optional(),
@@ -162,7 +165,15 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
    */
   function findStep(req, res) {
     const run = findRun(req, res);
-    if (!run) return null;
+    return run && stepOf(run, req, res);
+  }
+
+  /**
+   * @param {import('./store.mjs').PipelineRun} run
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   */
+  function stepOf(run, req, res) {
     const step = run.steps.find((item) => item.id === req.params.step);
     if (!step) sendError(res, 404, 'unknown_step', `unknown step: ${req.params.step}`);
     return step ?? null;
@@ -428,10 +439,13 @@ export function createProjectServer({ project, live, drafter, agents, runner, pu
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/events', (req, res) => {
-    const step = findStep(req, res);
+    const run = findRun(req, res);
+    if (!run) return;
+    const step = stepOf(run, req, res);
     if (!step) return;
-    const events = step.runId ? agents.get(step.agent)?.events.list(step.runId) : undefined;
-    res.status(200).json({ events: events ?? [] });
+    const definition = run.definition.steps[run.steps.indexOf(step)];
+    const log = agents.get(step.agent)?.events;
+    res.status(200).json({ events: activityRuns(definition, step).flatMap(({ runId }) => log?.list(runId) ?? []) });
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/files', async (req, res) => {

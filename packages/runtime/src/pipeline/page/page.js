@@ -2,7 +2,7 @@ import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
 import { AGENT, agentForm, countDrafts, DRAFT, draftForm, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
-import { asText, bytes, clock, describeEvents, duration, money, shownRuns, stepAtWork, stepNews, stepStatus, WORDS } from './text.js';
+import { asText, bytes, clock, describeActivity, describeEvents, duration, money, roles, rounds, shortModel, shownRuns, stepAtWork, stepNews, stepStatus, whoWorks, WORDS } from './text.js';
 
 const RECENT = 50;
 const LONG_TEXT = 6000;
@@ -91,6 +91,7 @@ function draftPipeline() {
   };
 }
 
+function findAgent(name) { return project ? project.agents.find((item) => item.name === name) : undefined; }
 function findPipeline(name) {
   if (name === DRAFT) return draft ? draftPipeline() : undefined;
   return project ? project.pipelines.find((item) => item.name === name) : undefined;
@@ -465,7 +466,7 @@ function drawRuns() {
 function sameWork(one, other) {
   const work = (pipeline) => JSON.stringify([
     Object.keys(pipeline.input), pipeline.output,
-    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.backTo, step.tries]),
+    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.review, step.backTo, step.tries]),
   ]);
   return work(one) === work(other);
 }
@@ -601,6 +602,7 @@ function drawCards(run, pipeline) {
       text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent || 'Waits for your yes',
       status: run ? stepStatus(run, step) : 'pending',
       figures: [step.startedAt && duration(stepTime(run, step)), hasCost(step) && money(step.usage.costUsd)].filter(Boolean).join('  '),
+      roles: roles(definition, step, findAgent(definition.agent), run),
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
     });
   });
@@ -1187,7 +1189,7 @@ function makeTabs(panes) {
 
 /** What the step was told to do, and who does it. */
 function makeSetup(definition) {
-  const agent = project && project.agents.find((item) => item.name === definition.agent);
+  const agent = findAgent(definition.agent);
   const nodes = [];
   const now = findPipeline(view.pipeline);
   if (now && now.steps.some((step) => step.id === definition.id)) {
@@ -1205,6 +1207,8 @@ function makeSetup(definition) {
   const extras = [];
   if (definition.beside) extras.push('Runs at the same time as the step before it.');
   if (definition.mayAsk) extras.push('May ask you for what is missing.');
+  if (definition.review) extras.push('A reviewer checks the work and can send it back with notes, at most twice.');
+  if (definition.kind === 'check') extras.push('The reviewer does this.');
   if (definition.backTo) extras.push('Sends work back to ' + definition.backTo + (definition.kind === 'check' ? ', up to ' + (definition.tries || 1) + (definition.tries > 1 ? ' times.' : ' time.') : ' when you say so.'));
   if (agent && agent.web) extras.push('The agent may search the web and open pages.');
   if (extras.length) nodes.push(part('How it runs', el('p', 'text', extras.join(' '))));
@@ -1212,7 +1216,7 @@ function makeSetup(definition) {
   if (agent) {
     const about = makeText(LONG_TEXT, { pretty: true });
     about.set(agent.about, 'This agent has no text yet.');
-    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. Model: ' + agent.model), about.node));
+    nodes.push(part('About the agent ' + agent.name, el('p', 'hint', 'From agents/' + agent.name + '/AGENT.md. The doer works with ' + shortModel(agent.model) + ', the reviewer with ' + shortModel(agent.reviewer) + '.'), about.node));
   }
   return nodes;
 }
@@ -1254,13 +1258,14 @@ function makePanel(runId, definition) {
   const now = el('p', 'hint');
   const list = el('ol', 'events');
 
+  const reviews = makeReviews();
   const files = el('div', 'files');
   const filesNote = el('p', 'hint');
   const filesPart = part('Files', filesNote, files);
   filesPart.hidden = true;
 
   const panes = { output: el('div', 'pane'), setup: el('div', 'pane'), input: el('div', 'pane'), activity: el('div', 'pane') };
-  panes.output.append(problem, versions.node, output.node, editing.node, copyRow, filesPart, again);
+  panes.output.append(problem, versions.node, output.node, editing.node, copyRow, reviews.node, filesPart, again);
   panes.setup.append(...makeSetup(definition));
   panes.input.append(input.node);
   panes.activity.append(now, list);
@@ -1298,7 +1303,9 @@ function makePanel(runId, definition) {
       else problem.hidden = !broken;
 
       input.set(step.input, 'What the step gets appears here when it starts.');
+      reviews.update(step);
       const waitingFor = { pending: 'Nothing yet. It appears here when the step is done.', queued: 'Starts when its agent is free.', running: 'Working on it…', waiting: 'Goes on after your answer.' };
+      if (step.reviewing) Object.assign(waitingFor, { queued: 'The work is done. The reviewer starts when its agent is free.', running: 'The work is done. The reviewer is checking it…' });
       output.set(step.output, waitingFor[state] || 'No output.');
       answer = asText(step.output);
       const over = Boolean(current && isOver(current));
@@ -1310,14 +1317,20 @@ function makePanel(runId, definition) {
       versions.update(over, step);
       again.hidden = !over;
 
-      const shown = describeEvents(events.get(step.runId) || []);
-      place(list, shown.map((item) => {
-        const key = step.runId + item.key;
-        if (!rows.has(key)) rows.set(key, makeEventRow());
-        return rows.get(key).update(item);
+      const shown = describeActivity(definition, step, events);
+      place(list, shown.flatMap(({ runId: by, who, rows: items }) => {
+        const nodes = items.map((item) => {
+          if (!rows.has(item.key)) rows.set(item.key, makeEventRow());
+          return rows.get(item.key).update(item);
+        });
+        if (!who) return nodes;
+        if (!rows.has(by)) rows.set(by, el('li', 'event-who', who));
+        return [rows.get(by), ...nodes];
       }));
+      const count = shown.reduce((sum, { rows: items }) => sum + items.length, 0);
       const last = shown[shown.length - 1];
-      setText(now, last ? shown.length + (shown.length === 1 ? ' event' : ' events') + ', the newest: ' + last.label : 'Nothing yet');
+      const newest = last && (last.who ? last.who + ', ' : '') + last.rows[last.rows.length - 1].label;
+      setText(now, last ? count + (count === 1 ? ' event' : ' events') + ', the newest: ' + newest : 'Nothing yet');
 
       // Both belong to one agent run, and files change until it stops.
       const settled = !['running', 'queued', 'pending'].includes(state);
@@ -1331,6 +1344,46 @@ function makePanel(runId, definition) {
     },
   };
   return self;
+}
+
+/** What the reviewer said in each round, the newest first. */
+function makeReviews() {
+  const note = el('p', 'hint', 'The output above was changed after these reviews, so nobody has reviewed it as it is now.');
+  const list = el('ol', 'rounds');
+  const node = part('Reviews', note, list);
+  const known = new Map();
+  function makeRound() {
+    const head = el('h5', 'round-head');
+    const notes = makeText(LONG_TEXT, { pretty: true });
+    const work = makeText(LONG_TEXT, { pretty: true });
+    const more = el('details', 'more-fields');
+    more.append(el('summary', '', 'The work it judged'), work.node);
+    const item = el('li');
+    item.append(head, notes.node, more);
+    return {
+      update(round) {
+        setText(head, 'Round ' + round.number + ': ' + round.verdict + ', ' + clock(round.at));
+        head.className = 'round-head ' + (round.verdict === 'Passed' ? 'good' : 'bad');
+        notes.set(round.notes);
+        more.hidden = round.work === null;
+        work.set(round.work, 'Nothing was handed in.');
+        return item;
+      },
+    };
+  }
+  return {
+    node: node,
+    update(step) {
+      const shown = rounds(step);
+      node.hidden = !shown.list.length;
+      note.hidden = !shown.outdated;
+      place(list, shown.list.map((round) => {
+        const key = round.number + round.at;
+        if (!known.has(key)) known.set(key, makeRound());
+        return known.get(key).update(round);
+      }));
+    },
+  };
 }
 
 /** Lets a person change what a step made. */
@@ -1579,8 +1632,7 @@ function dockState(run) {
     const need = { signoff: 'your sign-off', approval: 'your approval' }[step.waiting && step.waiting.kind] || 'your answer';
     return { icon: made, title: step.id + ' needs ' + need, text: 'The run waits until you choose.', action: 'Open it', target: step.id };
   }
-  if (step.inLine) return { icon: made, title: step.id, text: 'In line. Starts when its agent is free.' };
-  return { icon: made, title: step.id, text: 'Working now', live: step.runId };
+  return { icon: made, ...whoWorks(run.definition.steps[at], step) };
 }
 
 function drawDock(run) {

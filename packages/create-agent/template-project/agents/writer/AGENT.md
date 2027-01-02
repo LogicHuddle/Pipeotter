@@ -2,7 +2,7 @@
 format: 1
 name: writer
 brains:
-  maker: claude-code/sonnet
+  maker: claude-code/opus
   checker: claude-code/opus
   fast: claude-code/haiku
 ---
