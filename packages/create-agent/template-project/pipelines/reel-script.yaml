@@ -1,0 +1,12 @@
+name: reel-script
+description: Turns a topic into a finished reel script
+input:
+  topic: What the reel is about
+steps:
+  - id: research
+    agent: researcher
+    ask: "Find five surprising facts about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Write a 30-second reel script from these facts: {{steps.research.output}}"
+output: "{{steps.script.output}}"

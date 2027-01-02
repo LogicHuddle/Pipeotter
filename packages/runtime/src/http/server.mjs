@@ -6,6 +6,7 @@ import express from 'express';
 import { listFiles, tarGz } from '../bench/archive.mjs';
 import { QueueFullError } from '../errors.mjs';
 import { RUN_SOURCES } from '../store/runs.mjs';
+import { createGuard } from './guard.mjs';
 
 const chatHtml = readFileSync(new URL('../chat/index.html', import.meta.url), 'utf8');
 
@@ -15,7 +16,7 @@ const chatHtml = readFileSync(new URL('../chat/index.html', import.meta.url), 'u
  * @param {string} code
  * @param {string} message
  */
-function sendError(res, status, code, message) {
+export function sendError(res, status, code, message) {
   res.status(status).json({ error: code, message });
 }
 
@@ -54,16 +55,18 @@ function isQueueFull(err) {
 /** Values `GET /api/runs?source=` accepts: a run source, or `jobs` (everything but chat). */
 const LIST_SOURCES = new Set([...RUN_SOURCES, 'jobs']);
 
+const MAX_LIMIT = 1000;
+
 /**
  * @param {unknown} value
  * @returns {number}
  */
-function parseLimit(value) {
+export function parseLimit(value) {
   const raw = Array.isArray(value) ? value[0] : value;
   if (raw === undefined) return 50;
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) return 50;
-  return n;
+  return Math.min(n, MAX_LIMIT);
 }
 
 /**
@@ -94,11 +97,13 @@ function sendChat(_req, res) {
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../core/recall.mjs').Recall} options.recall
  * @param {string} [options.benchRoot]  absolute bench root; enables the run file routes
+ * @param {import('express').RequestHandler} [options.guard]  default: for a server on 127.0.0.1
  * @returns {import('express').Express}
  */
-export function createServer({ agent, runs, pulse, recall, benchRoot }) {
+export function createServer({ agent, runs, pulse, recall, benchRoot, guard = createGuard() }) {
   const app = express();
   app.disable('x-powered-by');
+  app.use(guard);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/agent', (_req, res) => {
@@ -193,7 +198,7 @@ export function createServer({ agent, runs, pulse, recall, benchRoot }) {
   app.get('/api/runs', (req, res) => {
     const rawSource = Array.isArray(req.query.source) ? req.query.source[0] : req.query.source;
     if (rawSource !== undefined && (typeof rawSource !== 'string' || !LIST_SOURCES.has(rawSource))) {
-      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, jobs');
+      sendError(res, 400, 'invalid_query', 'source must be one of chat, api, cli, mcp, schedule, pipeline, jobs');
       return;
     }
     const source = /** @type {import('../store/runs.mjs').RunSource | 'jobs' | undefined} */ (rawSource);

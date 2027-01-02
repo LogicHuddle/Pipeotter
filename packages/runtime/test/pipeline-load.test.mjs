@@ -1,0 +1,378 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { tempDir } from '@pipeotter/testing';
+import { isProject, loadProject } from '../src/pipeline/load.mjs';
+
+const REEL = `name: reel-script
+description: Turns a topic into a finished reel script
+input:
+  topic: What the reel is about
+steps:
+  - id: research
+    agent: researcher
+    ask: "Find five surprising facts about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Write a 30-second reel script from these facts: {{steps.research.output}}"
+output: "{{steps.script.output}}"
+`;
+
+/** @param {string} name */
+const agentMd = (name) => `---\nformat: 1\nname: ${name}\n---\n# Who you are\n`;
+
+/**
+ * @param {Record<string, string | null>} [files] Extra or replaced files; null leaves one out.
+ */
+async function project(files = {}) {
+  const dir = await tempDir();
+  const all = {
+    'agents/researcher/AGENT.md': agentMd('researcher'),
+    'agents/writer/AGENT.md': agentMd('writer'),
+    'pipelines/reel-script.yaml': REEL,
+    ...files,
+  };
+  for (const [rel, text] of Object.entries(all)) {
+    if (text === null) continue;
+    await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+    await fs.writeFile(path.join(dir, rel), text);
+  }
+  return dir;
+}
+
+/** @param {string} yaml */
+const load = async (yaml) =>
+  loadProject(
+    await project({
+      'agents/writer/skills/tidy/SKILL.md': '---\nname: tidy\ndescription: Tidies\n---\nTidy.\n',
+      'pipelines/reel-script.yaml': yaml,
+    }),
+  );
+
+/**
+ * @param {string} from
+ * @param {string} to
+ */
+function change(from, to) {
+  assert.ok(REEL.includes(from), `example has no ${from}`);
+  return REEL.replace(from, to);
+}
+
+const ASK = 'ask: "Write a 30-second reel script from these facts: {{steps.research.output}}"';
+const OUTPUT = 'output: "{{steps.script.output}}"';
+
+test('loads the example project', async () => {
+  const dir = await project();
+  const loaded = await loadProject(dir);
+  assert.deepEqual(loaded.problems, []);
+  assert.deepEqual(loaded.warnings, []);
+  assert.equal(loaded.dir, dir);
+  assert.equal(loaded.name, path.basename(dir));
+  assert.equal(loaded.agents.size, 2);
+  const pipeline = loaded.pipelines.get('reel-script');
+  assert.equal(pipeline.description, 'Turns a topic into a finished reel script');
+  assert.deepEqual(pipeline.input, { topic: 'What the reel is about' });
+  assert.equal(pipeline.output, '{{steps.script.output}}');
+  assert.deepEqual(pipeline.steps.map((s) => [s.id, s.agent, s.kind, s.name, s.files]), [
+    ['research', 'researcher', 'ask', null, []],
+    ['script', 'writer', 'ask', null, []],
+  ]);
+  assert.equal(pipeline.steps[0].input, 'Find five surprising facts about {{input.topic}}');
+});
+
+test('output defaults to the last step, and .yml loads too', async () => {
+  const dir = await project({
+    'pipelines/reel-script.yaml': null,
+    'pipelines/reel-script.yml': change(OUTPUT, ''),
+  });
+  const loaded = await loadProject(dir);
+  assert.deepEqual(loaded.problems, []);
+  assert.equal(loaded.pipelines.get('reel-script').output, '{{steps.script.output}}');
+});
+
+test('loads skill and workflow steps, with files and hyphenated names', async () => {
+  const dir = await project({
+    'agents/writer/skills/tidy-up/SKILL.md': '---\nname: tidy-up\ndescription: Tidies\n---\nTidy.\n',
+    'agents/writer/workflows/make-video/workflow.mjs':
+      "export default { meta: { name: 'make-video' }, run: async () => ({}) };\n",
+    'pipelines/reel-script.yaml': `name: reel-script
+input:
+  main-topic: About
+steps:
+  - id: tidy-facts
+    agent: writer
+    skill: tidy-up
+    task: "Tidy {{input.main-topic}}"
+  - id: video
+    agent: writer
+    workflow: make-video
+    input:
+      script: "{{steps.tidy-facts.output}}"
+    files: [tidy-facts]
+  - id: again
+    agent: writer
+    workflow: make-video
+output: "{{steps.video.output.file}}"
+`,
+  });
+  const loaded = await loadProject(dir);
+  assert.deepEqual(loaded.problems, []);
+  const pipeline = loaded.pipelines.get('reel-script');
+  assert.equal(pipeline.description, '');
+  assert.deepEqual(pipeline.steps.map((s) => [s.kind, s.name, s.input, s.files]), [
+    ['skill', 'tidy-up', 'Tidy {{input.main-topic}}', []],
+    ['workflow', 'make-video', { script: '{{steps.tidy-facts.output}}' }, ['tidy-facts']],
+    ['workflow', 'make-video', {}, []],
+  ]);
+});
+
+const MISTAKES = [
+  ['broken YAML', change('name: reel-script', 'name: [reel'), 'reel-script.yaml:'],
+  ['wrong name', change('name: reel-script', 'name: other'), 'name must be "reel-script"'],
+  ['no steps', 'name: reel-script\nsteps: []\n', 'needs at least one step'],
+  ['repeated id', change('id: script', 'id: research').replace(OUTPUT, ''), 'step id "research" is used twice'],
+  ['unknown agent', change('agent: writer', 'agent: nobody'), 'unknown agent "nobody"'],
+  ['unknown skill', change(ASK, 'skill: nope\n    task: x'), 'agent "writer" has no skill "nope"'],
+  ['unknown workflow', change(ASK, 'workflow: nope'), 'agent "writer" has no workflow "nope"'],
+  ['two kinds', change(ASK, 'ask: x\n    skill: nope'), 'use exactly one of ask, skill or workflow'],
+  ['no kind', change(ASK, ''), 'use exactly one of ask, skill or workflow'],
+  ['skill without task', change(ASK, 'skill: tidy'), 'skill needs a task'],
+  ['unknown step key', change('ask: "Write', 'aks: "Write'), 'unknown key "aks"'],
+  ['unknown top key', change('steps:', 'stpes:'), 'unknown key "stpes"'],
+  ['misspelled input', change('input:\n', 'inputs:\n'), 'unknown key "inputs"'],
+  ['later step', change('{{input.topic}}', '{{steps.later.output}}'), '"steps.later.output" is not an earlier step'],
+  ['own step', change('{{input.topic}}', '{{steps.research.output}}'), '"steps.research.output" is not an earlier step'],
+  ['output of missing step', change(OUTPUT, 'output: "{{steps.later.output}}"'), '"steps.later.output" is not an earlier step'],
+  ['not .output', change('{{steps.research.output}}', '{{steps.research.result}}'), '"steps.research.result" must be steps.research.output'],
+  ['unknown input', change('{{input.topic}}', '{{input.nope}} {{input.nope}}'), '"input.nope" is not in input'],
+  ['unknown input in output', change(OUTPUT, 'output: "{{input.nope}}"'), '"input.nope" is not in input'],
+  ['bare reference', change('{{input.topic}}', '{{topic}}'), '"topic" must start with input. or steps.'],
+  ['later files', change(ASK, `${ASK}\n    files: [later]`), 'files: "later" is not an earlier step'],
+  ['bad step id', change('id: script', 'id: Script').replace(OUTPUT, ''), 'step id "Script" must match'],
+  ['unquoted output', change(OUTPUT, 'output: {{steps.script.output}}'), 'put {{...}} in quotes'],
+  ['unquoted ask', change(ASK, 'ask: {{steps.research.output}}'), 'put {{...}} in quotes'],
+  ['unquoted task', change(ASK, 'skill: tidy\n    task: {{steps.research.output}}'), 'put {{...}} in quotes'],
+  [
+    'unquoted workflow input',
+    change(ASK, 'workflow: nope\n    input:\n      script: {{steps.research.output}}'),
+    'put {{...}} in quotes',
+  ],
+  ['task without skill', change(ASK, `${ASK}\n    task: x`), 'task only goes with skill'],
+  ['not a mapping', '- a\n', 'must be a mapping'],
+];
+
+for (const [title, yaml, text] of MISTAKES) {
+  test(`one problem: ${title}`, async () => {
+    const loaded = await load(yaml);
+    assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+    assert.match(loaded.problems[0], /reel-script\.yaml/);
+    assert.ok(loaded.problems[0].includes(text), loaded.problems[0]);
+    assert.equal(loaded.pipelines.size, 0);
+  });
+}
+
+test('checks references in task and workflow input', async () => {
+  const loaded = await load(`name: reel-script
+steps:
+  - id: a
+    agent: writer
+    skill: nope
+    task: "{{input.one}}"
+  - id: b
+    agent: writer
+    workflow: nope
+    input:
+      deep: ["{{input.two}}"]
+`);
+  const text = loaded.problems.join('\n');
+  assert.match(text, /"input\.one" is not in input/);
+  assert.match(text, /"input\.two" is not in input/);
+});
+
+test('the same pipeline in .yaml and .yml is a problem', async () => {
+  const loaded = await loadProject(await project({ 'pipelines/reel-script.yml': REEL }));
+  assert.equal(loaded.problems.length, 1);
+  assert.match(loaded.problems[0], /reel-script\.yml: .*already/);
+});
+
+test('agent problems carry the agent folder', async () => {
+  const loaded = await loadProject(
+    await project({ 'agents/writer/AGENT.md': '---\nformat: 2\nname: writer\n---\n' }),
+  );
+  assert.equal(loaded.problems.length, 1);
+  assert.match(loaded.problems[0], /^agents\/writer: .*format 2/);
+});
+
+test('an agent with schedules is a problem in a project', async () => {
+  const workflow = (schedule) =>
+    `export default { meta: { name: 'post', trigger: { schedule: ${schedule} } }, run: async () => ({}) };\n`;
+  const problem = 'agents/writer: schedules work only for a single agent, not in a project';
+  const inConfig = await loadProject(
+    await project({
+      'agents/writer/workflows/post/workflow.mjs': workflow('null'),
+      'agents/writer/agent.config.mjs':
+        "export default { schedules: [{ name: 'daily', workflow: 'post', cron: '0 9 * * *' }] };\n",
+    }),
+  );
+  assert.deepEqual(inConfig.problems, [problem]);
+
+  const inWorkflow = await loadProject(
+    await project({ 'agents/writer/workflows/post/workflow.mjs': workflow("'0 9 * * *'") }),
+  );
+  assert.deepEqual(inWorkflow.problems, [problem]);
+
+  const none = await loadProject(
+    await project({
+      'agents/writer/workflows/post/workflow.mjs': workflow('null'),
+      'agents/writer/agent.config.mjs': 'export default { schedules: [] };\n',
+    }),
+  );
+  assert.deepEqual(none.problems, []);
+});
+
+test('a folder without AGENT.md is one problem', async () => {
+  const loaded = await loadProject(
+    await project({ 'agents/writer/AGENT.md': null, 'agents/writer/notes.txt': 'x' }),
+  );
+  assert.deepEqual(loaded.problems, ['agents/writer: AGENT.md missing']);
+});
+
+test('a skill that fails to load is not also reported as unknown', async () => {
+  const loaded = await loadProject(
+    await project({
+      'agents/writer/skills/tidy/SKILL.md': '---\nname: tidy\n---\n',
+      'pipelines/reel-script.yaml': change(ASK, 'skill: tidy\n    task: x'),
+    }),
+  );
+  assert.deepEqual(loaded.problems, ['agents/writer: skills/tidy: missing name/description']);
+});
+
+test('agent folder names follow the naming rule', async () => {
+  const loaded = await loadProject(await project({ 'agents/Bad_One/AGENT.md': agentMd('bad') }));
+  assert.equal(loaded.problems.length, 1);
+  assert.match(loaded.problems[0], /^agents\/Bad_One: name must match/);
+});
+
+test('name and config come from the project files', async () => {
+  const dir = await project({
+    'package.json': '{ "name": "my-project" }',
+    'pipeotter.config.mjs': "export default { port: 4100, host: '0.0.0.0' };\n",
+  });
+  const saved = process.env.PIPEOTTER_HOST;
+  try {
+    delete process.env.PIPEOTTER_HOST;
+    const loaded = await loadProject(dir);
+    assert.equal(loaded.name, 'my-project');
+    assert.deepEqual(loaded.config, { host: '0.0.0.0', port: 4100 });
+    process.env.PIPEOTTER_HOST = '10.0.0.1';
+    assert.equal((await loadProject(dir)).config.host, '10.0.0.1');
+  } finally {
+    if (saved === undefined) delete process.env.PIPEOTTER_HOST;
+    else process.env.PIPEOTTER_HOST = saved;
+  }
+});
+
+test('broken project files are collected, not thrown', async () => {
+  const loaded = await loadProject(
+    await project({ 'package.json': '{', 'pipeotter.config.mjs': 'export default {' }),
+  );
+  assert.equal(loaded.problems.length, 2);
+  assert.match(loaded.problems[0], /^package\.json: /);
+  assert.match(loaded.problems[1], /^pipeotter\.config\.mjs: /);
+  assert.equal(loaded.config.port, 3000);
+});
+
+test('a project is a folder with pipelines/, or with agents/ and no AGENT.md', async () => {
+  const noPipelines = { 'pipelines/reel-script.yaml': null };
+  const empty = { ...noPipelines, 'agents/researcher/AGENT.md': null, 'agents/writer/AGENT.md': null };
+  assert.equal(await isProject(await project()), true);
+  assert.equal(await isProject(await project(noPipelines)), true);
+  assert.equal(await isProject(await project({ ...noPipelines, 'AGENT.md': agentMd('solo') })), false);
+  assert.equal(await isProject(await project({ ...empty, 'AGENT.md': agentMd('solo') })), false);
+  assert.equal(await isProject(await project(empty)), false);
+  assert.equal(await isProject(await project({ ...empty, agents: 'not a folder' })), false);
+});
+
+test('agents/ without pipelines/ says how to add one', async () => {
+  const loaded = await loadProject(await project({ 'pipelines/reel-script.yaml': null }));
+  assert.deepEqual(loaded.problems, [
+    'pipelines/ is missing. Add a pipeline with: pipeotter new pipeline <name>',
+  ]);
+});
+
+test('AGENT.md beside pipelines/ is a problem', async () => {
+  const loaded = await loadProject(await project({ 'AGENT.md': agentMd('solo') }));
+  assert.deepEqual(loaded.problems, [
+    'AGENT.md and pipelines/ are in the same folder, which can only be one or the other: '
+      + 'a single agent (remove pipelines/) or a project (move the agent into agents/<name>/)',
+  ]);
+});
+
+for (const [kind, work] of [
+  ['ask', 'ask: x'],
+  ['skill', 'skill: tidy\n    task: x'],
+]) {
+  test(`one problem: reading inside the text of a ${kind} step`, async () => {
+    const loaded = await load(`name: reel-script
+steps:
+  - id: a
+    agent: writer
+    ${work}
+output: "{{steps.a.output.title}}"
+`);
+    assert.deepEqual(loaded.problems, [
+      'pipelines/reel-script.yaml: "steps.a.output.title" reads inside text: step "a" is not a workflow',
+    ]);
+  });
+}
+
+test('a workflow step can be read deeper', async () => {
+  const dir = await project({
+    'agents/writer/workflows/make-video/workflow.mjs':
+      "export default { meta: { name: 'make-video' }, run: async () => ({}) };\n",
+    'pipelines/reel-script.yaml': `name: reel-script
+steps:
+  - id: a
+    agent: writer
+    workflow: make-video
+  - id: b
+    agent: writer
+    ask: "{{steps.a.output.file.name}}"
+output: "{{steps.a.output.file}}"
+`,
+  });
+  assert.deepEqual((await loadProject(dir)).problems, []);
+});
+
+test('a config that reads a missing file is a problem, not silently dropped', async () => {
+  const loaded = await loadProject(
+    await project({
+      'pipeotter.config.mjs':
+        "import fs from 'node:fs';\nfs.readFileSync('/no/such/file');\nexport default { port: 4100 };\n",
+    }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^pipeotter\.config\.mjs: .*ENOENT/);
+  assert.equal(loaded.config.port, 3000);
+});
+
+test('an agents folder that cannot be listed is one problem', async () => {
+  const loaded = await loadProject(
+    await project({
+      'agents/researcher/AGENT.md': null,
+      'agents/writer/AGENT.md': null,
+      agents: 'not a folder',
+    }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^agents: .*ENOTDIR/);
+});
+
+test('a pipelines folder that cannot be listed is one problem', async () => {
+  const loaded = await loadProject(
+    await project({ 'pipelines/reel-script.yaml': null, pipelines: 'not a folder' }),
+  );
+  assert.equal(loaded.problems.length, 1, loaded.problems.join('\n'));
+  assert.match(loaded.problems[0], /^pipelines: .*ENOTDIR/);
+});

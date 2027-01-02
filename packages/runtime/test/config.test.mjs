@@ -17,13 +17,14 @@ test('resolveConfig reads PIPEOTTER_HOST', () => {
   assert.equal(resolveConfig({}, { PIPEOTTER_HOST: '0.0.0.0' }).host, '0.0.0.0');
 });
 
-test('public API is exactly five exports', async () => {
+test('public API is exactly six exports', async () => {
   const api = await import('@pipeotter/runtime');
   assert.deepEqual(Object.keys(api).sort(), [
     'defineConfig',
     'defineTool',
     'defineWorkflow',
     'start',
+    'startProject',
     'z',
   ]);
 });

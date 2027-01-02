@@ -25,11 +25,14 @@ hand:
    ```sh
    npm login
    npm publish --access public -w @pipeotter/runtime -w @pipeotter/testing \
-     -w @pipeotter/brain-claude-code -w pipeotter -w create-pipeotter
+     -w @pipeotter/brain-claude-code -w create-pipeotter -w pipeotter
    ```
 
 3. On npmjs.com, open the settings of each of the five packages and add a **Trusted publisher**:
    GitHub Actions, organisation `LogicHuddle`, repository `Pipeotter`, workflow `release.yml`.
-   npm may expire this if it isn't used within two days, so publish a GitHub release soon after.
-4. After the first GitHub release, make the `pipeotter-base` package public in LogicHuddle's
+4. Publish the GitHub release `v0.1.0`. npm already has that version, so the packages are skipped
+   and only the base image is published.
+5. Release `0.1.1` with the steps above within two days. It is the first version npm accepts from
+   GitHub, and npm may expire a trusted publisher that isn't used in that time.
+6. After the first GitHub release, make the `pipeotter-base` package public in LogicHuddle's
    GitHub package settings. New agents' Dockerfiles start from that image.

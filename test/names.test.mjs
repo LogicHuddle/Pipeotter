@@ -15,7 +15,7 @@ test('root package.json declares workspaces and engines', () => {
   assert.equal(pkg.private, true);
   assert.equal(pkg.type, 'module');
   assert.deepEqual(pkg.workspaces, ['packages/*', 'examples/*']);
-  assert.equal(pkg.engines.node, '>=22');
+  assert.equal(pkg.engines.node, '>=22.13');
   assert.equal(
     pkg.scripts.test,
     'node --test --test-concurrency=1 "packages/*/test/**/*.test.mjs" "examples/*/test/**/*.test.mjs" "test/**/*.test.mjs"',

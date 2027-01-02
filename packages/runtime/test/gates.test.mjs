@@ -518,3 +518,33 @@ test('run receives sh bound to bench', async () => {
     assert.equal(tool.calls, 1);
   });
 });
+
+test('no tool starts once the signal has aborted during the path check', async () => {
+  await withBench(async ({ bench, benchDir }) => {
+    const schema = z.object({ file: z.string() });
+    const cases = [
+      { options: {}, tool: makeTool({ schema }) },
+      { options: { policies: { 'do-thing': 'allow' } }, tool: makeTool({ schema, reversible: false }) },
+      { options: { signoff: () => 'signed' }, tool: makeTool({ schema, reversible: false }) },
+    ];
+    for (const { options, tool } of cases) {
+      const stopping = new AbortController();
+      const gates = createGates({
+        ...options,
+        bench: {
+          contains(...args) {
+            stopping.abort();
+            return bench.contains(...args);
+          },
+        },
+      });
+
+      // Thrown, not returned: a result would be journaled as the tool's answer.
+      await assert.rejects(
+        gates.execute(tool, { args: { file: 'out/a.txt' }, benchDir, signal: stopping.signal }),
+        { name: 'AbortError' },
+      );
+      assert.equal(tool.calls, 0);
+    }
+  });
+});

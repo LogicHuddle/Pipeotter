@@ -177,7 +177,11 @@ export function createExecutor({
    * @param {import('../store/runs.mjs').RunCtl} ctl
    */
   return async function execute(run, ctl) {
-    const emit = (event) => ctl.emit(events.append(run.id, { ...event, runId: run.id }));
+    // The signal aborts when the runs stop. The store is closed after that.
+    const emit = (event) => {
+      if (ctl.signal?.aborted) return;
+      ctl.emit(events.append(run.id, { ...event, runId: run.id }));
+    };
     const benchDir = run.chatId
       ? await bench.forChat(run.chatId)
       : await bench.forJob(run.id);
@@ -186,14 +190,16 @@ export function createExecutor({
     const gates = createGates({
       ...gateConfig,
       bench,
+      whileRunning: (toolRun) => caps.whileWorking(toolRun),
       // Reached only after lockdown and policy checks (see gates.mjs).
       signoff: async ({ tool, args }) => {
+        ctl.signal?.throwIfAborted();
         if (schedule && isPreapproved(schedule, tool)) {
           emit({ type: 'signoff', tool, args, preapproved: true, schedule: schedule.name });
           return 'signed';
         }
         emit({ type: 'signoff', tool, args });
-        return ctl.waitFor({
+        return askPerson({
           kind: 'signoff',
           question: 'Sign off ' + tool + '?',
           payload: { tool, args },
@@ -201,7 +207,31 @@ export function createExecutor({
       },
     });
     const caps = createCaps(config.caps, { restore: run.caps ?? null });
-    const journal = createJournal(store, run.id);
+    /**
+     * Wait for a person. That time does not count towards the time limit unless
+     * the run works meanwhile. The time until then is saved for a restart.
+     * @param {{ kind: string, question: string, payload?: * }} question
+     */
+    function askPerson(question) {
+      return caps.whileAsking(() => {
+        ctl.saveCaps(caps.snapshot());
+        return ctl.waitFor(question);
+      });
+    }
+    /** Every brain call of this run goes through here, so that its time counts. */
+    const runBrains = { ask: (spec, req) => caps.whileWorking(() => brains.ask(spec, req)) };
+    const entries = createJournal(store, run.id);
+    /** Every tool and brain call goes through here first, so a stopped run makes no new one. */
+    const journal = {
+      replay(kind, key) {
+        ctl.signal?.throwIfAborted();
+        return entries.replay(kind, key);
+      },
+      record(kind, key, value) {
+        ctl.signal?.throwIfAborted();
+        entries.record(kind, key, value);
+      },
+    };
     /** Fast-role calls count toward the caps but never tick iterations. */
     const charge = (usage) => {
       caps.charge(usage);
@@ -216,7 +246,7 @@ export function createExecutor({
       ctl.saveCaps(snap);
     };
     const compactor = createCompactor({
-      brains,
+      brains: runBrains,
       charge,
       fastSpec: agent.meta.brains.fast,
       maxResultChars: config.compact.maxResultChars,
@@ -224,7 +254,7 @@ export function createExecutor({
     });
     const shared = {
       agent,
-      brains,
+      brains: runBrains,
       gates,
       caps,
       journal,
@@ -272,7 +302,7 @@ export function createExecutor({
     async function dispatch(kind) {
       if (kind === 'auto') {
         const text = inputText(run);
-        const decision = await triage({ agent, text, brains, emit, charge });
+        const decision = await triage({ agent, text, brains: runBrains, emit, charge });
         if (decision.kind === 'none') return finishCantDo(decision.reason);
         if (decision.kind === 'chat') return runChat(text);
         if (decision.kind === 'skill') return runSkill(decision.name, text);
@@ -380,13 +410,14 @@ export function createExecutor({
         ...shared,
         workflow,
         input,
-        waitFor: (question) => ctl.waitFor(question),
+        waitFor: askPerson,
       });
       // Tell the user how it ended; otherwise the chat shows nothing after sign-off.
       const answer = workflowAnswer(name, result);
       if (answer) {
         emit({ type: 'answer', text: answer });
-        if (typeof run.chatId === 'string' && (result.status === 'done' || result.status === 'failed')) {
+        const ended = result.status === 'done' || result.status === 'failed';
+        if (typeof run.chatId === 'string' && ended && !ctl.signal?.aborted) {
           recordExchange(run.chatId, text ?? `Run workflow ${name}`, answer);
         }
       }

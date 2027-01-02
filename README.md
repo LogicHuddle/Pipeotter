@@ -1,45 +1,211 @@
 # Pipeotter
 
-Pipeotter is a LogicHuddle framework for building AI agents from an AGENT.md, tools, skills and workflows. *Pipe* is the pipeline; the *otter* is the one who connects it together.
+Pipeotter links AI agents together. You give it an input, it flows through your agents one after the other, and a finished result comes out. You watch every step on a page in your browser.
 
-## Create your first agent
+```text
+topic -> researcher -> writer -> reel script
+```
 
-Prerequisites: Node 22 or newer, and the `claude` CLI installed. The agent's brain always runs the `claude` binary, so it must be on your PATH and either logged in or given `CLAUDE_CODE_OAUTH_TOKEN`.
+*Pipe* is the pipeline. The *otter* is the one who connects it together. Agents and pipelines are plain files in a folder, and everything runs on your own computer. Made by LogicHuddle.
+
+## What you need
+
+- **Node 22.13 or newer.** Check with `node -v`. Get it from [nodejs.org](https://nodejs.org).
+- **Git**, to download Pipeotter.
+- **Claude Code**, the `claude` command. Install it with `npm install -g @anthropic-ai/claude-code`.
+- **A Claude login or a key.** Run `claude` once and log in. Or set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in your terminal.
+
+**Running is not free.** Every run uses your Claude account, so it costs money or uses up part of your plan. The page shows the cost of each step and of the whole run. Installing, checking and looking around are free.
+
+## Create your first pipeline
+
+Pipeotter is not on npm yet, so you make your project from a copy of this repo. Paste these into a terminal:
 
 ```sh
-npm create pipeotter my-agent
-cd my-agent
+git clone https://github.com/LogicHuddle/Pipeotter.git
+cd Pipeotter
 npm install
+node scripts/local-agent.mjs create my-project --dir ..
+```
+
+You can ignore a notice from npm about vulnerabilities. Wait until you see `Ready`.
+
+This makes a folder `my-project` next to the `Pipeotter` folder, with everything installed. Keep the `Pipeotter` folder: your project is installed from it.
+
+Go to your project and check your setup:
+
+```sh
+cd ../my-project
 npx pipeotter doctor
+```
+
+Each line should start with ✓. There is one exception: if you logged in with `claude`, the line `CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is not set` shows ✗. That is fine, because `doctor` cannot see a login.
+
+Now start it:
+
+```sh
 npx pipeotter dev
 ```
 
-`doctor` checks your setup; `dev` starts the agent for local chat.
+1. Open the address it prints, usually <http://127.0.0.1:3000>.
+2. Type a topic, such as `Why octopuses have three hearts`, and press **Run**.
+3. Watch the two steps. The finished script appears under **Result**.
+
+Press Ctrl+C in the terminal to stop. Your runs are kept, and a run that was not finished goes on the next time you start.
+
+The starter researcher has no web access. It works from what the AI model already knows, and that can be wrong or out of date. Check the facts before you use a script.
+
+### If something goes wrong
+
+- **The address is already in use** (`EADDRINUSE`): another program uses port 3000. Press Ctrl+C. Make a file `pipeotter.config.mjs` in your project with this line, then start again:
+
+  ```js
+  export default { port: 3100 };
+  ```
+
+  A single agent has this setting in its `agent.config.mjs`.
+
+- **A step failed:** select it on the page to see why. **Retry from this step** runs it again. Steps that are done are not run or paid for again.
+- **"This project is already open":** only one Pipeotter can open a project at a time. Press Ctrl+C and use the one that is open, or stop that one first.
+
+## Change your project
+
+```text
+my-project/
+  agents/
+    researcher/AGENT.md     who the agent is and its rules, in plain English
+    writer/AGENT.md
+  pipelines/
+    reel-script.yaml        the steps
+  data/                     your runs and their files, made on the first start
+```
+
+Edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
+
+```sh
+npx pipeotter new agent editor
+npx pipeotter new pipeline my-pipeline
+```
+
+Each command makes a file with example text and prints where it is. Open the file and write your own text in it. Then check your project:
+
+```sh
+npx pipeotter validate
+```
+
+`validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it starts again by itself when you save a change. Save between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
+
+### The pipeline file
+
+This is `pipelines/reel-script.yaml`:
+
+```yaml
+name: reel-script
+description: Turns a topic into a finished reel script
+input:
+  topic: What the reel is about
+steps:
+  - id: research
+    agent: researcher
+    ask: "Find five surprising facts about {{input.topic}}"
+  - id: script
+    agent: writer
+    ask: "Write a 30-second reel script from these facts: {{steps.research.output}}"
+output: "{{steps.script.output}}"
+```
+
+- `name` is the same as the file name.
+- `input` lists what the page asks for. Each one is text and must be filled in.
+- `steps` run from top to bottom. Each has its own `id`, and `agent` is a folder name in `agents/`.
+- `{{input.topic}}` puts in what you typed. `{{steps.research.output}}` puts in the result of an earlier step. Keep text with `{{ }}` in quotes.
+- `output` is the final result. Without it, you get the result of the last step.
+
+Names and step ids use small letters, digits and `-`, and start with a letter.
+
+Each step does exactly one kind of work:
+
+| In the step | What the agent does |
+|---|---|
+| `ask: "..."` | Answers directly. It has no tools, so it cannot open web pages or files. |
+| `skill: name` and `task: "..."` | Uses one of its skills, with the tools that skill lists. |
+| `workflow: name` and `input: {...}` | Runs one of its workflows, a fixed procedure written in code. |
+
+To give an agent a skill, a tool or a workflow, name its folder:
+
+```sh
+npx pipeotter new skill fact-check --dir agents/researcher
+```
+
+This too makes a file for you to fill in.
+
+A step can also use files that earlier steps made. Add `files: [research]` to copy the files of the step `research` into this step's folder first.
+
+- A step's folder includes the files that were copied into it. After a step with `files: [research]`, the files of `research` come along with that step's own.
+- The same file may come from two steps. Two different files with one name stop the step.
+- Long tool results that Pipeotter saved for the agent are not copied. They have names like `results/1:0:search.json`, or 32 letters and digits. Your own files in `results/` are copied.
+
+### Spending limits
+
+Each step stops when it reaches about $5. This is per step, not for the whole run: three steps could reach about $15. Retrying a step starts its limits again. To lower the limit for one agent, make a file `agents/writer/agent.config.mjs`:
+
+```js
+export default { caps: { maxCostUsd: 1 } };
+```
+
+Two more limits stop a step that goes on for too long: `maxIterations`, 25 main calls to Claude, and `maxTokens`, 500,000 tokens (the units Claude counts text in). You can change them in the same place.
+
+A step also has a time limit of about 10 minutes. The time it waits for your sign-off or answer does not count. To allow an hour, add `timeoutMs: 3600000` next to `maxCostUsd`.
+
+### Run from the terminal
+
+Stop `dev` first. While it is open, start runs on the page instead.
+
+```sh
+echo '{ "topic": "Why octopuses have three hearts" }' > topic.json
+npx pipeotter run reel-script --input topic.json
+```
+
+The result is printed as one line of JSON.
+
+- If you press Ctrl+C, the run is left unfinished. `npx pipeotter start` continues it.
+- `run` does not start while an earlier run is unfinished. Open it with `npx pipeotter start` first.
+- The history is on the page. `pipeotter runs` is only for single agents.
+
+`npx pipeotter start` opens the same page as `dev`, but does not restart when you change files.
+
+## Update Pipeotter
+
+In the `Pipeotter` folder:
+
+```sh
+git pull
+npm install
+node scripts/local-agent.mjs update --dir ../my-project
+```
+
+## Create a single agent
+
+If you do not need a pipeline, you can make one agent and chat with it on the page. In the `Pipeotter` folder:
+
+```sh
+node scripts/local-agent.mjs create my-agent --agent --dir ..
+cd ../my-agent
+npx pipeotter doctor
+npx pipeotter dev
+```
 
 A new agent has an `AGENT.md` and four folders:
 
-- `tools/` — code the agent can call
-- `skills/` — reusable instructions
-- `workflows/` — multi-step procedures
-- `trials/` — tests that check the agent behaves
+- `tools/`: code the agent can call
+- `skills/`: reusable instructions
+- `workflows/`: fixed procedures with several steps
+- `trials/`: tests that check the agent behaves
 
-## Use Pipeotter from a local clone (no npm publish)
+An agent inside a project can have the same folders, but no schedules.
 
-To build agents against your local copy of Pipeotter before (or without) publishing, run these from the Pipeotter repo:
+### Bench cleanup and scheduled runs
 
-```sh
-npm install
-npm run local:create -- my-agent --dir ~/agents   # creates ~/agents/my-agent
-cd ~/agents/my-agent
-npx pipeotter doctor
-npx pipeotter dev
-```
-
-`local:create` packs every Pipeotter package into `.local-packs/` (exactly what npm would ship), scaffolds the agent, points its Pipeotter dependencies at those files, installs and validates it. After you change Pipeotter, refresh an agent with `npm run local:update -- --dir ~/agents/my-agent`.
-
-## Bench cleanup and scheduled runs
-
-`bench.keepDays` and `schedules` live in `agent.config.mjs`:
+`bench.keepDays` and `schedules` live in the agent's `agent.config.mjs`. Schedules work only for a single agent. Pipeotter refuses to start a project in which an agent has them, because nobody would see those runs on the page.
 
 ```js
 export default {
@@ -54,4 +220,30 @@ export default {
 
 Without `preapprove`, a scheduled run waits for sign-off at any irreversible step. Pre-approval skips that check, so read [SAFETY.md](SAFETY.md) first.
 
-Read [SAFETY.md](SAFETY.md) before giving an agent real access.
+`bench.keepDays` works in a project too. There it decides how long the files of a step are kept.
+
+## Later: with npm
+
+**These commands do not work yet.** Once the packages are on npm, you will not need a copy of this repo. You install Pipeotter once:
+
+```sh
+npm install -g pipeotter
+```
+
+Then, for each new project:
+
+```sh
+pipeotter create my-project
+cd my-project
+pipeotter dev
+```
+
+`create` also installs the project. For a single agent, use `pipeotter create my-agent --agent`. In all the commands above you can then type `pipeotter` instead of `npx pipeotter`.
+
+If the first command stops with a permissions error (`EACCES`), skip it. Use `npx pipeotter create my-project`, and keep typing `npx pipeotter` in your project.
+
+Each project keeps its own version of Pipeotter, and `pipeotter` uses that one. Updating the one on your computer changes no project.
+
+## Stay safe
+
+The page has no login, so keep it on your own computer. It refuses requests from other websites and to unknown host names; behind a proxy or tunnel, set `PIPEOTTER_ALLOWED_HOSTS` to the name you use. Read [SAFETY.md](SAFETY.md) before you give an agent real access.

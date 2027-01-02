@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { nodeProblem } from '../src/node-version.mjs';
 
 const cliDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(cliDir, '../..');
@@ -12,7 +13,14 @@ const bin = path.join(cliDir, 'bin', 'pipeotter.mjs');
 const exampleDir = path.join(repoRoot, 'examples', 'hello-agent');
 const scriptPath = path.join(exampleDir, 'test', 'mock-script.json');
 
-const SHEBANG = '#!/usr/bin/env -S node --disable-warning=ExperimentalWarning';
+// No flags: an older Node would stop at one it does not know, before it can say what is wrong.
+const SHEBANG = '#!/usr/bin/env node';
+
+/** Makes the child take itself for an older Node. */
+const OLD_NODE = `data:text/javascript,${encodeURIComponent(
+  "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.12.0' } });",
+)}`;
+const TOO_OLD = 'Pipeotter needs Node 22.13 or newer. You have 22.12.0.\n';
 
 /**
  * @param {string[]} args
@@ -107,7 +115,7 @@ async function noteFiles(dir) {
   return notes;
 }
 
-test('bin shebang disables ExperimentalWarning', async () => {
+test('the bin passes no flags to node', async () => {
   let text = '';
   try {
     text = await fs.readFile(bin, 'utf8');
@@ -115,6 +123,40 @@ test('bin shebang disables ExperimentalWarning', async () => {
     text = err instanceof Error ? err.message : String(err);
   }
   assert.equal(text.split('\n')[0], SHEBANG);
+});
+
+test('the bin hides experimental warnings and no others', async (t) => {
+  const quiet = await runCli(['validate', '--dir', exampleDir]);
+  assert.equal(quiet.code, 0);
+  assert.equal(quiet.stderr, '');
+
+  const dir = await copyHello(t);
+  await fs.appendFile(path.join(dir, 'agent.config.mjs'), "\nprocess.emitWarning('look here');\n");
+  const warned = await runCli(['validate', '--dir', dir]);
+  assert.match(warned.stderr, /Warning: look here/);
+});
+
+test('node must be 22.13 or newer', () => {
+  for (const version of ['22.13.0', '22.13.1', '22.20.0', '23.4.0', '24.0.0', '100.1.0']) {
+    assert.equal(nodeProblem(version), null, version);
+  }
+  for (const version of ['22.12.0', '22.9.0', '22.2.13', '18.20.4', '4.99.0']) {
+    assert.equal(nodeProblem(version), `Pipeotter needs Node 22.13 or newer. You have ${version}.`);
+  }
+  // These have `node:sqlite` only behind a flag.
+  for (const version of ['23.0.0', '23.3.0']) {
+    assert.equal(
+      nodeProblem(version),
+      `Pipeotter needs Node 22.13 or newer (not 23.0 to 23.3). You have ${version}.`,
+    );
+  }
+});
+
+test('on an older node the bin prints one line and does nothing else', () => {
+  const result = spawnSync(process.execPath, ['--import', OLD_NODE, bin, 'validate', '--dir', exampleDir], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, TOO_OLD);
 });
 
 test('cli package depends on commander ^14', async () => {

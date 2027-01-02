@@ -42,3 +42,98 @@
    name. `pipeotter validate` warns when a pre-approved tool runs commands.
 
    Tests: `scheduled run with preapprove write-note does not wait and records preapproved`, `'all' pre-approves every irreversible tool`, `tool not listed still waits`, `lockdown beats preapprove`, `deny policy beats preapprove`, `same workflow from chat/api still waits`, `schedule for another workflow does not pre-approve`, `pre-approved tool that runs commands warns`
+
+## Pipelines
+
+8. In a pipeline, the output of one agent becomes the input of the next. Text
+   that an agent read on the web or in a file can contain instructions, and
+   those can try to steer the later steps too. Treat every step after one that
+   reads outside text as reading outside text itself. Give each agent only the
+   tools it needs, and read what you sign off.
+
+9. A pipeline never pre-approves anything. The gates above apply inside every
+   step, and a step that needs sign-off makes the pipeline wait.
+
+   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`
+
+10. Limits are per step, not per pipeline. Each step may cost up to its
+    agent's `caps.maxCostUsd` (default $5), so three steps could reach about
+    $15. `caps.maxTokens` (default 500,000) and `caps.maxIterations` (default
+    25 main calls to Claude) stop a step that goes on for too long. Limits are
+    checked after each call to Claude, so a step can end a little above them. A
+    retry starts them again.
+
+    There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
+    for your sign-off or answer does not count towards it, and neither does a
+    workflow's own plain code that runs beside an open question. Tool calls and
+    calls to Claude always count, and the cost, token and call limits always
+    apply.
+
+    Tests: `reaching an agent limit fails the step`
+
+11. An agent in a project can't have schedules, and a project with one does not
+    start. Scheduled runs do not show on the project page, so nobody could
+    watch them or sign them off. Schedules, and `preapprove`, work only for a
+    single agent.
+
+    Tests: `an agent with schedules is a problem in a project`, `an agent with a schedule is refused in a project`
+
+## Before you sign off
+
+- **After a restart, check before you sign again.** If Pipeotter stops while an
+  irreversible tool is running, the tool may already have done its work: the
+  message may be sent, the post may be public. Pipeotter cannot know. After the
+  restart it asks you to sign off the same action again, and the question does
+  not say that it may be a repeat. Look at the real result first. If it is
+  already done, choose **Deny**.
+- **Some tools are repeated without asking.** A tool that a schedule
+  pre-approves, or that is set to `allow` under `gates.policies`, runs again
+  after such a restart with no question. So does any tool marked
+  `reversible: true`. Only pre-approve or allow a tool that is safe to run
+  twice.
+- **Retry starts the step from its beginning.** Tools that already ran in the
+  failed try can run again. Irreversible ones ask first, unless their policy
+  is `allow`. Check the real result before you sign again.
+- **Ask for one sign-off at a time.** Two sign-offs asked at the same moment
+  inside one workflow, such as with `Promise.all`, cannot both finish: the
+  second question replaces the first, and the run gets stuck. In a workflow,
+  `await` one tool that needs sign-off before you call the next.
+
+## The page has no login
+
+- The page and its API, and the MCP address of a single agent, have no login.
+  Anyone who can reach them can start runs that cost money, read results and
+  files, and sign off actions.
+- By default they listen on `127.0.0.1`, which only this computer can reach.
+  Any program or user on this computer can still use them.
+- Two settings change that address: `host` in `pipeotter.config.mjs` (in
+  `agent.config.mjs` for a single agent), and the environment variable
+  `PIPEOTTER_HOST`, which wins over the file. With `0.0.0.0` every device on
+  your network can reach the page.
+- The `docker-compose.yml` of a new single agent sets `PIPEOTTER_HOST=0.0.0.0`
+  and opens port 3000, so the page can be reached from your network. To keep it
+  on your computer, change `"3000:3000"` to `"127.0.0.1:3000:3000"`.
+- Never put the page on a public address.
+
+Because there is no login, Pipeotter also keeps out other websites that you
+have open in your browser:
+
+- **Only known names.** While it listens on this computer only, it answers only
+  requests to `localhost`, `127.0.0.1`, `[::1]` or your own `host` setting, with
+  any port. Everything else gets 403 `host_not_allowed`. Otherwise a website
+  could point its own name at your computer and use the page as if it were you.
+- **Behind a proxy or a tunnel** the page has another name. Allow it with the
+  environment variable `PIPEOTTER_ALLOWED_HOSTS`, such as
+  `PIPEOTTER_ALLOWED_HOSTS=pipes.example.com`. Separate more names with commas.
+  Wildcards such as `*.example.com` do not work. Anyone who can open that name
+  can use the page, so the proxy needs a login of its own.
+- **With `0.0.0.0` or a network address any name is accepted**, because
+  Pipeotter cannot know the names that your network uses. The protection against
+  a website that points its name at your computer is then off.
+- **Starting, retrying, answering and signing off** never work from another
+  website: 403 `origin_not_allowed`. Programs that are not a web page, such as
+  `curl`, scripts and MCP clients, send no `Origin` and keep working.
+- **No website can show the page inside its own**, to make you click something
+  you do not see.
+
+Tests: `the env given decides the host`, `every POST must be JSON`, `resolveConfig reads PIPEOTTER_HOST`, `a project refuses other host names on every route`, `a project accepts the names in PIPEOTTER_ALLOWED_HOSTS, and no wildcards`, `a project refuses changes from other websites`, `a project opened to the network accepts any host name, but no other website`, `a project forbids framing on every response`; the same five for `a single agent`

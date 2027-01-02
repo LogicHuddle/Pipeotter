@@ -457,6 +457,9 @@ test('GET /api/runs lists newest first', async (t) => {
   assert.equal(b.status, 202);
   assert.equal(c.status, 202);
 
+  const huge = await getJson(base, '/api/runs?limit=1e300');
+  assert.equal(huge.status, 200);
+  assert.ok(huge.body.length > 2);
   const limited = await getJson(base, '/api/runs?limit=2');
   assert.equal(limited.status, 200);
   assert.deepEqual(

@@ -97,6 +97,54 @@ test('snapshot and restore round-trip continues totals and elapsed time', () => 
   });
 });
 
+/** A promise and its ends. */
+function open() {
+  return Promise.withResolvers();
+}
+
+test('time counts unless a question is open and nothing is being worked on', async () => {
+  let t = 0;
+  const caps = createCaps({ ...baseLimits, timeoutMs: 100 }, { now: () => t });
+  const elapsed = () => caps.snapshot().elapsedMs;
+  const pass = (ms) => {
+    t += ms;
+  };
+  pass(10);
+  const [first, second, call] = [open(), open(), open()];
+  const asked = [caps.whileAsking(() => first.promise), caps.whileAsking(() => second.promise)];
+  pass(1000);
+  assert.equal(elapsed(), 10);
+
+  const working = caps.whileWorking(() => call.promise);
+  pass(10);
+  assert.equal(elapsed(), 20);
+  first.resolve('yes');
+  assert.equal(await asked[0], 'yes');
+  call.reject(new Error('timed out'));
+  await assert.rejects(working, /timed out/);
+  pass(1000);
+  assert.equal(elapsed(), 20, 'the other question is still open');
+
+  second.reject(new Error('gone'));
+  await assert.rejects(asked[1], /gone/);
+  pass(79);
+  assert.equal(caps.exceeded(), null);
+  pass(1);
+  assert.deepEqual(caps.exceeded(), { reason: 'time' });
+});
+
+test('a question or call that fails at once stops nothing', async () => {
+  let t = 0;
+  const caps = createCaps(baseLimits, { now: () => t });
+  const fail = () => {
+    throw new Error('at once');
+  };
+  await assert.rejects(caps.whileAsking(fail), /at once/);
+  await assert.rejects(caps.whileWorking(fail), /at once/);
+  t += 10;
+  assert.equal(caps.snapshot().elapsedMs, 10);
+});
+
 test('caps exposes limits', () => {
   const caps = createCaps(baseLimits);
   assert.deepEqual(caps.limits, baseLimits);

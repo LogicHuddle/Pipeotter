@@ -1,10 +1,11 @@
-import { loadAgent, validateAgent } from '@pipeotter/runtime/internal';
+import { isProject, loadAgent, loadProject, validateAgent } from '@pipeotter/runtime/internal';
 
 /**
  * @param {string} dir
  * @returns {Promise<number>}
  */
 export async function validateCommand(dir) {
+  if (await isProject(dir)) return validateProject(dir);
   const agent = await loadAgent(dir);
   const result = validateAgent(agent);
   const name = agentName(agent);
@@ -21,6 +22,23 @@ export async function validateCommand(dir) {
   console.log(`✗ ${name} has problems:\n${result.problems.join('\n')}`);
   printWarnings(result.warnings);
   return 1;
+}
+
+/**
+ * @param {string} dir
+ * @returns {Promise<number>}
+ */
+async function validateProject(dir) {
+  const project = await loadProject(dir);
+  const ok = project.problems.length === 0;
+  if (ok) {
+    const counts = `${project.agents.size} agents, ${project.pipelines.size} pipelines`;
+    console.log(`✓ ${project.name} is valid (${counts})`);
+  } else {
+    console.log(`✗ ${project.name} has problems:\n${project.problems.join('\n')}`);
+  }
+  printWarnings(project.warnings);
+  return ok ? 0 : 1;
 }
 
 /**

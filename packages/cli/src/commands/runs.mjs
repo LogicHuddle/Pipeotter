@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   createEventLog,
+  isProject,
   loadAgent,
   readRuns,
 } from '@pipeotter/runtime/internal';
@@ -45,6 +46,11 @@ function lastColumn(run) {
  * @returns {Promise<number>}
  */
 export async function runsCommand({ dir, id, jobs = false, limit = 50 }) {
+  // A project keeps the history of its steps in data/, not in the agent folders.
+  if (await isProject(dir)) {
+    console.error('pipeline runs are shown on the page. Open it with: pipeotter start');
+    return 1;
+  }
   const { config } = await loadAgent(dir);
   const benchDir = path.resolve(dir, String(config.benchDir));
   const dbPath = path.resolve(dir, String(config.storePath));

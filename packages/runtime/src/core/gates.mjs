@@ -79,6 +79,8 @@ function pathForContainment(value) {
  * @param {boolean} [options.rehearsal]
  * @param {((info: { tool: string, args: unknown, context: unknown }) => Promise<unknown> | unknown) | null} [options.signoff]
  * @param {{ contains: (baseDir: string, target: string) => Promise<boolean> }} [options.bench]
+ * @param {(run: () => unknown) => Promise<unknown>} [options.whileRunning] Called with the tool's own run,
+ *   after every check and sign-off.
  */
 export function createGates({
   defaultPolicy = 'allow',
@@ -87,6 +89,7 @@ export function createGates({
   rehearsal = false,
   signoff = null,
   bench,
+  whileRunning = async (run) => run(),
 } = {}) {
   return {
     /**
@@ -150,13 +153,15 @@ export function createGates({
         );
       }
 
+      // Outside the `try`: a stopped run starts no tool, and that is not a result of the tool.
+      signal?.throwIfAborted();
       try {
-        const value = await tool.run({
+        const value = await whileRunning(() => tool.run({
           args: parsed,
           sh: createSh(benchDir),
           bench: benchDir,
           signal,
-        });
+        }));
         return { ok: true, value };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

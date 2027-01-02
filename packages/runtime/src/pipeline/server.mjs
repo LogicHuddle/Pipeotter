@@ -1,0 +1,256 @@
+import { readFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import express from 'express';
+import { isGone, listFiles } from '../bench/archive.mjs';
+import { parseLimit, sendError } from '../http/server.mjs';
+
+const pageHtml = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
+
+/** Files safe to open in the browser; anything else a step wrote only downloads. */
+const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.wav', '.m4a']);
+
+/** Status of the errors the pipeline runner throws, by their code. */
+const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409, stale_question: 409 };
+
+/** @param {unknown} value */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** @param {import('./load.mjs').Project} project */
+function describe(project) {
+  return {
+    name: project.name,
+    agents: [...project.agents.keys()],
+    pipelines: [...project.pipelines.values()].map(({ name, description, input, steps }) => ({
+      name,
+      description,
+      input,
+      steps: steps.map((step) => ({ id: step.id, agent: step.agent, kind: step.kind, name: step.name })),
+    })),
+  };
+}
+
+/** @param {import('express').Response} res */
+function sendExpired(res) {
+  sendError(res, 410, 'files_expired', 'files for this run have expired');
+}
+
+/**
+ * HTTP API and page of a pipeline project. There is no login: it relies on the
+ * guard (`http/guard.mjs`) that `startProject` puts before it, and on every POST
+ * being JSON, which a page of another website cannot send here.
+ * @param {object} options
+ * @param {import('./load.mjs').Project} options.project
+ * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
+ * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
+ * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
+ * @param {import('../store/runs.mjs').Logger} [options.log]
+ * @returns {import('express').Express}
+ */
+export function createProjectServer({ project, agents, runner, pulse, log }) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    // Not `req.is`, which has no answer for a request without a body.
+    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (req.method === 'POST' && type !== 'application/json') {
+      sendError(res, 415, 'json_only', 'the content type must be application/json');
+      return;
+    }
+    next();
+  });
+  app.use(express.json({ limit: '1mb' }));
+
+  /**
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   */
+  function findRun(req, res) {
+    const run = runner.get(req.params.id);
+    if (!run) sendError(res, 404, 'unknown_run', `unknown run: ${req.params.id}`);
+    return run;
+  }
+
+  /**
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   */
+  function findStep(req, res) {
+    const run = findRun(req, res);
+    if (!run) return null;
+    const step = run.steps.find((item) => item.id === req.params.step);
+    if (!step) sendError(res, 404, 'unknown_step', `unknown step: ${req.params.step}`);
+    return step ?? null;
+  }
+
+  /**
+   * The folder of a step's current agent run and the files in it.
+   * @param {import('./store.mjs').StepRun} step
+   * @returns {Promise<{ dir: string, files: Array<{ path: string, size: number }> } | null>}
+   *   Null once the files have expired.
+   */
+  async function stepFiles({ agent: name, runId }) {
+    const none = { dir: '', files: [] };
+    if (!runId) return none;
+    const agent = agents.get(name);
+    if (!agent) return null;
+    try {
+      const root = await fsp.realpath(agent.benchRoot);
+      const dir = await fsp.realpath(path.join(root, 'jobs', runId));
+      // A run folder swapped for a link must not lead out of the bench.
+      if (!dir.startsWith(root + path.sep)) return null;
+      return { dir, files: await listFiles(dir) };
+    } catch (err) {
+      if (!isGone(err)) throw err;
+      // An agent run that is still open may not have made its folder yet.
+      const status = agent.runs.get(runId)?.status;
+      return ['done', 'failed', 'paused'].includes(String(status)) ? null : none;
+    }
+  }
+
+  app.get('/', (_req, res) => {
+    res.status(200).type('html').send(pageHtml);
+  });
+
+  app.get('/api/project', (_req, res) => {
+    res.status(200).json(describe(project));
+  });
+
+  app.post('/api/pipelines/:name/runs', (req, res) => {
+    const pipeline = project.pipelines.get(req.params.name);
+    if (!pipeline) {
+      sendError(res, 404, 'unknown_pipeline', `unknown pipeline: ${req.params.name}`);
+      return;
+    }
+    if (!isObject(req.body)) {
+      sendError(res, 400, 'invalid_body', 'body must be a JSON object');
+      return;
+    }
+    const { input = {} } = req.body;
+    res.status(202).json({ runId: runner.submit(pipeline, input).id });
+  });
+
+  app.get('/api/pipeline-runs', (req, res) => {
+    res.status(200).json(runner.list(parseLimit(req.query.limit)));
+  });
+
+  app.get('/api/pipeline-runs/:id', (req, res) => {
+    const run = findRun(req, res);
+    if (run) res.status(200).json(run);
+  });
+
+  app.post('/api/pipeline-runs/:id/retry', (req, res) => {
+    runner.retry(req.params.id);
+    res.status(202).json({ ok: true });
+  });
+
+  /**
+   * Pass a reply on to the step that waits for this kind of it.
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   * @param {'signoff' | 'input'} kind
+   * @param {unknown} value
+   */
+  function reply(req, res, kind, value) {
+    const questionId = req.body?.questionId;
+    if (typeof questionId !== 'string') {
+      sendError(res, 400, 'invalid_body', 'questionId must be the id of the question that is answered');
+      return;
+    }
+    const run = findRun(req, res);
+    if (!run) return;
+    if (!run.steps.some((step) => step.status === 'waiting' && step.waiting?.kind === kind)) {
+      sendError(res, 409, 'not_waiting', `the run is not waiting for ${kind === 'input' ? 'an answer' : 'a sign-off'}`);
+      return;
+    }
+    runner.answer(run.id, value, questionId);
+    res.status(200).json({ ok: true });
+  }
+
+  app.post('/api/pipeline-runs/:id/signoff', (req, res) => {
+    const decision = req.body?.decision;
+    if (decision !== 'signed' && decision !== 'denied') {
+      sendError(res, 400, 'invalid_body', 'decision must be "signed" or "denied"');
+      return;
+    }
+    reply(req, res, 'signoff', decision);
+  });
+
+  app.post('/api/pipeline-runs/:id/answer', (req, res) => {
+    const value = req.body?.value;
+    if (value === undefined) {
+      sendError(res, 400, 'invalid_body', 'value is required');
+      return;
+    }
+    reply(req, res, 'input', value);
+  });
+
+  app.get('/api/pipeline-runs/:id/steps/:step/events', (req, res) => {
+    const step = findStep(req, res);
+    if (!step) return;
+    const events = step.runId ? agents.get(step.agent)?.events.list(step.runId) : undefined;
+    res.status(200).json({ events: events ?? [] });
+  });
+
+  app.get('/api/pipeline-runs/:id/steps/:step/files', async (req, res) => {
+    const step = findStep(req, res);
+    if (!step) return;
+    const found = await stepFiles(step);
+    if (!found) return sendExpired(res);
+    res.status(200).json({ files: found.files });
+  });
+
+  app.get('/api/pipeline-runs/:id/steps/:step/file', async (req, res, next) => {
+    const step = findStep(req, res);
+    if (!step) return;
+    const found = await stepFiles(step);
+    if (!found) return sendExpired(res);
+    // Only a listed path is served: the list has no links and nothing outside.
+    const file = found.files.find((item) => item.path === req.query.path);
+    if (!file) {
+      sendError(res, 404, 'unknown_file', 'no such file');
+      return;
+    }
+    const options = { root: found.dir, dotfiles: 'allow' };
+    const done = (err) => {
+      if (!err || res.headersSent) return;
+      if (err.code === 'ENOENT') sendExpired(res);
+      else if (err.status === 416) res.status(416).set(err.headers).end();
+      else next(err);
+    };
+    if (INLINE.has(path.extname(file.path).toLowerCase())) {
+      res.sendFile(file.path, { ...options, headers: { 'Content-Disposition': 'inline' } }, done);
+    } else {
+      res.download(file.path, path.basename(file.path), options, done);
+    }
+  });
+
+  app.get('/api/pulse', (req, res) => {
+    pulse.handler(req, res);
+  });
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    // An agent that stopped waiting just now says so only in the message.
+    const code = err?.message === 'not_waiting' ? 'not_waiting' : err?.code;
+    if (Object.hasOwn(RUNNER_ERRORS, code)) {
+      sendError(res, RUNNER_ERRORS[code], code, err.message);
+      return;
+    }
+    const status = Number(err?.status || err?.statusCode || 500);
+    if (status >= 400 && status < 500) {
+      sendError(res, status, 'invalid_body', status === 413 ? 'body too large' : 'invalid request body');
+      return;
+    }
+    log?.error?.('request failed', { method: req.method, path: req.path, message: String(err?.message ?? err) });
+    sendError(res, 500, 'internal', 'internal error');
+  });
+
+  return app;
+}

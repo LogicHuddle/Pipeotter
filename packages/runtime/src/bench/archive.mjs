@@ -5,6 +5,15 @@ import zlib from 'node:zlib';
 const BLOCK = 512;
 
 /**
+ * Whether a file system error says that the path is not there (any more).
+ * @param {unknown} err
+ */
+export function isGone(err) {
+  const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/**
  * Walk `dir` and return the relative POSIX paths of regular files, sorted.
  * Uses lstat semantics (`withFileTypes`), so symlinks are never followed or
  * listed; the top-level `.active` marker is skipped.
@@ -18,7 +27,13 @@ async function walk(dir) {
    * @param {string} rel
    */
   async function visit(rel) {
-    const entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true });
+    let entries;
+    try {
+      entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true });
+    } catch (err) {
+      if (rel && isGone(err)) return; // removed while we were listing
+      throw err;
+    }
     for (const entry of entries) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -43,8 +58,9 @@ export async function listFiles(dir) {
     try {
       const stat = await fs.lstat(path.join(dir, rel));
       if (stat.isFile()) files.push({ path: rel, size: stat.size });
-    } catch {
+    } catch (err) {
       // vanished between readdir and lstat (e.g. swept): skip it
+      if (!isGone(err)) throw err;
     }
   }
   return files;

@@ -12,7 +12,7 @@ const PACKAGE_DIRS = ['brain-claude-code', 'cli', 'create-agent', 'runtime', 'te
  * @param {string} name
  */
 export function isOwnPackage(name) {
-  return name === 'pipeotter' || name.startsWith('@pipeotter/');
+  return name === 'pipeotter' || name === 'create-pipeotter' || name.startsWith('@pipeotter/');
 }
 
 /**
@@ -55,7 +55,7 @@ export async function setVersion(rootDir, version) {
   for (const d of PACKAGE_DIRS) await rewrite(`packages/${d}/package.json`, editJson(true));
   await rewrite('packages/create-agent/template/package.json', editJson(false));
   await rewrite('examples/hello-agent/package.json', editJson(true));
-  await rewrite('packages/create-agent/bin/create.mjs', (t) =>
+  await rewrite('packages/create-agent/src/index.mjs', (t) =>
     t.replace(/^const VERSION = '[^']*';/m, `const VERSION = '${version}';`));
   await rewrite('packages/create-agent/template/Dockerfile', (t) =>
     t.replace(/^FROM ghcr\.io\/logichuddle\/pipeotter-base:\S+$/m, `FROM ghcr.io/logichuddle/pipeotter-base:${version}`));

@@ -8,6 +8,7 @@ import { createExecutor } from './core/execute.mjs';
 import { createRecall } from './core/recall.mjs';
 import { AgentInvalid } from './errors.mjs';
 import { mountMcp } from './http/mcp.mjs';
+import { createGuard } from './http/guard.mjs';
 import { createPulse } from './http/pulse.mjs';
 import { createServer } from './http/server.mjs';
 import { loadAgent } from './loader/index.mjs';
@@ -63,7 +64,7 @@ function missingPackage(err, specifier) {
  * @param {unknown[] | undefined} drivers
  * @param {NodeJS.ProcessEnv} env
  */
-async function resolveDrivers(drivers, env) {
+export async function resolveDrivers(drivers, env) {
   if (drivers !== undefined) return drivers;
   if (env.PIPEOTTER_MOCK_BRAIN) {
     const raw = await fs.readFile(env.PIPEOTTER_MOCK_BRAIN, 'utf8');
@@ -85,12 +86,13 @@ async function resolveDrivers(drivers, env) {
 }
 
 /**
+ * Listen, or reject when that fails.
  * @param {import('express').Express} app
  * @param {number} port
  * @param {string} host
  * @returns {Promise<import('node:http').Server>}
  */
-function listen(app, port, host) {
+export function listen(app, port, host) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, host);
     const onError = (err) => {
@@ -107,9 +109,18 @@ function listen(app, port, host) {
 }
 
 /**
+ * @param {import('node:http').Server | null} server
+ * @returns {string | undefined} The address it listens on.
+ */
+export function boundAddress(server) {
+  const bound = server?.address();
+  return bound && typeof bound === 'object' ? bound.address : undefined;
+}
+
+/**
  * @param {import('node:http').Server} server
  */
-function closeServer(server) {
+export function closeServer(server) {
   return new Promise((resolve, reject) => {
     server.close((err) => {
       if (err && /** @type {NodeJS.ErrnoException} */ (err).code !== 'ERR_SERVER_NOT_RUNNING') {
@@ -135,7 +146,7 @@ function closeServer(server) {
  * @param {boolean} [options.listen]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {typeof import('croner').Cron} [options.Cron] Cron class for the clock; tests pass a fake to fire ticks by hand.
- * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, stop: () => Promise<void> }>}
+ * @returns {Promise<{ url: string | null, app: import('express').Express, runs: import('./store/runs.mjs').Runs, agent: import('./loader/index.mjs').Agent, events: import('./store/events.mjs').EventLog, benchRoot: string, stop: () => Promise<void> }>}
  */
 export async function start({
   dir = process.cwd(),
@@ -168,6 +179,8 @@ export async function start({
   let sweepTimer = null;
   /** @type {ReturnType<typeof createClock>} */
   let clock;
+  /** @type {import('./store/runs.mjs').Runs | undefined} */
+  let runs;
 
   try {
     const bench = createBench({ root: String(config.benchDir) });
@@ -190,7 +203,7 @@ export async function start({
       log,
     });
     const runsConfig = /** @type {{ concurrency: number, maxQueue: number }} */ (config.runs);
-    const runs = createRuns({
+    runs = createRuns({
       store,
       concurrency: runsConfig.concurrency,
       maxQueue: runsConfig.maxQueue,
@@ -226,7 +239,8 @@ export async function start({
     });
     runs.resumeAll();
 
-    const app = createServer({ agent, runs, pulse, recall, benchRoot: String(config.benchDir) });
+    const guard = createGuard({ host: String(config.host), address: () => boundAddress(server), env });
+    const app = createServer({ agent, runs, pulse, recall, benchRoot: String(config.benchDir), guard });
     mountMcp(app, { agent, runs });
     if (shouldListen) {
       server = await listen(
@@ -256,6 +270,7 @@ export async function start({
       if (stopped) return;
       stopped = true;
       if (server) await closeServer(server);
+      runs.stop();
       clock.stop();
       if (sweepTimer) clearInterval(sweepTimer);
       store.close();
@@ -269,9 +284,10 @@ export async function start({
       url = `http://${config.host}:${port}`;
     }
 
-    return { url, app, runs, agent, stop };
+    return { url, app, runs, agent, events, benchRoot: String(config.benchDir), stop };
   } catch (err) {
     if (sweepTimer) clearInterval(sweepTimer);
+    runs?.stop();
     clock?.stop();
     if (server) {
       await closeServer(server).catch(() => {});

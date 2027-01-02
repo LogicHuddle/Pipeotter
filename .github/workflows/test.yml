@@ -33,7 +33,7 @@ jobs:
       - run: npm test
 
   install:
-    name: Create and install an agent
+    name: Create and install a project and an agent
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -45,10 +45,16 @@ jobs:
       - run: npm ci
       - name: Validate the example agent
         run: node packages/cli/bin/pipeotter.mjs validate --dir examples/hello-agent
-      - name: Scaffold and validate a new agent
+      - name: Scaffold and validate a new project and a new agent
         run: bash scripts/ci-scaffold-check.sh
-      - name: Install a new agent from packed tarballs (as npm users would)
-        run: node scripts/local-agent.mjs create packed-check --dir "$RUNNER_TEMP"
+      - name: Install a new project from packed tarballs (as npm users would)
+        run: |
+          node scripts/local-agent.mjs create packed-project --dir "$RUNNER_TEMP"
+          test -d "$RUNNER_TEMP/packed-project/pipelines"
+      - name: Install a new agent from packed tarballs
+        run: |
+          node scripts/local-agent.mjs create packed-agent --agent --dir "$RUNNER_TEMP"
+          test -f "$RUNNER_TEMP/packed-agent/AGENT.md"
 
   docker:
     name: Docker smoke test
