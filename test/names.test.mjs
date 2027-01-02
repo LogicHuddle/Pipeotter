@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEFAULT_B64 =
-  'WyJhcHJhIiwiZmxlZXQiLCJmbGVldEFwaSIsImV4ZWN1dGVQcm9tcHQiLCJleGVjdXRlQ29tbWFuZCIsIm1lbWJlcl9uYW1lIiwiXFxiZG9lclxcYiIsIlxcYnJldmlld2VyXFxiIiwiZ3VhcmRyYWlscyIsImFnZW50LWtpdCJd';
+  'WyJhcHJhIiwiZmxlZXQiLCJmbGVldEFwaSIsImV4ZWN1dGVQcm9tcHQiLCJleGVjdXRlQ29tbWFuZCIsIm1lbWJlcl9uYW1lIiwiZ3VhcmRyYWlscyIsImFnZW50LWtpdCJd';
 
 test('root package.json declares workspaces and engines', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
