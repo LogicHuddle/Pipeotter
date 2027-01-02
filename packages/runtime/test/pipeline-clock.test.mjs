@@ -295,6 +295,45 @@ test('setting the clock back loses no day and repeats none', (t) => {
   assert.deepEqual([after.starts, after.logged], [[MONDAY, TUESDAY, WEDNESDAY], []]);
 });
 
+test('a time that a wrong clock only skipped still starts its run once the clock is right', (t) => {
+  const { until, jump, starts, logged } = watch(t, '2027-01-04T07:00:00.000Z', '0 9 * * *', 'UTC');
+  jump('2027-01-04T10:00:00.000Z');
+  until('2027-01-04T10:01:00.000Z');
+  assert.deepEqual([starts, logged], [[], [[MONDAY, LATE]]]);
+  jump('2027-01-04T07:10:00.000Z');
+  until('2027-01-05T10:00:00.000Z');
+  assert.deepEqual(starts, [MONDAY, TUESDAY]);
+});
+
+test('a run that a clock far ahead has started comes again at its real time', async (t) => {
+  const { until, jump, runs, clock, end } = open(t, { schedule: [weekly] });
+  jump('2027-01-11T08:59:50.000Z');
+  until('2027-01-11T09:01:00.000Z');
+  assert.equal(runs().length, 1);
+  await end();
+  jump('2027-01-04T10:00:00.000Z');
+  until('2027-01-04T10:01:00.000Z');
+  assert.equal(clock.state('reel').next, '2027-01-11T09:00:00.000Z');
+  until('2027-01-11T09:01:00.000Z');
+  assert.deepEqual([runs().length, clock.state('reel').skipped], [2, null]);
+});
+
+test('a time that comes just after the clock was set back is not missed', (t) => {
+  const { until, jump, starts, logged } = watch(t, '2027-01-04T09:30:00.000Z', '0 9 * * *', 'UTC');
+  until('2027-01-04T09:30:05.000Z');
+  jump('2027-01-04T08:59:50.000Z');
+  until('2027-01-04T12:00:00.000Z');
+  assert.deepEqual([starts, logged], [['2027-01-04T09:00:15.000Z'], []]);
+});
+
+test('opened in the second of two equal hours, the next time is the one of the day after', (t) => {
+  liveIn(t, 'Europe/Berlin');
+  const { until, starts, logged, next } = watch(t, '2027-10-31T01:05:00.000Z', '30 2 * * *');
+  assert.equal(next(), '2027-11-01T01:30:00.000Z');
+  until('2027-11-01T12:00:00.000Z');
+  assert.deepEqual([starts, logged], [['2027-11-01T01:30:00.000Z'], []]);
+});
+
 test('after days of sleep the time that is now still starts its run', (t) => {
   for (const [wakes, at] of [['2027-01-04T08:59:40.000Z', MONDAY], ['2027-01-04T09:00:05.000Z', '2027-01-04T09:00:10.000Z']]) {
     const { until, jump, starts, logged } = watch(t, '2027-01-01T18:00:10.000Z', '0 9 * * *', 'UTC');

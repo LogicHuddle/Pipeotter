@@ -5,6 +5,8 @@ const MINUTE = 60_000;
 const LATE_MS = MINUTE;
 /** How long to wait at most before looking at the time again, as it can jump while a timer waits. */
 const LOOK_MS = 30_000;
+/** A time that is further ahead than this was taken from a wrong clock. */
+const AHEAD_MS = 24 * 60 * MINUTE;
 
 /**
  * What a clock knows of the time. Tests give their own.
@@ -58,14 +60,22 @@ function newestTime(cron, due, now) {
 }
 
 /**
+ * @param {number} due
+ * @param {number} now
+ */
+const isLate = (due, now) => now - due > LATE_MS;
+
+/**
  * Calls back at the times of a cron. After a sleep, or when the clock was set
  * forward, only for the newest of the times that have passed.
  * @param {Cron} cron Used only to work out times.
  * @param {(due: number) => void} onTime
+ * @param {() => void} onForget Called when its last time was taken from a wrong clock, and may come again.
  * @param {Time} time
  */
-function createTimer(cron, onTime, time) {
+function createTimer(cron, onTime, onForget, time) {
   let seen = time.now();
+  /** The last time that was not too late. It never comes twice. */
   let handled = -Infinity;
   let due = nextTime(cron, seen);
   /** @type {any} */
@@ -81,18 +91,23 @@ function createTimer(cron, onTime, time) {
     if (stopped) return;
     const now = time.now();
     if (now < seen && due !== null) {
-      // The clock was set back, so another time may come before `due`.
-      due = Math.min(due, nextTime(cron, Math.max(now, handled)) ?? due);
+      // The clock was set back, so another time may come before `due`, or have come since then.
+      if (handled > now + AHEAD_MS) {
+        handled = -Infinity;
+        onForget();
+      }
+      due = Math.min(due, nextTime(cron, Math.max(now - LATE_MS, handled)) ?? due);
     }
     seen = now;
     if (due === null || due > now) {
       wait();
       return;
     }
-    handled = newestTime(cron, due, now);
-    due = nextTime(cron, handled);
+    const passed = newestTime(cron, due, now);
+    if (!isLate(passed, now)) handled = passed;
+    due = nextTime(cron, passed);
     wait();
-    onTime(handled);
+    onTime(passed);
   }
 
   return {
@@ -151,7 +166,7 @@ export function createProjectClock({ project, runner, store, onChange, log, time
    * @returns {string | null} Why no run may start now.
    */
   function obstacle(name, due) {
-    if (time.now() - due > LATE_MS) return 'the computer was asleep or too busy';
+    if (isLate(due, time.now())) return 'the computer was asleep or too busy';
     if (started.get(name) === due) return 'another time in the same minute started a run';
     return store.scheduledRunOpen(name) ? 'the last scheduled run was not finished' : null;
   }
@@ -209,7 +224,7 @@ export function createProjectClock({ project, runner, store, onChange, log, time
       all: schedule.map(({ cron, timezone, input }) =>
         createTimer(new Cron(cron, { timezone, paused: true }), (due) => {
           if (timers.get(name) === own) startRun(name, due, input);
-        }, time)),
+        }, () => started.delete(name), time)),
     };
     timers.set(name, own);
   }
