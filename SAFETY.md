@@ -52,16 +52,18 @@
    tools it needs, and read what you sign off.
 
 9. A pipeline never pre-approves anything. The gates above apply inside every
-   step, and a step that needs sign-off makes the pipeline wait.
+   step, and a step that needs sign-off makes the pipeline wait. An `approve`
+   step is only a stop in the pipeline: a yes there signs off no tool.
 
-   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`
+   Tests: `a sign-off makes the run wait until it is answered`, `an answer counts only for the question it was given to`, `a second click does not sign off the next question`, `with two questions open, an answer only counts for its own`
 
 10. Limits are per step, not per pipeline. Each step may cost up to its
     agent's `caps.maxCostUsd` (default $5), so three steps could reach about
     $15. `caps.maxTokens` (default 500,000) and `caps.maxIterations` (default
     25 main calls to Claude) stop a step that goes on for too long. Limits are
     checked after each call to Claude, so a step can end a little above them. A
-    retry starts them again.
+    retry starts them again, and so does each time a check or a person sends
+    work back. A check sends back at most 3 times by itself.
 
     There is also a time limit, `caps.timeoutMs` (default 10 minutes). Waiting
     for your sign-off or answer does not count towards it, and neither does a
@@ -91,7 +93,13 @@
   after such a restart with no question. So does any tool marked
   `reversible: true`. Only pre-approve or allow a tool that is safe to run
   twice.
-- **Retry starts the step from its beginning.** Tools that already ran in the
+- **Stop cannot take back a tool that is already working.** No new tool starts
+  after it, but the one that runs may still finish its work. Check the real
+  result before you continue the run.
+- **Do not rely on a check alone.** A check is Claude reading text, and that
+  text can be written to make it pass. Use `approve` or a tool with
+  `reversible: false` before anything that matters.
+- **Retry and running a step again start it from its beginning.** Tools that already ran in the
   failed try can run again. Irreversible ones ask first, unless their policy
   is `allow`. Check the real result before you sign again.
 - **Ask for one sign-off at a time.** Two sign-offs asked at the same moment

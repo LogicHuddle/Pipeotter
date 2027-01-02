@@ -955,3 +955,218 @@ test('a late update from an old attempt is ignored', async (t) => {
   const run = await until(runner, id, is('done'));
   assert.equal(run.steps[0].output, 'facts');
 });
+
+// ---------- stopping, running again and editing ----------
+const statuses = (run) => run.steps.map((item) => item.status).join(' ');
+
+test('a stopped run stays stopped, and can go on', async (t) => {
+  const held = [];
+  const hold = () => new Promise((resolve) => held.push(resolve));
+  const { runner, brain, dir, stop } = await boot(t, { replies: [hold(), 'again', 'script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  const { id: second } = runner.submit(TWO_ASKS, TOPIC);
+  await eventually(() => brain.calls.length === 1);
+  assert.throws(() => runner.setOutput(id, 'research', 'x'), { code: 'run_busy' });
+  runner.cancel(second);
+  assert.equal(runner.get(second).status, 'stopped');
+  runner.cancel(id);
+  const run = await until(runner, id, is('stopped'));
+  assert.equal(statuses(run), 'stopped pending');
+  held[0]('too late');
+  await eventually(() => { try { runner.cancel(id); } catch (err) { return err.code === 'not_running'; } return false; });
+  assert.equal(runner.get(id).steps[0].output, null);
+  runner.retry(id);
+  const done = await until(runner, id, is('done'));
+  assert.equal(done.steps[0].output, 'again');
+  assert.equal(done.steps[0].attempts.length, 2);
+
+  await stop();
+  const next = await boot(t, { dir });
+  next.runner.resume();
+  assert.equal(next.runner.get(second).status, 'stopped');
+  assert.equal(next.brain.calls.length, 0);
+});
+
+test('a run that waits for a sign-off can be stopped, and does not publish', async (t) => {
+  let published = 0;
+  globalThis.onPublish = () => { published += 1; };
+  t.after(() => { delete globalThis.onPublish; });
+  const { runner } = await boot(t);
+  const { id } = runner.submit(PUBLISH, {});
+  await until(runner, id, is('waiting'));
+  runner.cancel(id);
+  const run = await until(runner, id, is('stopped'));
+  assert.equal(run.steps[0].waiting, null);
+  assert.equal(published, 0);
+});
+
+test('one step runs again alone, and what uses it is marked as changed', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['facts', 'script', 'new facts', 'new script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('done'));
+  runner.rerun(id, { step: 'research', mode: 'only' });
+  const run = await until(runner, id, (item) => item.status === 'done' && item.steps[0].output === 'new facts');
+  assert.deepEqual(run.steps.map((item) => item.changed), [false, true]);
+  assert.deepEqual(run.steps[0].versions.map((item) => item.output), ['facts', 'new facts']);
+  assert.equal(brain.calls.length, 3);
+  near(run.usage.costUsd, 3 * COST);
+
+  await eventually(() => { try { runner.rerun(id, { mode: 'changed' }); return true; } catch { return false; } });
+  const after = await until(runner, id, (item) => item.status === 'done' && item.output === 'new script');
+  assert.equal(brain.calls.length, 4);
+  assert.match(brain.calls[3], /new facts/);
+  assert.deepEqual(after.steps.map((item) => item.changed), [false, false]);
+  await eventually(() => { try { runner.rerun(id, { mode: 'changed' }); } catch (err) { return err.code === 'nothing_changed'; } return false; });
+});
+
+test('running from a step on leaves the earlier ones, and needs their output', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['facts', failure, 'script', 'script two'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('failed'));
+  await eventually(() => { try { runner.rerun(id, { step: 'script', mode: 'onward' }); return true; } catch { return false; } });
+  assert.equal((await until(runner, id, is('done'))).output, 'script');
+  assert.equal(brain.calls.length, 3);
+
+  const empty = runner.submit(TWO_ASKS, TOPIC).id;
+  runner.cancel(empty);
+  await until(runner, empty, is('stopped'));
+  await eventually(() => { try { runner.rerun(empty, { step: 'script', mode: 'only' }); } catch (err) { return err.code === 'needs_earlier'; } return false; });
+});
+
+test('an output can be edited, and an older version taken back', async (t) => {
+  const { runner } = await boot(t, { replies: ['facts', 'script'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('done'));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  runner.setOutput(id, 'script', 'mine');
+  assert.equal(runner.get(id).output, 'mine');
+  assert.deepEqual(runner.get(id).steps[1].versions.map((item) => item.by), ['run', 'you']);
+  runner.setOutput(id, 'research', 'better facts');
+  assert.deepEqual(runner.get(id).steps.map((item) => item.changed), [false, true]);
+  runner.useVersion(id, 'research', 0);
+  runner.useVersion(id, 'script', 0);
+  const run = runner.get(id);
+  assert.deepEqual([run.output, run.steps[0].output, run.steps[1].changed, run.status], ['script', 'facts', false, 'done']);
+  assert.throws(() => runner.useVersion(id, 'script', 9), { code: 'unknown_version' });
+  for (let i = 0; i < 15; i += 1) runner.setOutput(id, 'script', `v${i}`);
+  assert.equal(runner.get(id).steps[1].versions.length, 10);
+});
+
+test('an ended run can take over the steps its pipeline has now', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['facts', 'script', 'rap', 'title'] });
+  const { id } = runner.submit(TWO_ASKS, TOPIC);
+  await until(runner, id, is('done'));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const [research, script] = TWO_ASKS.steps;
+  const next = pipeline(
+    [research, { ...script, input: 'Rap from: {{steps.research.output}}' }, step({ id: 'title', agent: 'writer', input: 'Title for {{steps.script.output}}' })],
+    { input: TWO_ASKS.input },
+  );
+  runner.update(id, next);
+  const run = runner.get(id);
+  assert.deepEqual([run.status, statuses(run), run.steps[1].changed], ['stopped', 'done done pending', true]);
+  runner.rerun(id, { mode: 'changed' });
+  assert.equal((await until(runner, id, is('done'))).output, 'title');
+  assert.equal(brain.calls.length, 4);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.throws(() => runner.update(id, { ...next, input: { ...next.input, tone: 'Tone' } }), { code: 'invalid_input' });
+});
+
+// ---------- checks, approvals, questions and steps side by side ----------
+const write = step({ id: 'write', agent: 'writer', input: 'Write' });
+const review = step({ id: 'review', agent: 'researcher', kind: 'check', input: 'Short? {{steps.write.output}}', backTo: 'write', tries: 2 });
+
+test('a check sends work back with its notes until it passes', async (t) => {
+  const { runner, brain } = await boot(t, { replies: ['long', 'FAIL\nToo long', 'shorter', '**FAIL**: still long', 'short', 'PASS\nGood'] });
+  const { id } = runner.submit(pipeline([write, review], { output: '{{steps.write.output}}' }), {});
+  const run = await until(runner, id, is('done'));
+  assert.equal(run.output, 'short');
+  assert.match(brain.calls[1], /exactly PASS or FAIL/);
+  assert.match(brain.calls[2], /Write[\s\S]*long[\s\S]*Too long/);
+  assert.deepEqual(run.steps[0].versions.map((item) => item.output), ['long', 'shorter', 'short']);
+  assert.equal(run.steps[1].sentBack, 2);
+  near(run.usage.costUsd, 6 * COST);
+});
+
+test('a check that still does not pass stops the run, and can be accepted', async (t) => {
+  const { runner } = await boot(t, { replies: ['long', 'FAIL\nToo long', 'last'] });
+  const { id } = runner.submit(pipeline([write, { ...review, backTo: undefined, tries: undefined }, step({ id: 'last', agent: 'writer', input: 'Last' })]), {});
+  const run = await until(runner, id, is('failed'));
+  assert.deepEqual([run.steps[1].error.code, run.steps[1].error.message], ['check_failed', 'did not pass. Too long']);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.throws(() => runner.accept(id, 'write'), { code: 'not_failed' });
+  runner.accept(id, 'review');
+  assert.equal((await until(runner, id, is('done'))).output, 'last');
+});
+
+test('an approval waits, also over a restart, and can send back with a note', async (t) => {
+  const approve = step({ id: 'ok', agent: '', kind: 'approve', input: '{{steps.write.output}}', backTo: 'write' });
+  const first = await boot(t, { replies: ['one'] });
+  const { id } = first.runner.submit(pipeline([write, approve]), {});
+  const waiting = await until(first.runner, id, is('waiting'));
+  assert.deepEqual([waiting.steps[1].waiting.kind, waiting.steps[1].waiting.payload], ['approval', { value: 'one', backTo: 'write' }]);
+  await first.stop();
+
+  const { runner, brain } = await boot(t, { dir: first.dir, replies: ['two'] });
+  runner.resume();
+  await eventually(() => { try { runner.answer(id, { decision: 'back', note: 'Funnier' }, waiting.steps[1].waiting.id); return true; } catch { return false; } });
+  await until(runner, id, (run) => run.steps[1].waiting?.payload.value === 'two');
+  assert.match(brain.calls[0], /one[\s\S]*Funnier/);
+  answerShown(runner, id, { decision: 'approved' });
+  assert.equal((await until(runner, id, is('done'))).output, 'two');
+});
+
+test('an agent that needs something asks, and goes on with the answer', async (t) => {
+  const first = await boot(t, { replies: ['NEEDS INPUT\nWhich otter?'] });
+  const { id } = first.runner.submit(pipeline([{ ...write, mayAsk: true }]), {});
+  const waiting = await until(first.runner, id, is('waiting'));
+  assert.deepEqual([waiting.steps[0].waiting.kind, waiting.steps[0].waiting.question], ['input', 'Which otter?']);
+  await first.stop();
+  const { runner, brain } = await boot(t, { dir: first.dir, replies: ['done'] });
+  runner.resume();
+  await eventually(() => { try { runner.answer(id, 'The sea otter', waiting.steps[0].waiting.id); return true; } catch { return false; } });
+  const run = await until(runner, id, is('done'));
+  assert.equal(run.output, 'done');
+  assert.match(brain.calls[0], /Which otter\?[\s\S]*The sea otter/);
+  near(run.usage.costUsd, 2 * COST);
+});
+
+test('steps side by side run at the same time; if one fails the other still ends', async (t) => {
+  const held = [];
+  const hold = () => new Promise((resolve) => held.push(resolve));
+  const { runner, brain } = await boot(t, { replies: [hold(), hold(), 'both', hold(), hold()] });
+  const beside = pipeline([
+    step({ id: 'a', agent: 'writer', input: 'A' }),
+    step({ id: 'b', agent: 'researcher', input: 'B', beside: true }),
+    step({ id: 'c', agent: 'writer', input: '{{steps.a.output}} and {{steps.b.output}}' }),
+  ]);
+  const { id } = runner.submit(beside, {});
+  await eventually(() => brain.calls.length === 2);
+  assert.equal(statuses(runner.get(id)), 'running running pending');
+  held[1]('two');
+  await until(runner, id, (run) => run.steps.filter((item) => item.status === 'done').length === 1);
+  held[0]('one');
+  assert.equal((await until(runner, id, is('done'))).output, 'both');
+
+  const again = runner.submit(beside, {}).id;
+  await eventually(() => brain.calls.length === 5);
+  held[2](failure);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(runner.get(again).status, 'running');
+  held[3]('fine');
+  const run = await until(runner, again, is('failed'));
+  assert.equal(run.steps.filter((item) => item.status === 'done').length, 1);
+});
+
+test('two questions at the same time each get their own answer', async (t) => {
+  const { runner } = await boot(t, { replies: [] });
+  const approve = (id, more) => step({ id, agent: '', kind: 'approve', input: id, ...more });
+  const { id } = runner.submit(pipeline([approve('a'), approve('b', { beside: true })], { output: '{{steps.a.output}}{{steps.b.output}}' }), {});
+  const { steps } = await until(runner, id, (run) => run.steps.every((item) => item.status === 'waiting'));
+  runner.answer(id, { decision: 'approved' }, steps[1].waiting.id);
+  await until(runner, id, (run) => run.steps[1].status === 'done');
+  assert.equal(runner.get(id).status, 'waiting');
+  assert.throws(() => runner.answer(id, { decision: 'approved' }, steps[1].waiting.id), { code: 'stale_question' });
+  runner.answer(id, { decision: 'approved' }, steps[0].waiting.id);
+  assert.equal((await until(runner, id, is('done'))).output, 'ab');
+});

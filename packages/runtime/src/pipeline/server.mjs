@@ -6,6 +6,7 @@ import express from 'express';
 import { z } from 'zod';
 import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
+import { KINDS } from './load.mjs';
 
 const PAGE_DIR = fileURLToPath(new URL('./page', import.meta.url));
 const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
@@ -14,11 +15,14 @@ const pageHtml = readFileSync(path.join(PAGE_DIR, 'index.html'), 'utf8');
 const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm', '.mp3', '.wav', '.m4a']);
 
 /** Status of the errors the pipeline runner throws, by their code. */
-const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409, stale_question: 409 };
+const RUNNER_ERRORS = {
+  invalid_input: 400, unknown_run: 404, unknown_step: 404, unknown_version: 404,
+  not_failed: 409, not_waiting: 409, stale_question: 409, run_busy: 409, not_running: 409, needs_earlier: 409, nothing_changed: 409,
+};
 
 /** The same for the errors of edits. */
 const EDIT_ERRORS = {
-  not_valid: 400, unknown_pipeline: 404, unknown_step: 404, unknown_agent: 404, unknown_skill: 404,
+  not_valid: 400, unknown_pipeline: 404, unknown_agent: 404, unknown_skill: 404,
   file_changed: 409, name_taken: 409, edit_by_hand: 409, not_writable: 409, undo_gone: 409, stopping: 503,
 };
 
@@ -64,10 +68,14 @@ const CHANGE = z.discriminatedUnion('type', [
     step: z.strictObject({
       id: text,
       agent: text,
-      kind: z.enum(['ask', 'skill', 'workflow']),
+      kind: z.enum(KINDS),
       name: text.nullable().optional(),
       input: z.unknown(),
       files: z.array(text).optional(),
+      beside: z.boolean().optional(),
+      mayAsk: z.boolean().optional(),
+      backTo: text.optional(),
+      tries: z.number().optional(),
       stage: text.optional(),
       icon: text.optional(),
       summary: text.optional(),
@@ -274,7 +282,7 @@ export function createProjectServer({ project, live, agents, runner, pulse, log 
    * Pass a reply on to the step that waits for this kind of it.
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @param {'signoff' | 'input'} kind
+   * @param {'signoff' | 'input' | 'approval'} kind
    * @param {unknown} value
    */
   function reply(req, res, kind, value) {
@@ -285,8 +293,11 @@ export function createProjectServer({ project, live, agents, runner, pulse, log 
     }
     const run = findRun(req, res);
     if (!run) return;
-    if (!run.steps.some((step) => step.status === 'waiting' && step.waiting?.kind === kind)) {
-      sendError(res, 409, 'not_waiting', `the run is not waiting for ${kind === 'input' ? 'an answer' : 'a sign-off'}`);
+    const waiting = run.steps.filter((step) => step.status === 'waiting');
+    const asked = waiting.find((step) => step.waiting?.id === questionId);
+    // An unknown id is left to the runner, which says that the question is another one now.
+    if (asked ? asked.waiting?.kind !== kind : !waiting.some((step) => step.waiting?.kind === kind)) {
+      sendError(res, 409, 'not_waiting', `the run is not waiting for ${{ input: 'an answer', signoff: 'a sign-off', approval: 'an approval' }[kind]}`);
       return;
     }
     runner.answer(run.id, value, questionId);
@@ -309,6 +320,62 @@ export function createProjectServer({ project, live, agents, runner, pulse, log 
       return;
     }
     reply(req, res, 'input', value);
+  });
+
+  app.post('/api/pipeline-runs/:id/approval', (req, res) => {
+    const { decision, note = '' } = req.body ?? {};
+    if ((decision !== 'approved' && decision !== 'back') || typeof note !== 'string') {
+      sendError(res, 400, 'invalid_body', 'decision must be "approved" or "back", and note must be text');
+      return;
+    }
+    reply(req, res, 'approval', { decision, note: note.trim() });
+  });
+
+  app.post('/api/pipeline-runs/:id/stop', (req, res) => {
+    runner.cancel(req.params.id);
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/rerun', (req, res) => {
+    const { step, mode } = req.body ?? {};
+    if (!['only', 'onward', 'changed'].includes(mode) || (mode !== 'changed' && typeof step !== 'string')) {
+      sendError(res, 400, 'invalid_body', 'mode must be "only" or "onward" with a step, or "changed"');
+      return;
+    }
+    runner.rerun(req.params.id, { step, mode });
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/update', (req, res) => {
+    const run = findRun(req, res);
+    if (!run) return;
+    const pipeline = project.pipelines.get(run.pipeline);
+    if (!pipeline) {
+      sendError(res, 404, 'unknown_pipeline', `unknown pipeline: ${run.pipeline}`);
+      return;
+    }
+    runner.update(run.id, pipeline);
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/output', (req, res) => {
+    const { value } = req.body ?? {};
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+      sendError(res, 400, 'invalid_body', 'value must not be empty');
+      return;
+    }
+    runner.setOutput(req.params.id, req.params.step, value);
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/version', (req, res) => {
+    runner.useVersion(req.params.id, req.params.step, Number(req.body?.version));
+    res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/pipeline-runs/:id/steps/:step/accept', (req, res) => {
+    runner.accept(req.params.id, req.params.step);
+    res.status(202).json({ ok: true });
   });
 
   app.get('/api/pipeline-runs/:id/steps/:step/events', (req, res) => {

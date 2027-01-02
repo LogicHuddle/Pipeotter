@@ -106,6 +106,16 @@ steps:
   'publish-twice.yaml': flow('publish-twice', 'publish-twice'),
   'slow.yaml': flow('slow', 'slow'),
   'title.yaml': flow('title', 'title'),
+  'mixed.yaml': `name: mixed
+steps:
+  - id: ok
+    approve: Look at this
+  - id: publish
+    agent: maker
+    beside: true
+    workflow: publish
+output: "{{steps.ok.output}}"
+`,
 };
 
 /** A project with the agents `maker` and `writer`. */
@@ -190,8 +200,8 @@ test('serves the page and describes the project', async (t) => {
     workflows: [],
   });
   assert.deepEqual(body.agents[0].workflows[0], { name: 'files', description: 'Test workflow.' });
-  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'publish-twice', 'publish', 'slow', 'title', 'write']);
-  assert.deepEqual(body.pipelines[5], {
+  assert.deepEqual(body.pipelines.map((p) => p.name), ['files', 'mixed', 'publish-twice', 'publish', 'slow', 'title', 'write']);
+  assert.deepEqual(body.pipelines[6], {
     name: 'write',
     description: 'Writes about a topic',
     input: { topic: 'What it is about' },
@@ -340,6 +350,54 @@ test('answers a question', async (t) => {
   assert.deepEqual(code(await app.post(`${route}/answer`, { value, questionId: MISSING })), [409, 'stale_question']);
   assert.equal((await app.post(`${route}/answer`, { value, questionId })).status, 200);
   assert.deepEqual((await app.until(id, 'done')).output, { title: 'Otters' });
+});
+
+test('with two questions open, an answer only counts for its own', async (t) => {
+  const app = await boot(t);
+  const id = await app.submit('mixed', {});
+  const route = `/api/pipeline-runs/${id}`;
+  let steps;
+  for (let i = 0; i < 400 && !steps?.every((step) => step.waiting); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    steps = (await app.json(route)).body.steps;
+  }
+  const [ok, publish] = steps.map((step) => step.waiting.id);
+  assert.deepEqual(code(await app.post(`${route}/approval`, { decision: 'approved', questionId: publish })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/signoff`, { decision: 'signed', questionId: ok })), [409, 'not_waiting']);
+  assert.deepEqual(code(await app.post(`${route}/approval`, { decision: 'yes', questionId: ok })), [400, 'invalid_body']);
+  assert.equal((await app.post(`${route}/approval`, { decision: 'approved', questionId: ok })).status, 200);
+  assert.equal((await app.post(`${route}/signoff`, { decision: 'signed', questionId: publish })).status, 200);
+  assert.equal((await app.until(id, 'done')).output, 'Look at this');
+});
+
+test('a run can be stopped, changed and run again in parts', async (t) => {
+  const app = await boot(t, { script: { maker: ['facts', 'script', 'again'] } });
+  const id = await app.submit('write', { topic: 'otters' });
+  const route = `/api/pipeline-runs/${id}`;
+  await app.until(id, 'done');
+  // The runner lets go of a run just after it has ended.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.deepEqual(code(await app.post(`${route}/stop`, {})), [409, 'not_running']);
+  assert.deepEqual(code(await app.post(`${route}/rerun`, { mode: 'changed' })), [409, 'nothing_changed']);
+  assert.deepEqual(code(await app.post(`${route}/rerun`, { mode: 'only' })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/rerun`, { mode: 'only', step: 'nope' })), [404, 'unknown_step']);
+  assert.deepEqual(code(await app.post(`${route}/steps/research/output`, { value: ' ' })), [400, 'invalid_body']);
+  assert.deepEqual(code(await app.post(`${route}/steps/research/version`, { version: 7 })), [404, 'unknown_version']);
+  assert.deepEqual(code(await app.post(`${route}/steps/research/accept`, {})), [409, 'not_failed']);
+  assert.equal((await app.post(`${route}/steps/research/output`, { value: 'mine' })).status, 200);
+  assert.deepEqual((await app.json(route)).body.steps.map((step) => step.changed), [false, true]);
+  assert.equal((await app.post(`${route}/rerun`, { mode: 'changed' })).status, 202);
+  for (let i = 0; i < 400 && (await app.json(route)).body.output !== 'again'; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await app.json(route)).body.output, 'again');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await app.post(`${route}/update`, {})).status, 200);
+
+  const waiting = await app.submit('publish', {});
+  await app.until(waiting, 'waiting');
+  assert.deepEqual(code(await app.post(`/api/pipeline-runs/${waiting}/rerun`, { mode: 'changed' })), [409, 'run_busy']);
+  assert.equal((await app.post(`/api/pipeline-runs/${waiting}/stop`, {})).status, 202);
+  await app.until(waiting, 'stopped');
 });
 
 test('lists and serves the files of a step', async (t) => {

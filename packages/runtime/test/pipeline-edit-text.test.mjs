@@ -119,3 +119,39 @@ test('agent text changes below the settings only', () => {
   assert.equal(changeBody(settings.replaceAll('\n', '\r\n') + 'Old', 'a\nb'), (`${settings}a\nb\n`).replaceAll('\n', '\r\n'));
   assert.throws(() => changeBody('no settings', 'x'), { code: 'edit_by_hand' });
 });
+
+const GROUP = `name: reel
+steps:
+  - id: a
+    agent: writer
+    ask: A
+  - id: b
+    agent: writer
+    beside: true
+    ask: B
+  - id: c
+    agent: writer
+    check: "{{steps.a.output}}"
+    back_to: a
+    tries: 2
+`;
+
+test('steps that run together stay together', () => {
+  const shape = (text) => parse(text).steps.map((item) => (item.beside ? `+${item.id}` : item.id)).join(' ');
+  assert.equal(shape(changePipeline(GROUP, { type: 'step', id: null, after: 'a', step: step('new') })), 'a +b new c');
+  assert.equal(shape(changePipeline(GROUP, { type: 'step', id: null, after: 'a', step: step('new', { beside: true }) })), 'a +new +b c');
+  assert.equal(shape(changePipeline(GROUP, { type: 'remove-step', id: 'a' })), 'b c');
+  assert.equal(shape(changePipeline(GROUP, { type: 'copy-step', id: 'a' })), 'a +b a-2 c');
+  assert.equal(shape(changePipeline(GROUP, { type: 'copy-step', id: 'b' })), 'a +b +b-2 c');
+});
+
+test('checks and approvals are written, renamed and turned back into other steps', () => {
+  const renamed = parse(changePipeline(GROUP, { type: 'step', id: 'a', step: step('first') }));
+  assert.equal(renamed.steps[2].back_to, 'first');
+  const check = { id: 'c', agent: 'writer', kind: 'check', input: 'Good?', backTo: '', tries: 2 };
+  assert.deepEqual(parse(changePipeline(GROUP, { type: 'step', id: 'c', step: check })).steps[2], { id: 'c', agent: 'writer', check: 'Good?' });
+  const approve = changePipeline(GROUP, { type: 'step', id: 'c', step: { ...check, kind: 'approve', agent: '', backTo: 'a' } });
+  assert.deepEqual(parse(approve).steps[2], { id: 'c', approve: 'Good?', back_to: 'a' });
+  const ask = changePipeline(approve, { type: 'step', id: 'c', step: step('c', { mayAsk: true, backTo: 'a' }) });
+  assert.deepEqual(parse(ask).steps[2], { id: 'c', agent: 'writer', ask: 'Do c', may_ask: true });
+});

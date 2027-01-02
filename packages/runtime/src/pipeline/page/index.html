@@ -71,12 +71,17 @@
           <span class="figure">Cost<strong id="total-cost"></strong></span>
         </div>
         <div class="actions">
+          <button type="button" class="btn" id="stop">Stop</button>
           <button type="button" class="btn" id="edit-pipeline">Edit</button>
           <button type="button" class="btn" id="add-step">Add step</button>
           <button type="button" class="btn" id="open-settings">Settings</button>
           <button type="button" class="btn sand" id="open-input">New run</button>
         </div>
       </header>
+      <div class="strip calm" id="outdated" hidden>
+        <span>The pipeline was changed after this run.</span>
+        <button type="button" class="btn" id="update-run">Use the new steps here</button>
+      </div>
       <div class="stage">
         <div class="view" id="view">
           <div class="sizer" id="sizer"><div class="world" id="steps" role="group" aria-label="Steps, in the order they run"></div></div>

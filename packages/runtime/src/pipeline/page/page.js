@@ -18,7 +18,7 @@ const PREVIEWS = [
   ['audio', /\.(mp3|wav|m4a)$/i],
 ];
 /** The icon of a step that names none. */
-const KIND_ICONS = { ask: 'chat', skill: 'book', workflow: 'list' };
+const KIND_ICONS = { ask: 'chat', skill: 'book', workflow: 'list', check: 'shield', approve: 'tap' };
 
 const $ = (id) => document.getElementById(id);
 /** Whether the details have a place of their own and cover nothing. */
@@ -81,10 +81,11 @@ function findPipeline(name) {
 }
 function runPath(id, tail) { return '/api/pipeline-runs/' + encodeURIComponent(id) + (tail || ''); }
 function stepPath(runId, stepId, tail) { return runPath(runId, '/steps/' + encodeURIComponent(stepId) + tail); }
-function isOver(run) { return run.status === 'done' || run.status === 'failed'; }
+function isOver(run) { return run.status === 'done' || run.status === 'failed' || run.status === 'stopped'; }
 
 /** A run that could not be saved fails with its step still marked as running. */
 function stepStatus(run, step) {
+  if (step.status === 'done' && step.changed) return 'changed';
   return run.status === 'failed' && (step.status === 'running' || step.status === 'waiting') ? 'stopped' : step.status;
 }
 function stepTime(run, step) {
@@ -121,6 +122,12 @@ function explain(result) {
   if (code === 'not_waiting') return 'This has already been answered.';
   if (code === 'stale_question') return 'This question has changed. Please check the new one.';
   if (code === 'not_failed') return 'This run has already been started again.';
+  if (code === 'run_busy') return 'The run is still going on. Stop it first.';
+  if (code === 'not_running') return 'The run has already ended.';
+  if (code === 'nothing_changed') return 'Every step is up to date.';
+  if (code === 'unknown_version') return 'This version is no longer there.';
+  if (code === 'needs_earlier') return 'This cannot run yet: ' + message + '.';
+  if (code === 'invalid_input') return 'The pipeline now asks for something this run does not have (' + message + '). Start a new run instead.';
   if (code === 'unknown_run') return 'This run could not be found.';
   if (code === 'unknown_pipeline') return 'This pipeline is no longer in the project.';
   if (result.status === 413 || message === 'body too large') return 'That text is too long to send.';
@@ -408,7 +415,7 @@ function drawPipelines() {
   }));
   $('no-pipelines').hidden = !project || list.length > 0;
 }
-const LAST_RUN = { queued: 'In line', running: 'Running now', waiting: 'Waiting for you', done: 'Finished', failed: 'Needs a look' };
+const LAST_RUN = { queued: 'In line', running: 'Running now', waiting: 'Waiting for you', done: 'Finished', failed: 'Needs a look', stopped: 'Stopped' };
 
 const runItems = new Map();
 function drawRuns() {
@@ -430,6 +437,15 @@ function drawRuns() {
   $('no-runs').hidden = !project || list.length > 0;
 }
 
+/** Whether two states of a pipeline do the same, however they look. */
+function sameWork(one, other) {
+  const work = (pipeline) => JSON.stringify([
+    Object.keys(pipeline.input), pipeline.output,
+    pipeline.steps.map((step) => [step.id, step.agent, step.kind, step.name, step.input, step.files, step.beside, step.mayAsk, step.backTo, step.tries]),
+  ]);
+  return work(one) === work(other);
+}
+
 function drawTop(run, pipeline) {
   const name = run ? run.pipeline : pipeline.name;
   setText($('title'), name);
@@ -437,6 +453,8 @@ function drawTop(run, pipeline) {
   $('totals').hidden = !run;
   $('open-input').hidden = !pipeline || view.picked === INPUT;
   $('edit-pipeline').hidden = !run || !pipeline;
+  $('stop').hidden = !run || isOver(run);
+  $('outdated').hidden = !run || !pipeline || !isOver(run) || sameWork(run.definition, pipeline);
   $('add-step').hidden = $('open-settings').hidden = Boolean(run);
   if (pipeline) for (const [id, target] of [['add-step', NEW_STEP], ['open-settings', SETTINGS]]) $(id).setAttribute('aria-pressed', String(view.picked === target));
   document.title = (run ? WORDS[run.status] + ' · ' : '') + name + ' · Pipeotter';
@@ -554,7 +572,7 @@ function drawCards(run, pipeline) {
     infos.set(definition.id, {
       icon: stepIcon(definition),
       title: definition.id,
-      text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent,
+      text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent || 'Waits for your yes',
       status: run ? stepStatus(run, step) : 'pending',
       figures: step.startedAt ? duration(stepTime(run, step)) + '  ' + money(step.usage.costUsd) : '',
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
@@ -587,7 +605,7 @@ function drawDetails(run, pipeline) {
   let head = ['', '', 'spark'];
   if (isInput) head = ['Input', 'What the agents start from', 'flag'];
   if (isResult) head = ['Result', 'What comes out at the end', 'eye'];
-  if (definition) head = [definition.id, 'Step ' + (index + 1) + ' of ' + shown.steps.length + ', by ' + definition.agent, stepIcon(definition)];
+  if (definition) head = [definition.id, 'Step ' + (index + 1) + ' of ' + shown.steps.length + ', by ' + (definition.agent || 'you'), stepIcon(definition)];
   if (view.picked === NEW_STEP) head = ['New step', 'In ' + view.pipeline, 'spark'];
   if (view.picked === SETTINGS) head = ['Settings', 'Of ' + view.pipeline, 'list'];
   if (view.picked === AGENT) head = [view.skill || view.agent || 'New agent', view.skill ? 'A skill of ' + view.agent : 'Agent', view.skill ? 'book' : 'chat'];
@@ -622,7 +640,9 @@ function drawGiven(run) {
 let ask = null;
 
 function drawAsk(run) {
-  const index = run && run.status === 'waiting' ? run.steps.findIndex((step) => step.status === 'waiting') : -1;
+  const waiting = run && !isOver(run) ? run.steps.filter((step) => step.status === 'waiting') : [];
+  // Steps that run together can wait at the same time.
+  const index = waiting.length ? run.steps.indexOf(waiting.find((step) => step.id === view.picked) || waiting[0]) : -1;
   const step = index < 0 ? null : run.steps[index];
   if (!step || !step.waiting) {
     if (ask) without($('ask'), () => { $('ask').hidden = true; $('ask').replaceChildren(); });
@@ -634,7 +654,7 @@ function drawAsk(run) {
     showAsk();
     return;
   }
-  const make = step.waiting.kind === 'signoff' ? signoffCard : questionCard;
+  const make = { signoff: signoffCard, approval: approvalCard }[step.waiting.kind] || questionCard;
   const card = { questionId: questionId, runId: run.id, stepId: step.id, locked: true, sending: false, buttons: [], error: errorLine() };
   ask = card;
   const box = make(card, step, 'Step ' + (index + 1) + ', ' + step.id);
@@ -708,6 +728,41 @@ function signoffCard(card, step, where) {
   return box;
 }
 
+function approvalCard(card, step, where) {
+  const { value, backTo } = step.waiting.payload || {};
+  const key = 'note ' + step.waiting.id;
+  const box = el('div', 'ask');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'Approval needed');
+  const head = el('div');
+  head.append(el('p', 'hint', where + ' waits for you'), el('h4', '', String(step.waiting.question)));
+  const shown = makeText(LONG_TEXT, { pretty: true });
+  shown.set(value);
+  const field = el('div', 'field');
+  const label = el('label', '', backTo ? 'What should change, if anything' : 'Why not, if you say no');
+  const note = el('textarea');
+  label.htmlFor = note.id = 'approval-note';
+  note.rows = 1;
+  note.value = answers.get(key) || '';
+  note.addEventListener('input', () => answers.set(key, note.value));
+  field.append(label, note);
+  const choice = (className, text, decision) => button(className, text, (ev) => {
+    if (isRepeat(ev)) return;
+    if (decision === 'back' && backTo && !note.value.trim()) {
+      card.error.textContent = '';
+      card.error.textContent = 'Write what should change first.';
+      note.focus();
+      return;
+    }
+    sendAnswer(card, '/approval', { decision: decision, note: note.value });
+  });
+  card.buttons = [choice('btn sand', 'Approve', 'approved'), choice('btn', backTo ? 'Send back to ' + backTo : 'Do not approve', 'back')];
+  const actions = el('div', 'actions');
+  actions.append(...card.buttons);
+  box.append(head, shown.node, field, actions, card.error);
+  return box;
+}
+
 /** Turns the typed text into the kind of value that was suggested. */
 function readAnswer(text, proposal) {
   if (proposal === undefined || proposal === null || typeof proposal === 'string') return { value: text };
@@ -773,11 +828,14 @@ function questionCard(card, step, where) {
 }
 
 // ---------- retry ----------
-function retryButton(text, runId) {
-  const node = button('btn sand', text, (ev) => {
+function retryButton(text, runId) { return runButton('btn sand', text, runId, '/retry', {}); }
+
+/** A button that changes a run, or has parts of it run again. */
+function runButton(className, text, runId, tail, body) {
+  const node = button(className, text, (ev) => {
     if (isRepeat(ev)) return;
     once(node, async () => {
-      const result = await post(runPath(runId, '/retry'), {});
+      const result = await post(runPath(runId, tail), body);
       if (!result.ok) notify(explain(result));
       if (view.runId === runId) await loadRun(runId);
       if (result.ok) await pause(STARTED_MS);
@@ -1039,11 +1097,16 @@ function makeSetup(definition) {
   }
   const work = makeText(LONG_TEXT);
   work.set(definition.input);
-  const titles = { ask: 'What it is asked', skill: 'Its task, with the skill ' + definition.name, workflow: 'What goes into the workflow ' + definition.name };
+  const titles = { check: 'What it checks', approve: 'What you approve', ask: 'What it is asked', skill: 'Its task, with the skill ' + definition.name, workflow: 'What goes into the workflow ' + definition.name };
   nodes.push(part(titles[definition.kind], work.node));
   const list = definition.kind === 'skill' ? 'skills' : 'workflows';
   const used = agent && definition.name && agent[list].find((item) => item.name === definition.name);
   if (used && used.description) nodes.push(part('What the ' + definition.kind + ' does', el('p', 'text', used.description)));
+  const extras = [];
+  if (definition.beside) extras.push('Runs at the same time as the step before it.');
+  if (definition.mayAsk) extras.push('May ask you for what is missing.');
+  if (definition.backTo) extras.push('Sends work back to ' + definition.backTo + (definition.kind === 'check' ? ', up to ' + (definition.tries || 1) + (definition.tries > 1 ? ' times.' : ' time.') : ' when you say so.'));
+  if (extras.length) nodes.push(part('How it runs', el('p', 'text', extras.join(' '))));
   if (definition.files.length) nodes.push(part('Gets the files of', el('p', 'text', definition.files.join(', '))));
   if (agent) {
     const about = makeText(LONG_TEXT, { pretty: true });
@@ -1068,7 +1131,8 @@ function makePanel(runId, definition) {
   const problem = el('div', 'problem');
   const problemText = el('p', 'error');
   const retry = el('div', 'actions');
-  retry.append(retryButton('Retry from this step', runId), el('span', 'hint', 'Steps that are done are not run again.'));
+  const accept = runButton('btn', 'Accept it anyway', runId, '/steps/' + encodeURIComponent(definition.id) + '/accept', {});
+  retry.append(retryButton('Retry from this step', runId), accept, el('span', 'hint', 'Steps that are done are not run again.'));
   problem.append(problemText, retry);
 
   const input = makeText(LONG_TEXT);
@@ -1077,7 +1141,14 @@ function makePanel(runId, definition) {
   const copy = copyButton(() => answer);
   copy.hidden = true;
   const copyRow = el('div', 'actions');
-  copyRow.append(copy);
+  const change = button('btn', 'Edit', () => editing.open(answer));
+  copyRow.append(copy, change);
+  const editing = makeOutputEditor(runId, definition, output.node, copyRow);
+  const versions = makeVersions(runId, definition.id);
+  const again = el('div', 'actions edit-more');
+  const only = runButton('btn', 'Run only this step', runId, '/rerun', { step: definition.id, mode: 'only' });
+  const onward = runButton('btn', 'Run from here on', runId, '/rerun', { step: definition.id, mode: 'onward' });
+  again.append(only, onward);
 
   const now = el('p', 'hint');
   const list = el('ol', 'events');
@@ -1088,7 +1159,7 @@ function makePanel(runId, definition) {
   filesPart.hidden = true;
 
   const panes = { output: el('div', 'pane'), setup: el('div', 'pane'), input: el('div', 'pane'), activity: el('div', 'pane') };
-  panes.output.append(problem, output.node, copyRow, filesPart);
+  panes.output.append(problem, versions.node, output.node, editing.node, copyRow, filesPart, again);
   panes.setup.append(...makeSetup(definition));
   panes.input.append(input.node);
   panes.activity.append(now, list);
@@ -1119,6 +1190,7 @@ function makePanel(runId, definition) {
       tries.hidden = step.attempts.length < 2;
 
       setText(problemText, step.error ? step.error.message : '');
+      accept.hidden = !step.error || !['check_failed', 'not_approved'].includes(step.error.code);
       const broken = step.status === 'failed';
       if (!broken && !problem.hidden) without(problem, () => { problem.hidden = true; });
       else problem.hidden = !broken;
@@ -1127,7 +1199,14 @@ function makePanel(runId, definition) {
       const waitingFor = { pending: 'Nothing yet. It appears here when the step is done.', running: 'Working on it…', waiting: 'Goes on after your answer.' };
       output.set(step.output, waitingFor[state] || 'No output.');
       answer = asText(step.output);
-      copyRow.hidden = copy.hidden = !answer;
+      const over = Boolean(current && isOver(current));
+      copy.hidden = !answer;
+      change.hidden = !over;
+      setText(change, answer ? 'Edit' : 'Write it yourself');
+      editing.update(over, step.output);
+      copyRow.hidden = editing.isOpen() || (!answer && !over);
+      versions.update(over, step);
+      again.hidden = !over;
 
       const shown = describeEvents(events.get(step.runId) || []);
       place(list, shown.map((item) => {
@@ -1150,6 +1229,85 @@ function makePanel(runId, definition) {
     },
   };
   return self;
+}
+
+/** Lets a person change what a step made. */
+function makeOutputEditor(runId, definition, shown, row) {
+  const key = 'output ' + runId + ' ' + definition.id;
+  const node = el('form', 'edit');
+  const box = el('textarea', definition.kind === 'workflow' ? 'mono' : '');
+  box.rows = 10;
+  box.setAttribute('aria-label', 'Output of ' + definition.id);
+  box.addEventListener('input', () => answers.set(key, box.value));
+  const error = errorLine();
+  const actions = el('div', 'actions');
+  const submit = el('button', 'btn sand', 'Save');
+  submit.type = 'submit';
+  const close = () => { answers.delete(key); node.hidden = true; shown.hidden = row.hidden = false; schedule(); };
+  actions.append(submit, button('btn', 'Cancel', () => without(node, close)), el('span', 'hint', 'The old version is kept.'));
+  node.append(box, error, actions);
+  let was;
+  function open(text) {
+    box.value = answers.has(key) ? answers.get(key) : text;
+    answers.set(key, box.value);
+    node.hidden = false;
+    shown.hidden = row.hidden = true;
+  }
+  node.hidden = true;
+  node.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const answer = readAnswer(box.value, was);
+    error.textContent = '';
+    if (answer.problem || !box.value.trim()) { error.textContent = answer.problem || 'Write something first.'; return; }
+    once(submit, async () => {
+      const result = await post(stepPath(runId, definition.id, '/output'), { value: answer.value });
+      if (!result.ok) { error.textContent = explain(result); return; }
+      without(node, close);
+      await loadRun(runId);
+    });
+  });
+  return {
+    node: node,
+    open: (text) => { open(text); box.focus(); },
+    isOpen: () => !node.hidden,
+    update(over, output) {
+      was = output;
+      if (over && node.hidden && answers.has(key)) open('');
+    },
+  };
+}
+
+/** The earlier outputs of a step, to go back to one. */
+function makeVersions(runId, stepId) {
+  const node = el('div', 'field');
+  const label = el('label', '', 'Version');
+  const list = el('select');
+  label.htmlFor = list.id = 'versions';
+  node.append(label, list);
+  let key = '';
+  list.addEventListener('change', async () => {
+    notify('');
+    const result = await post(stepPath(runId, stepId, '/version'), { version: Number(list.value) });
+    if (!result.ok) notify(explain(result));
+    key = '';
+    await loadRun(runId);
+  });
+  return {
+    node: node,
+    update(over, step) {
+      const all = step.versions || [];
+      node.hidden = !over || all.length < 2 || !step.output;
+      const now = JSON.stringify([all.map((item) => item.at), step.version]);
+      if (key === now) return;
+      key = now;
+      list.replaceChildren(...all.map((item, i) => {
+        const option = el('option', '', (i + 1) + ', ' + clock(item.at) + (item.by === 'you' ? ', edited by you' : '') + (i === all.length - 1 ? ', newest' : ''));
+        option.value = String(i);
+        return option;
+      }));
+      list.value = String(step.version);
+    },
+  };
 }
 
 async function loadEvents(target) {
@@ -1298,6 +1456,11 @@ let dockLive = null;
 
 /** The one thing to know about the run: who works, what it waits for, or how it ended. */
 function dockState(run) {
+  const old = isOver(run) ? run.steps.filter((step) => step.changed).length : 0;
+  if (old && run.status !== 'failed') {
+    return { icon: 'refresh', title: old === 1 ? 'One step is out of date' : old + ' steps are out of date', text: 'What they use has changed.', run: run.id, label: 'Run them again', tail: '/rerun', body: { mode: 'changed' } };
+  }
+  if (run.status === 'stopped') return { icon: 'flag', title: 'Stopped', text: 'Steps that are done stay.', run: run.id, label: 'Continue', tail: '/retry', body: {} };
   if (run.status === 'queued') return { icon: 'list', title: 'In line', text: 'Starts when the run before it is finished.' };
   if (run.status === 'done') return { icon: 'check', title: 'Finished', text: 'The result is ready.', action: 'Read the result', target: RESULT };
   const at = run.steps.findIndex((step) => step.status === (run.status === 'waiting' ? 'waiting' : run.status === 'failed' ? 'failed' : 'running'));
@@ -1309,7 +1472,7 @@ function dockState(run) {
   if (!step) return null;
   const made = stepIcon(run.definition.steps[at]);
   if (run.status === 'waiting') {
-    const need = step.waiting && step.waiting.kind === 'signoff' ? 'your sign-off' : 'your answer';
+    const need = { signoff: 'your sign-off', approval: 'your approval' }[step.waiting && step.waiting.kind] || 'your answer';
     return { icon: made, title: step.id + ' needs ' + need, text: 'The run waits until you choose.', action: 'Open it', target: step.id };
   }
   return { icon: made, title: step.id, text: 'Working now', live: step.runId };
@@ -1332,6 +1495,7 @@ function drawDock(run) {
       const words = el('div', 'dock-words');
       words.append(el('span', 'dock-title', state.title), el('span', 'dock-text hint', state.text));
       head.append(box, words);
+      if (state.run) head.append(runButton('btn sand', state.label, state.run, state.tail, state.body));
       if (state.action) head.append(button('btn sand', state.action, () => pick(state.target)));
       $('dock').append(head);
       if (state.live) {
@@ -1362,6 +1526,18 @@ document.addEventListener('keydown', (ev) => {
 $('insp-close').append(icon('x'));
 $('insp-close').addEventListener('click', closeDetails);
 $('open-input').addEventListener('click', openInput);
+$('stop').addEventListener('click', () => once($('stop'), async () => {
+  const id = view.runId;
+  const result = await post(runPath(id, '/stop'), {});
+  if (!result.ok) notify(explain(result));
+  await loadRun(id);
+}));
+$('update-run').addEventListener('click', () => once($('update-run'), async () => {
+  const id = view.runId;
+  const result = await post(runPath(id, '/update'), {});
+  if (!result.ok) notify(explain(result));
+  await loadRun(id);
+}));
 $('zoom-in').addEventListener('click', () => canvas.zoomBy(0.12));
 $('zoom-out').addEventListener('click', () => canvas.zoomBy(-0.12));
 $('zoom-fit').addEventListener('click', () => canvas.zoomBy(0));

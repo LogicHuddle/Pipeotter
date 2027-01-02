@@ -115,7 +115,12 @@ function makeForm({ key, read, fields, save, onInput, saveLabel, isNew = false, 
     draw();
   }
   function draw() {
+    const nameOf = (control) => (control && control.labels && control.labels.length ? control.labels[0].textContent : '');
+    const focused = body.contains(document.activeElement) ? nameOf(document.activeElement) : '';
     body.replaceChildren(...fields(values, () => { note(); draw(); }));
+    // The control that was used is a new one now; the keyboard stays on it.
+    const again = focused && [...body.querySelectorAll('input, select, textarea')].find((control) => nameOf(control) === focused);
+    if (again) again.focus();
     paint();
   }
   function paint() {
@@ -148,6 +153,8 @@ function makeForm({ key, read, fields, save, onInput, saveLabel, isNew = false, 
   }
 
   body.addEventListener('input', note);
+  // Lists and tick boxes store their value only now.
+  body.addEventListener('change', note);
   node.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (busy || !isCurrent()) return;
@@ -191,7 +198,11 @@ function stepValues(step, before) {
   return {
     id: step.id,
     agent: step.agent,
-    work: step.kind === 'ask' ? 'ask' : step.kind + ' ' + step.name,
+    work: step.name ? step.kind + ' ' + step.name : step.kind,
+    beside: Boolean(step.beside),
+    mayAsk: Boolean(step.mayAsk),
+    backTo: step.backTo || '',
+    tries: String(step.tries || 1),
     text: flow ? '' : step.input,
     json: flow ? JSON.stringify(step.input, null, 2) : '{}',
     after: before,
@@ -202,7 +213,7 @@ function stepValues(step, before) {
   };
 }
 
-const ASK_LABELS = { ask: 'What to ask', skill: 'The task', workflow: 'Input of the workflow, as JSON' };
+const ASK_LABELS = { check: 'What to check', approve: 'What you want to see before you say yes', ask: 'What to ask', skill: 'The task', workflow: 'Input of the workflow, as JSON' };
 let moreOpen = false;
 
 /**
@@ -228,7 +239,7 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     if (isNew) {
       const agents = project().agents;
       const known = list.find((item) => item.id === after) || list[0];
-      return stepValues({ id: '', agent: known ? known.agent : (agents[0] || { name: '' }).name, kind: 'ask', input: '', files: [] }, after);
+      return stepValues({ id: '', agent: (known && known.agent) || (agents[0] || { name: '' }).name, kind: 'ask', input: '', files: [] }, after);
     }
     const at = list.findIndex((item) => item.id === id);
     return at < 0 ? null : stepValues(list[at], at ? list[at - 1].id : null);
@@ -239,13 +250,16 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     const set = (name) => (value) => { values[name] = value; };
     const others = steps().filter((item) => item.id !== id);
     const place = others.findIndex((item) => item.id === values.after);
-    const earlier = others.slice(0, place + 1).map((item) => item.id);
+    // Steps that run at the same time have no output for each other.
+    let end = place + 1;
+    if (values.beside) while (end > 0 && others[end - 1].beside) end -= 1;
+    const earlier = others.slice(0, values.beside ? Math.max(0, end - 1) : end).map((item) => item.id);
 
     const name = textBox(values.id, set('id'), { placeholder: 'script' });
     name.addEventListener('change', () => { name.value = values.id = slug(values.id); onInput(); });
     const who = choice(project().agents.map((item) => [item.name, item.name]), values.agent, (value) => {
       values.agent = value;
-      values.work = 'ask';
+      if (/ /.test(values.work)) values.work = 'ask';
       draw();
     });
     const whoField = field('Agent', who);
@@ -253,14 +267,13 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     if (agent) whoActions.append(button('more', 'Edit this agent', () => editAgent(values.agent)));
     whoActions.append(button('more', 'New agent', () => editAgent('')));
     whoField.append(whoActions);
-    const nodes = [field('Name', name), whoField];
-
-    const works = [['ask', 'Answers what you ask']];
+    const kind = values.work.split(' ')[0];
+    const nodes = [field('Name', name)];
+    const works = [['ask', 'Answers what you ask'], ['check', 'Checks the work of others'], ['approve', 'Waits for your yes']];
     for (const item of agent ? agent.skills : []) works.push(['skill ' + item.name, 'Uses the skill ' + item.name]);
     for (const item of agent ? agent.workflows : []) works.push(['workflow ' + item.name, 'Runs the workflow ' + item.name]);
-    if (works.length > 1) nodes.push(field('What it does', choice(works, values.work, (value) => { values.work = value; draw(); })));
-
-    const kind = values.work.split(' ')[0];
+    nodes.push(field('What it does', choice(works, values.work, (value) => { values.work = value; draw(); })));
+    if (kind !== 'approve') nodes.push(whoField);
     const box = kind === 'workflow'
       ? textBox(values.json, set('json'), { rows: 5, mono: true })
       : textBox(values.text, set('text'), { rows: 6 });
@@ -273,11 +286,31 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     if (chips.children.length) work.append(el('p', 'hint', kind === 'workflow' ? 'Insert, between quotes:' : 'Insert:'), chips);
     nodes.push(work);
 
+    const tick = (key, text) => {
+      const label = el('label', 'check');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = values[key];
+      box.addEventListener('change', () => { values[key] = box.checked; draw(); });
+      label.append(box, el('span', '', text));
+      const node = el('div', 'field');
+      node.append(label);
+      return node;
+    };
+    if (kind === 'ask') nodes.push(tick('mayAsk', 'May ask me when something is missing'));
+    if (kind === 'check' || kind === 'approve') {
+      const fixers = others.slice(0, place + 1).filter((item) => item.kind === 'ask' || item.kind === 'skill').map((item) => item.id);
+      if (values.backTo && !fixers.includes(values.backTo)) fixers.push(values.backTo);
+      nodes.push(field(kind === 'check' ? 'If it does not pass' : 'If you say no', choice([['', 'Stop the run'], ...fixers.map((item) => [item, 'Send it back to ' + item])], values.backTo, (value) => { values.backTo = value; draw(); })));
+      if (kind === 'check' && values.backTo) nodes.push(field('How often it may send back', choice([['1', 'Once'], ['2', 'Twice'], ['3', '3 times']], values.tries, set('tries'))));
+    }
+
     nodes.push(field('Comes after', choice([['', 'The input'], ...others.map((item) => [item.id, item.id])], values.after || '', (value) => {
       values.after = value || null;
       draw();
     })));
 
+    if (values.after && others[place]) nodes.push(tick('beside', 'Runs at the same time as ' + others[place].id));
     const more = el('details', 'more-fields');
     more.open = moreOpen;
     more.addEventListener('toggle', () => { moreOpen = more.open; });
@@ -287,7 +320,7 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
       field('Starts the stage', textBox(values.stage, set('stage')), 'A title for this step and those after it. Leave it empty to stay in the same stage.'),
       field('Icon', choice([['', 'The usual one'], ...STEP_ICONS.map((item) => [item, item])], values.icon, set('icon'))),
     );
-    if (earlier.length) {
+    if (earlier.length && kind !== 'approve') {
       const set = el('fieldset', 'field');
       set.append(el('legend', '', 'Gets the files of'), ...earlier.map((item) => {
         const label = el('label', 'check');
@@ -311,9 +344,9 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
     if (!slug(values.id)) return { ok: false, text: 'Give the step a name first.' };
     if (kind === 'workflow') {
       try { input = JSON.parse(values.json); } catch (err) { return { ok: false, text: 'The input is not valid JSON yet. Keep every quote, comma and bracket.' }; }
-    } else if (!input.trim()) return { ok: false, text: 'Write what the agent should do first.' };
+    } else if (!input.trim()) return { ok: false, text: kind === 'approve' ? 'Choose what you want to see first, such as the output of a step.' : 'Write what the agent should do first.' };
     values.id = slug(values.id);
-    const step = { id: values.id, agent: values.agent, kind: kind, name: name || null, input: input, files: values.files, stage: values.stage.trim(), icon: values.icon, summary: values.summary.trim() };
+    const step = { id: values.id, agent: values.agent, kind: kind, name: name || null, input: input, files: values.files, beside: values.beside && values.after !== null, mayAsk: values.mayAsk, backTo: values.backTo, tries: Number(values.tries), stage: values.beside ? '' : values.stage.trim(), icon: values.icon, summary: values.summary.trim() };
     return change({ type: 'step', id: isNew ? null : id, after: values.after, step: step }, () => {
       if (values.id !== id) { drafts.delete(key); pick(values.id); }
     });
@@ -328,7 +361,7 @@ export function stepForm({ pipeline, id, after, project, change, pick, editAgent
       if (made) pick(made.id);
     }),
     button('btn', 'Delete', async () => {
-      const users = steps().filter((item) => usedBy(item).includes(id)).map((item) => item.id);
+      const users = steps().filter((item) => usedBy(item).includes(id) || item.backTo === id).map((item) => item.id);
       const list = project().pipelines.find((item) => item.name === pipeline);
       if (list.steps.length === 1) { form.fail('A pipeline needs at least one step. Add another one first, or delete the pipeline in its settings.'); return; }
       const isLast = list.steps[list.steps.length - 1].id === id;

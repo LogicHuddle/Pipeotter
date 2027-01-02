@@ -8,6 +8,7 @@ export const WORDS = {
   done: 'Done',
   failed: 'Failed',
   stopped: 'Stopped',
+  changed: 'Out of date',
 };
 
 export function money(usd) {

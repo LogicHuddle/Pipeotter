@@ -25,6 +25,8 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   let linesKey = '';
   /** The cards by id, in the order they run. */
   let cards = new Map();
+  /** Their ids in columns; those of one column run together. */
+  let order = [];
   let steps = [];
   let picked = '';
   /** The zoom a person chose; 0 fits the width. */
@@ -58,16 +60,22 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
 
   function build(infos) {
     cards = new Map();
+    order = [];
     const lanes = makeLanes(steps, narrow.matches ? Infinity : PER_LANE);
-    const nodes = lanes.map(({ title, ids }, index) => {
+    const nodes = lanes.map(({ title, columns }, index) => {
       const lane = el('section', 'lane' + (index % 2 && !narrow.matches ? ' back' : ''));
       if (title) lane.append(el('h3', '', title));
       const row = el('div', 'row');
-      for (const id of ids) {
-        const card = makeCard(id, infos.get(id));
-        card.lane = index;
-        cards.set(id, card);
-        row.append(card.wrap);
+      for (const ids of columns) {
+        const column = el('div', 'column' + (ids.length > 1 ? ' together' : ''));
+        for (const id of ids) {
+          const card = makeCard(id, infos.get(id));
+          card.lane = index;
+          cards.set(id, card);
+          column.append(card.wrap);
+        }
+        order.push(ids);
+        row.append(column);
       }
       lane.append(row);
       return lane;
@@ -77,7 +85,7 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
     linesKey = '';
   }
 
-  const BADGES = { done: () => icon('check'), failed: () => icon('x'), waiting: () => 'You', stopped: () => '!', queued: () => '…' };
+  const BADGES = { done: () => icon('check'), failed: () => icon('x'), waiting: () => 'You', stopped: () => '!', changed: () => '!', queued: () => '…' };
 
   function update(card, info) {
     setText(card.text, info.text || '');
@@ -103,14 +111,16 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   }
 
   /** The line from one card to the next one. */
-  function nextPath(a, b, laneA, laneB) {
+  function nextPath(a, b, laneA, laneB, alone) {
     if (narrow.matches) return `M${a.cx} ${a.b}V${b.t - 5}`;
     const way = laneA % 2 ? -1 : 1;
     const from = way > 0 ? a.r : a.l;
     if (laneA === laneB) {
       const to = (way > 0 ? b.l : b.r) - way * 5;
       // Cards differ in height, and a line that is only slightly crooked looks like a mistake.
-      return `M${from} ${(a.cy + b.cy) / 2}H${to}`;
+      if (alone) return `M${from} ${(a.cy + b.cy) / 2}H${to}`;
+      const mid = (from + to) / 2;
+      return `M${from} ${a.cy}C${mid} ${a.cy} ${mid} ${b.cy} ${to} ${b.cy}`;
     }
     // Out of the row, down, and into the next one, which runs the other way.
     const to = (way > 0 ? b.r : b.l) + way * 5;
@@ -142,30 +152,43 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
       d: d, fill: 'none', stroke: hot ? HOT : COLD, 'stroke-width': 2.2, 'stroke-linecap': 'round',
       'marker-end': `url(#${hot ? 'to-hot' : 'to-cold'})`, ...(dashes ? { 'stroke-dasharray': '2 6' } : {}),
     }));
-    ids.forEach((id, i) => {
+    const isDone = (card) => card.status === 'done' || card.status === 'changed';
+    const link = (from, id, alone) => {
+      const before = cards.get(from);
       const card = cards.get(id);
-      if (i > 0) {
-        const before = cards.get(ids[i - 1]);
-        const hot = before.status === 'done' && card.status !== 'pending';
-        const d = nextPath(places.get(ids[i - 1]), places.get(id), before.lane, card.lane);
-        line(d, hot);
-        if (card.status === 'running' && !still.matches) {
-          drawn.push(svg('circle', { r: 5, fill: '#f4f0e8' }, svg('animateMotion', { dur: '1.1s', repeatCount: 'indefinite', path: d })));
-        }
+      const d = nextPath(places.get(from), places.get(id), before.lane, card.lane, alone);
+      line(d, isDone(before) && card.status !== 'pending');
+      if (card.status === 'running' && !still.matches) {
+        drawn.push(svg('circle', { r: 5, fill: '#f4f0e8' }, svg('animateMotion', { dur: '1.1s', repeatCount: 'indefinite', path: d })));
       }
+    };
+    order.forEach((column, i) => {
+      const earlier = order[i - 1];
+      if (!earlier) return;
+      // Below each other, a group is one block with one line in and one out.
+      if (narrow.matches) link(earlier[earlier.length - 1], column[0], true);
+      else for (const from of earlier) for (const id of column) link(from, id, earlier.length === 1 && column.length === 1);
+    });
+    ids.forEach((id) => {
+      const card = cards.get(id);
       if (card.tool) {
         const a = places.get(id);
         const b = box(card.tool);
-        drawn.push(svg('path', { d: `M${a.cx} ${a.b}V${b.t}`, stroke: card.status === 'done' || card.status === 'running' ? HOT : COLD, 'stroke-width': 1.8 }));
+        drawn.push(svg('path', { d: `M${a.cx} ${a.b}V${b.t}`, stroke: isDone(card) || card.status === 'running' ? HOT : COLD, 'stroke-width': 1.8 }));
       }
     });
     // What the chosen card uses, or is used by, beyond the card next to it.
     for (const step of steps) {
       for (const used of usedBy(step)) {
         if (!places.has(used) || (picked !== step.id && picked !== used)) continue;
-        if (ids.indexOf(step.id) - ids.indexOf(used) === 1) continue;
-        line(usePath(places.get(used), places.get(step.id)), cards.get(used).status === 'done' && cards.get(step.id).status !== 'pending', true);
+        const columnOf = (id) => order.findIndex((column) => column.includes(id));
+        if (columnOf(step.id) - columnOf(used) === 1) continue;
+        line(usePath(places.get(used), places.get(step.id)), isDone(cards.get(used)) && cards.get(step.id).status !== 'pending', true);
       }
+    }
+    // Where a check or approval sends work back to.
+    for (const { id, backTo } of steps) {
+      if (backTo && places.has(backTo) && (picked === id || picked === backTo)) line(usePath(places.get(id), places.get(backTo)), false, true);
     }
     lines.replaceChildren(...drawn);
   }
@@ -205,7 +228,7 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   return {
     /**
      * @param {string} key Changes with what is shown.
-     * @param {Array<{ id: string, stage?: string, input: unknown, files?: string[] }>} newSteps
+     * @param {Array<{ id: string, stage?: string, beside?: boolean, backTo?: string, input: unknown, files?: string[] }>} newSteps
      * @param {Map<string, { icon: string, title: string, text: string, status: string, figures?: string, say?: string, tool?: { icon: string, name: string } }>} infos
      * @param {string} newPicked
      */
@@ -213,7 +236,7 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
       steps = newSteps;
       picked = newPicked;
       const shape = key + narrow.matches + JSON.stringify([...infos].map(([id, info]) => [id, info.icon, info.title, info.tool]))
-        + JSON.stringify(steps.map((step) => step.stage));
+        + JSON.stringify(steps.map((step) => [step.stage, step.beside]));
       if (shape !== builtKey) {
         builtKey = shape;
         build(infos);

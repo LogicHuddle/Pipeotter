@@ -51,18 +51,18 @@ test('every icon a step may use has a drawing', () => {
 });
 
 test('cards without stages go in rows, none of them alone', () => {
-  assert.deepEqual(makeLanes(steps('a', 'b'), 4), [{ title: '', ids: [INPUT, 'a', 'b', RESULT] }]);
-  assert.deepEqual(makeLanes(steps('a', 'b', 'c'), 4).map((lane) => lane.ids), [[INPUT, 'a', 'b'], ['c', RESULT]]);
-  assert.deepEqual(makeLanes(steps('a', 'b', 'c', 'd', 'e', 'f', 'g'), 4).map((lane) => lane.ids.length), [4, 3, 2]);
-  assert.deepEqual(makeLanes(steps('a', 'b', 'c', 'd', 'e'), Infinity).map((lane) => lane.ids.length), [7]);
+  assert.deepEqual(makeLanes(steps('a', 'b'), 4), [{ title: '', columns: [[INPUT], ['a'], ['b'], [RESULT]] }]);
+  assert.deepEqual(makeLanes(steps('a', 'b', 'c'), 4).map((lane) => lane.columns.flat()), [[INPUT, 'a', 'b'], ['c', RESULT]]);
+  assert.deepEqual(makeLanes(steps('a', 'b', 'c', 'd', 'e', 'f', 'g'), 4).map((lane) => lane.columns.length), [4, 3, 2]);
+  assert.deepEqual(makeLanes(steps('a', 'b', 'c', 'd', 'e'), Infinity).map((lane) => lane.columns.length), [7]);
 });
 
 test('a stage holds the steps until the next one, and its title shows once', () => {
   const list = [{ id: 'a', stage: 'Find' }, { id: 'b' }, { id: 'c', stage: 'Write' }, { id: 'd', stage: 'Write' }, { id: 'e' }, { id: 'f' }];
   assert.deepEqual(makeLanes(list, 4), [
-    { title: 'Find', ids: [INPUT, 'a', 'b'] },
-    { title: 'Write', ids: ['c', 'd', 'e'] },
-    { title: '', ids: ['f', RESULT] },
+    { title: 'Find', columns: [[INPUT], ['a'], ['b']] },
+    { title: 'Write', columns: [['c'], ['d'], ['e']] },
+    { title: '', columns: [['f'], [RESULT]] },
   ]);
   assert.deepEqual(makeLanes([{ id: 'a' }, { id: 'b', stage: 'Write' }], 4).map((lane) => lane.title), ['', 'Write']);
 });
@@ -103,4 +103,9 @@ test('joins the pieces of one thought', () => {
     { seq: 3, type: 'tool_result', tool: 'publish', ok: false },
   ]);
   assert.deepEqual(rows.map((row) => [row.label, row.text, row.bad]), [['Thinking', 'Two parts', false], ['publish failed', '', true]]);
+});
+
+test('steps that run together share a column, which counts as one', () => {
+  const list = [{ id: 'a' }, { id: 'b', beside: true }, { id: 'c' }, { id: 'd' }];
+  assert.deepEqual(makeLanes(list, 5), [{ title: '', columns: [[INPUT], ['a', 'b'], ['c'], ['d'], [RESULT]] }]);
 });

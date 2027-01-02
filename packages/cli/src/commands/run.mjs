@@ -172,7 +172,7 @@ function reportSteps(run, seen) {
   for (const step of run.steps) {
     if (step.status === 'pending' || seen.get(step.id) === step.status) continue;
     seen.set(step.id, step.status);
-    console.error(`step ${step.id} (${step.agent}) ${step.status}`);
+    console.error(`step ${step.id} (${step.agent || 'you'}) ${step.status}`);
   }
 }
 
@@ -267,7 +267,7 @@ async function runPipeline({ dir, name, input, yes }) {
     // The only run there is: `requireIdle` saw to that.
     runner.on('update', (run) => {
       reportSteps(run, seen);
-      if (run.status === 'done' || run.status === 'failed') finish(run);
+      if (run.status === 'done' || run.status === 'failed' || run.status === 'stopped') finish(run);
       else if (run.status === 'waiting') decide(run.id).catch(abort);
     });
     runner.on('event', ({ event }) => console.error(compact(event)));

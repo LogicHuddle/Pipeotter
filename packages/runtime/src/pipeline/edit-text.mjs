@@ -1,5 +1,5 @@
 import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
-import { LOOK_KEYS } from './load.mjs';
+import { KINDS, LOOK_KEYS } from './load.mjs';
 
 /** What is allowed in an id, which leaves room for the number of a copy. */
 const MAX_NAME = 64;
@@ -9,10 +9,14 @@ const FRONTMATTER = /^\uFEFF?---[^\n]*\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/;
  * @typedef {Object} StepValues What the page knows about a step; a missing key stays as it is.
  * @property {string} id
  * @property {string} agent
- * @property {'ask' | 'skill' | 'workflow'} kind
+ * @property {typeof KINDS[number]} kind
  * @property {string | null} [name]
  * @property {unknown} input
  * @property {string[]} [files]
+ * @property {boolean} [beside]
+ * @property {boolean} [mayAsk]
+ * @property {string} [backTo]
+ * @property {number} [tries]
  * @property {string} [stage]
  * @property {string} [icon]
  * @property {string} [summary]
@@ -88,7 +92,7 @@ function write(doc, before) {
  */
 function put(doc, map, key, value) {
   if (value === undefined) return;
-  const empty = value === null || value === '' || (typeof value === 'object' && Object.keys(value).length === 0);
+  const empty = value === null || value === '' || value === false || (typeof value === 'object' && Object.keys(value).length === 0);
   if (empty) {
     map.delete(key);
     return;
@@ -172,6 +176,19 @@ function findStep(steps, id) {
 }
 
 /**
+ * Where a step goes that comes after another one: not between steps that run
+ * together, unless it runs with them.
+ * @param {import('yaml').YAMLSeq<import('yaml').YAMLMap>} steps
+ * @param {number} at
+ * @param {boolean | undefined} beside
+ */
+function endOfColumn(steps, at, beside) {
+  let end = at + 1;
+  if (!beside) while (steps.items[end]?.get('beside') === true) end += 1;
+  return end;
+}
+
+/**
  * Take a step out. When it starts a stage, the next step of that stage does so instead.
  * @param {import('yaml').YAMLSeq<import('yaml').YAMLMap>} steps
  * @param {number} at
@@ -180,6 +197,8 @@ function findStep(steps, id) {
 function takeOut(steps, at) {
   const [step] = steps.items.splice(at, 1);
   const next = steps.items[at];
+  // The next one ran beside this step, not beside the one before it.
+  if (next?.has('beside') && step.get('beside') !== true) next.delete('beside');
   const stage = step.get('stage');
   if (typeof stage !== 'string' || !next || next.has('stage')) return undefined;
   next.set('stage', stage);
@@ -193,18 +212,24 @@ function takeOut(steps, at) {
  */
 function fillStep(doc, map, values) {
   put(doc, map, 'id', values.id);
-  put(doc, map, 'agent', values.agent);
+  put(doc, map, 'agent', values.kind === 'approve' ? null : values.agent);
   const work = /** @type {Record<string, unknown>} */ ({
     ask: { ask: values.input },
+    check: { check: values.input },
+    approve: { approve: values.input },
     skill: { skill: values.name, task: values.input },
     workflow: { workflow: values.name, input: values.input },
   }[values.kind]);
-  if (!work) throw editError('not_valid', 'a step must be an ask, a skill or a workflow');
-  for (const key of ['ask', 'skill', 'task', 'workflow', 'input']) {
+  for (const key of ['ask', 'skill', 'task', 'workflow', 'input', 'check', 'approve']) {
     if (Object.hasOwn(work, key)) put(doc, map, key, work[key]);
     else map.delete(key);
   }
-  put(doc, map, 'files', values.files);
+  const judges = values.kind === 'check' || values.kind === 'approve';
+  put(doc, map, 'beside', values.beside);
+  put(doc, map, 'may_ask', values.kind === 'ask' ? values.mayAsk : false);
+  put(doc, map, 'back_to', judges ? values.backTo : null);
+  put(doc, map, 'tries', values.kind === 'check' && map.has('back_to') ? values.tries : null);
+  put(doc, map, 'files', values.kind === 'approve' ? null : values.files);
   for (const key of LOOK_KEYS) put(doc, map, key, values[/** @type {'stage'} */ (key)]);
 }
 
@@ -231,7 +256,7 @@ export function changePipeline(text, change) {
     const values = steps.items[at].toJS(doc);
     delete values.stage;
     values.id = copyName(change.id, steps.items.map(idOf));
-    steps.items.splice(at + 1, 0, /** @type {*} */ (doc.createNode(values)));
+    steps.items.splice(endOfColumn(steps, at, values.beside), 0, /** @type {*} */ (doc.createNode(values)));
   } else if (change.type === 'step') {
     const values = { ...change.step };
     let step = /** @type {import('yaml').YAMLMap} */ (/** @type {unknown} */ (doc.createNode({})));
@@ -242,10 +267,10 @@ export function changePipeline(text, change) {
       if (change.after !== undefined && change.after !== before) {
         const handedOn = takeOut(steps, at);
         if (handedOn !== undefined && (values.stage ?? handedOn) === handedOn) values.stage = '';
-        steps.items.splice(change.after === null ? 0 : findStep(steps, change.after) + 1, 0, step);
+        steps.items.splice(change.after === null ? 0 : endOfColumn(steps, findStep(steps, change.after), values.beside), 0, step);
       }
     } else {
-      const at = change.after === undefined ? steps.items.length : change.after === null ? 0 : findStep(steps, change.after) + 1;
+      const at = change.after === undefined ? steps.items.length : change.after === null ? 0 : endOfColumn(steps, findStep(steps, change.after), values.beside);
       step.spaceBefore = at > 0 && Boolean(steps.items[1]?.spaceBefore);
       steps.items.splice(at, 0, step);
     }
@@ -253,6 +278,7 @@ export function changePipeline(text, change) {
     if (change.id !== null && change.id !== values.id) {
       renameRefs(doc, 'steps', new Map([[change.id, values.id]]));
       for (const item of steps.items) {
+        if (item.get('back_to') === change.id) put(doc, item, 'back_to', values.id);
         const files = item.get('files', true);
         if (!isSeq(files)) continue;
         for (const file of files.items) if (isScalar(file) && file.value === change.id) file.value = values.id;
