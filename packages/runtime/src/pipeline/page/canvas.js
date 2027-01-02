@@ -315,7 +315,11 @@ export function createCanvas({ view, sizer, world, onPick, onLayout }) {
   const stage = view.parentElement;
   /** A page that is zoomed in itself keeps its pinches, or nobody could zoom it out again. */
   const isPageZoomed = () => visualViewport.scale > 1.01;
-  visualViewport.addEventListener('resize', () => stage.classList.toggle('page-zoomed', isPageZoomed()));
+  const markZoomed = () => stage.classList.toggle('page-zoomed', isPageZoomed());
+  markZoomed();
+  visualViewport.addEventListener('resize', markZoomed);
+  // After a reload the page can be zoomed in already, without a resize.
+  addEventListener('load', markZoomed);
 
   // Safari tells of a pinch on a trackpad with events of its own, where others send a wheel event with Ctrl.
   let gestureScale = 0;
