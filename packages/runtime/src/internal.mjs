@@ -8,4 +8,4 @@ export { readRuns } from './store/runs.mjs';
 export { createEventLog } from './store/events.mjs';
 export { BrainError } from './errors.mjs';
 export { createLogger } from './log.mjs';
-export { loadProject, isProject } from './pipeline/load.mjs';
+export { loadProject, isProject, STEP_KEYS } from './pipeline/load.mjs';
