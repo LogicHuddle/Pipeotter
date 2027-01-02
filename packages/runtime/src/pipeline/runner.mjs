@@ -205,6 +205,15 @@ function takesPlace({ steps }) {
 }
 
 /**
+ * The tools that runs may use without asking. The pipelines in runs of earlier versions have no list.
+ * @param {Pipeline} pipeline
+ * @returns {string[]}
+ */
+function allowOf({ allow }) {
+  return Array.isArray(allow) ? allow : [];
+}
+
+/**
  * The tools that an agent run may use without asking: those its pipeline
  * allowed when the run started. None unless it is what a step of an unfinished
  * run works with now. Needs no runner, as agents take up their runs before
@@ -217,9 +226,7 @@ function takesPlace({ steps }) {
 export function allowedTools(store, agent, runId) {
   const run = store.unfinished().find(({ steps }) =>
     steps.some((step) => step.agent === agent && step.runId === runId && !ENDED.has(step.status)));
-  // Runs of earlier versions have no list.
-  const allow = run?.definition.allow;
-  return Array.isArray(allow) ? allow : [];
+  return run ? allowOf(run.definition) : [];
 }
 
 /** @param {PipelineRun} run */
@@ -1088,7 +1095,8 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
 
     /**
      * Give an ended run the steps its pipeline has now. Results of steps that
-     * are still there stay, and `changed` says which are out of date.
+     * are still there stay, and `changed` says which are out of date. It may use
+     * no more tools without asking than before.
      * @param {string} id
      * @param {Pipeline} pipeline
      */
@@ -1102,7 +1110,8 @@ export function createPipelineRunner({ agents, store, log, maxActive = 3 }) {
         return same ? old : newStepRun(definition);
       });
       run.input = input;
-      run.definition = pipeline;
+      const allowed = allowOf(run.definition);
+      run.definition = { ...pipeline, allow: allowOf(pipeline).filter((tool) => allowed.includes(tool)) };
       settle(run);
     },
 

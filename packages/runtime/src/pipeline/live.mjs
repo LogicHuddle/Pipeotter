@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { disk, versionOf } from '../loader/disk.mjs';
-import { changeBody, changePipeline, changeWeb, copyName, editError, newAgent, newPipeline, renamePipeline } from './edit-text.mjs';
+import { changeBody, changePipeline, changeWeb, copyName, copyPipeline, editError, newAgent, newPipeline } from './edit-text.mjs';
 import { draftFiles } from './draft.mjs';
 import { loadProject, NAME } from './load.mjs';
 
@@ -313,7 +313,7 @@ export function createLiveProject({ project, agents, startAgent, onChange, env }
       if (taken.has(name)) throw editError('name_taken', `there is already a pipeline "${name}"`);
       const [agent] = project.agents.keys();
       if (agent === undefined) throw editError('not_valid', 'the project has no agent yet. Add one first');
-      const text = copyOf === undefined ? newPipeline(name, agent) : renamePipeline(await textOf(sourceOf(copyOf).file), name);
+      const text = copyOf === undefined ? newPipeline(name, agent) : copyPipeline(await textOf(sourceOf(copyOf).file), name);
       const label = copyOf === undefined ? `Added ${name}` : `Duplicated ${copyOf} as ${name}`;
       await saveNew(label, [{ file: `pipelines/${name}.yaml`, text, version: null }]);
       return { name };

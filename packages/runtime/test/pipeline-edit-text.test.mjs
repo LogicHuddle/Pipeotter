@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { changeBody, changePipeline, copyName, newAgent, renamePipeline } from '../src/pipeline/edit-text.mjs';
+import { changeBody, changePipeline, copyName, copyPipeline, newAgent } from '../src/pipeline/edit-text.mjs';
 
 const FLOW = `# My reel maker
 name: reel
@@ -110,7 +110,26 @@ test('a copy gets a free name', () => {
   assert.equal(copyName('reel', ['reel', 'reel-2']), 'reel-3');
   assert.equal(copyName('reel-2', ['reel-2']), 'reel-3');
   assert.equal(copyName('a'.repeat(64), []).length, 64);
-  assert.ok(renamePipeline(FLOW, 'other').startsWith('# My reel maker\nname: other\n'));
+  assert.ok(copyPipeline(FLOW, 'other').startsWith('# My reel maker\nname: other\n'));
+});
+
+test('a copy may use no tool without asking and has no schedule; all else stays', () => {
+  const schedule = `schedule:
+  - cron: "0 9 * * *" # every day
+    input:
+      topic: |
+        Otters
+        and more
+`;
+  const end = '\n# That is all\n';
+  const own = FLOW.replace('name: reel', 'name: other');
+  for (const allow of ['allow: [send] # it is safe\n', 'allow:\n  - send\n  - post # both\n', 'allow:\n- send\n']) {
+    assert.equal(copyPipeline(allow + FLOW + schedule + end, 'other'), own + end);
+    assert.equal(copyPipeline(FLOW + schedule + allow + end, 'other'), own + end);
+  }
+  assert.equal(copyPipeline(`# Mine\nallow: [send]\n${FLOW}`, 'other'), `# Mine\n${own}`);
+  assert.equal(copyPipeline((FLOW + schedule).replaceAll('\n', '\r\n'), 'other'), own.replaceAll('\n', '\r\n'));
+  assert.deepEqual(parse(copyPipeline('{ name: reel, allow: [send], steps: [], schedule: [] }', 'other')), { name: 'other', steps: [] });
 });
 
 test('agent text changes below the settings only', () => {

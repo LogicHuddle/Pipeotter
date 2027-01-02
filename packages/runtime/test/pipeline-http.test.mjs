@@ -992,6 +992,20 @@ test('a pipeline uses the tools in allow without asking, and nothing sent can ad
   assert.deepEqual(code(await app.post('/api/pipelines/publish-twice/runs', { input: more })), [400, 'invalid_input']);
 });
 
+test('allow covers the tools of that name of every agent in the pipeline', async (t) => {
+  const dir = await makeProject();
+  const ofWriter = (kind, file) => ({ [`agents/writer/${kind}/publish/${file}`]: MAKER_FILES[`${kind}/publish/${file}`] });
+  const both = `${PIPELINES['publish.yaml'].replace('name: publish', 'name: both')}  - id: two
+    agent: writer
+    workflow: publish
+`;
+  await writeFiles(dir, { ...ofWriter('tools', 'tool.mjs'), ...ofWriter('workflows', 'workflow.mjs'), 'pipelines/both.yaml': `${both}allow: [publish]\n` });
+  const app = await boot(t, { dir });
+  const id = await app.submit('both', {});
+  await app.until(id, 'done');
+  assert.deepEqual([await signoffs(app, id, 'one'), await signoffs(app, id, 'two')], [[true], [true]]);
+});
+
 test('after a restart an allowed tool goes on without asking, before the runner is there', async (t) => {
   const calls = [];
   globalThis.publishTool = () => new Promise((resolve) => calls.push(resolve));

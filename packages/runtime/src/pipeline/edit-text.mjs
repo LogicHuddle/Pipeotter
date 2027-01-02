@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
+import { isCollection, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { KINDS, LOOK_KEYS } from './load.mjs';
 
 /** What is allowed in an id, which leaves room for the number of a copy. */
@@ -293,14 +293,45 @@ export function changePipeline(text, change) {
 }
 
 /**
- * The same pipeline under another name.
+ * Cut a key with its lines out of a pipeline file. As text, because removing it
+ * from the document would also take the comments around it.
+ * @param {string} text
+ * @param {string} key
+ */
+function without(text, key) {
+  const doc = open(text);
+  const root = /** @type {import('yaml').YAMLMap} */ (doc.contents);
+  const pair = /** @type {*} */ (root.items.find((item) => String(item.key) === key));
+  if (!pair) return text;
+  if (root.flow) {
+    root.delete(key);
+    return write(doc, text);
+  }
+  const start = text.lastIndexOf('\n', pair.key.range[0]) + 1;
+  // The range of a list in lines goes on through the comments after it, that of its last part does not.
+  let end = pair.key.range[1];
+  visit(pair, {
+    Node(_, node) {
+      const inLines = isCollection(node) && !node.flow;
+      if (!inLines && node.range) end = Math.max(end, node.range[1]);
+    },
+  });
+  const last = start + text.slice(start, end).trimEnd().length;
+  const next = text.indexOf('\n', last) + 1;
+  return text.slice(0, start) + (next > 0 ? text.slice(next) : '');
+}
+
+/**
+ * The same pipeline under another name. Only the owner says what may run by
+ * itself, so the copy has no schedule and asks before every tool.
  * @param {string} text
  * @param {string} name
  */
-export function renamePipeline(text, name) {
-  const doc = open(text);
+export function copyPipeline(text, name) {
+  const rest = ['allow', 'schedule'].reduce(without, text);
+  const doc = open(rest);
   doc.set('name', name);
-  return write(doc, text);
+  return write(doc, rest);
 }
 
 /**

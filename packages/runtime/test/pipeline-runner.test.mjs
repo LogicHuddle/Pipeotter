@@ -1969,6 +1969,31 @@ test('a step that runs again after a retry or a send-back still uses an allowed 
   assert.deepEqual([count.published, signoffsOf(app, retried.steps[0])], [4, [[true], [true]]]);
 });
 
+test('an ended run that takes over its pipeline may only use what both lists allow', async (t) => {
+  const count = countPublished(t);
+  const app = await boot(t);
+  const again = { ...ALLOWED, steps: [...ALLOWED.steps, flow('publish', {}, { id: 'more' })] };
+  for (const [before, now, allowed] of [
+    [['publish', 'old'], ['new', 'publish'], ['publish']],
+    [[], ['publish'], []],
+    [undefined, ['publish'], []],
+    [['publish'], [], []],
+  ]) {
+    count.published = 0;
+    const { id } = app.runner.submit({ ...ALLOWED, allow: before }, {});
+    if (!before?.length) {
+      await until(app.runner, id, is('waiting'));
+      answerShown(app.runner, id, 'signed');
+    }
+    await until(app.runner, id, is('done'));
+    await whenFree(() => app.runner.update(id, { ...again, allow: now }));
+    assert.deepEqual(app.runner.get(id).definition.allow, allowed);
+    app.runner.rerun(id, { mode: 'changed' });
+    await until(app.runner, id, is(allowed.length ? 'done' : 'waiting'));
+    assert.equal(count.published, allowed.length ? 2 : 1);
+  }
+});
+
 test('only the current agent run of an unfinished pipeline run is allowed anything', async (t) => {
   const { runner, store } = await boot(t, { replies: [NEVER] });
   const wait = step({ id: 'wait', agent: 'writer', input: 'Wait', review: true });

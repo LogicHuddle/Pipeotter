@@ -53,7 +53,8 @@ export function toolsUsedBy(workflow) {
 
 /**
  * Whether the gates would ask for sign-off before running this tool
- * (mirrors the policy/reversibility checks in `core/gates.mjs`).
+ * (mirrors the policy/reversibility checks in `core/gates.mjs`, where
+ * `defaultPolicy: 'deny'` denies only after the sign-off).
  * @param {Agent} agent
  * @param {string} name
  */

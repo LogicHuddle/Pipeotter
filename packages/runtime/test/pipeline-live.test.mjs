@@ -143,6 +143,21 @@ test('pipelines are added, copied and deleted', async (t) => {
   assert.equal(await read('pipelines/reel.yaml'), FLOW);
 });
 
+test('a copied pipeline asks before every tool again', async (t) => {
+  const tool = `export default { name: 'send', description: 'Sends', inputSchema: { safeParse: (data) => ({ success: true, data }) }, reversible: false, run: async () => ({}) };\n`;
+  const { call, read } = await open(t, {
+    files: {
+      'agents/writer/tools/send/tool.mjs': tool,
+      'agents/writer/skills/post/SKILL.md': '---\nname: post\ndescription: Posts\ntools: [send]\n---\nPost.\n',
+      'pipelines/post.yaml': 'name: post\nsteps:\n  - id: post\n    agent: writer\n    skill: post\n    task: Post it\nallow: [send]\n\n# The end\n',
+    },
+  });
+  const { body } = await call('/api/pipelines', { copyOf: 'post' });
+  const allowOf = (name) => body.project.pipelines.find((item) => item.name === name).allow;
+  assert.deepEqual([allowOf('post'), allowOf('post-2')], [['send'], []]);
+  assert.equal(await read('pipelines/post-2.yaml'), (await read('pipelines/post.yaml')).replace('name: post', 'name: post-2').replace('allow: [send]\n', ''));
+});
+
 test('a skill is described with the model its doer uses, and a review uses the one of the agent', async (t) => {
   const skill = (name, brains) => `---\nname: ${name}\ndescription: Writes.\n${brains}---\nWrite it.\n`;
   const { now, call, brain } = await open(t, {
