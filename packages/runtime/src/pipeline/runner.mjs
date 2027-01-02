@@ -146,13 +146,15 @@ export function createPipelineRunner({ agents, store, log }) {
   let saveAgain;
   let stopped = false;
 
-  for (const { runs } of agents.values()) {
+  /** @param {RunningAgent} agent */
+  function follow({ runs }) {
     runs.on('update', observe);
     runs.on('emit', (event) => {
       if (!watch || watch.step.runId !== event.runId) return;
       tell('event', { runId: watch.run.id, stepId: watch.step.id, event });
     });
   }
+  for (const agent of agents.values()) follow(agent);
 
   /**
    * @param {'update' | 'event'} type
@@ -406,6 +408,9 @@ export function createPipelineRunner({ agents, store, log }) {
   }
 
   return {
+    /** Take up an agent that was added to `agents` later. */
+    follow,
+
     /**
      * @param {Pipeline} pipeline
      * @param {unknown} input

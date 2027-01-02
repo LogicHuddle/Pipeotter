@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parse } from 'yaml';
+import { changeBody, changePipeline, copyName, renamePipeline } from '../src/pipeline/edit-text.mjs';
+
+const FLOW = `# My reel maker
+name: reel
+input:
+  topic: What it is about # shown on the page
+  tone: How it sounds
+
+steps:
+  # Facts come first
+  - id: research
+    agent: researcher
+    stage: Find
+    ask: "Facts about {{input.topic}}" # keep it short
+
+  - id: script
+    agent: writer
+    ask: |
+      Write a script.
+      Use {{ steps.research.output }} and {{input.topic}}
+    files: [research]
+
+  # The last touch
+  - id: title
+    agent: writer
+    stage: Finish
+    ask: 'Title for {{steps.script.output}}'
+output: "{{steps.title.output}} {{steps.script.output}}"
+`;
+const step = (id, more = {}) => ({ id, agent: 'writer', kind: 'ask', input: `Do ${id}`, ...more });
+const ids = (text) => parse(text).steps.map((item) => item.id);
+
+test('a change leaves every other line as it was', () => {
+  const made = changePipeline(FLOW, { type: 'step', id: 'title', step: step('title', { input: 'A new title' }) });
+  const before = FLOW.split('\n');
+  const after = made.split('\n');
+  assert.equal(after.length, before.length);
+  assert.deepEqual(after.filter((line, i) => line !== before[i]), ["    ask: 'A new title'"]);
+});
+
+test('saving without a change gives back the same file', () => {
+  const same = { type: 'step', id: 'script', step: { ...step('script'), input: parse(FLOW).steps[1].ask } };
+  assert.equal(changePipeline(FLOW, same), FLOW);
+  const [head, tail] = FLOW.split('steps:\n');
+  const flat = `${head}steps:\n${tail.replaceAll(/^ {2}/gm, '')}`;
+  assert.equal(changePipeline(flat, { type: 'info' }), flat);
+  const windows = FLOW.replaceAll('\n', '\r\n');
+  assert.equal(changePipeline(windows, { type: 'info' }), windows);
+});
+
+test('a new id is used wherever the step was named', () => {
+  const made = changePipeline(FLOW, { type: 'step', id: 'research', step: step('facts', { agent: 'researcher' }) });
+  const { steps } = parse(made);
+  assert.ok(steps[1].ask.includes('{{ steps.facts.output }}'));
+  assert.deepEqual(steps[1].files, ['facts']);
+  assert.equal(made.includes('research.'), false);
+  assert.ok(made.includes('# Facts come first'));
+});
+
+test('inputs can be renamed, swapped, added and removed', () => {
+  const swapped = changePipeline(FLOW, { type: 'info', input: [{ name: 'tone', label: 'Was topic', was: 'topic' }, { name: 'topic', label: 'Was tone', was: 'tone' }, { name: 'length', label: '30' }] });
+  assert.deepEqual(parse(swapped).input, { tone: 'Was topic', topic: 'Was tone', length: '30' });
+  assert.equal(parse(swapped).steps[0].ask, 'Facts about {{input.tone}}');
+  assert.ok(swapped.includes('# shown on the page'));
+  const none = changePipeline(FLOW, { type: 'info', input: [], description: 'New', output: '' });
+  assert.deepEqual(Object.keys(parse(none)), ['name', 'steps', 'description']);
+  const back = changePipeline(none, { type: 'info', input: [{ name: 'topic', label: 'Topic' }] });
+  assert.deepEqual(Object.keys(parse(back)), ['name', 'input', 'steps', 'description']);
+  assert.throws(() => changePipeline(FLOW, { type: 'info', input: [{ name: 'a', label: '' }, { name: 'a', label: '' }] }), { code: 'not_valid' });
+});
+
+test('steps are added, moved, copied and removed, and stages stay whole', () => {
+  const end = changePipeline(FLOW, { type: 'step', id: null, step: step('last', { icon: 'eye' }) });
+  assert.deepEqual(ids(end), ['research', 'script', 'title', 'last']);
+  assert.equal(parse(end).steps[3].icon, 'eye');
+  assert.deepEqual(ids(changePipeline(FLOW, { type: 'step', id: null, after: null, step: step('first') })), ['first', 'research', 'script', 'title']);
+
+  const moved = changePipeline(FLOW, { type: 'step', id: 'research', after: 'script', step: step('research', { stage: 'Find' }) });
+  assert.deepEqual(parse(moved).steps.map((item) => [item.id, item.stage]), [['script', 'Find'], ['research', undefined], ['title', 'Finish']]);
+  assert.ok(moved.includes('# The last touch'));
+
+  const removed = changePipeline(FLOW, { type: 'remove-step', id: 'research' });
+  assert.deepEqual(parse(removed).steps.map((item) => [item.id, item.stage]), [['script', 'Find'], ['title', 'Finish']]);
+
+  const copied = changePipeline(FLOW, { type: 'copy-step', id: 'title' });
+  assert.deepEqual(parse(copied).steps.slice(2).map((item) => [item.id, item.stage]), [['title', 'Finish'], ['title-2', undefined]]);
+  assert.throws(() => changePipeline(FLOW, { type: 'remove-step', id: 'nope' }), { code: 'unknown_step' });
+});
+
+test('the work of a step can change its kind, and any text survives', () => {
+  const skill = changePipeline(FLOW, { type: 'step', id: 'script', step: step('script', { kind: 'skill', name: 'hook', input: 'Line one\n\n  two: "x" # no comment\n' }) });
+  const made = parse(skill).steps[1];
+  assert.deepEqual([made.skill, made.task, 'ask' in made], ['hook', 'Line one\n\n  two: "x" # no comment\n', false]);
+  const flow = parse(changePipeline(FLOW, { type: 'step', id: 'script', step: step('script', { kind: 'workflow', name: 'video', input: { text: '{{steps.research.output}}', n: 2 } }) }));
+  assert.deepEqual(flow.steps[1].input, { text: '{{steps.research.output}}', n: 2 });
+  for (const input of ['{{input.topic}}', '- x', 'yes', '12', 'a: b', '# x', "it's \"so\"", ' led by space', 'end \n', '\n\nx', 'é 🦦']) {
+    assert.equal(parse(changePipeline(FLOW, { type: 'step', id: 'title', step: step('title', { input }) })).steps[2].ask, input);
+  }
+});
+
+test('files with shared parts are left alone', () => {
+  const shared = FLOW.replace('agent: researcher', 'agent: &who writer').replace('agent: writer', 'agent: *who');
+  assert.throws(() => changePipeline(shared, { type: 'info' }), { code: 'edit_by_hand' });
+});
+
+test('a copy gets a free name', () => {
+  assert.equal(copyName('reel', ['reel', 'reel-2']), 'reel-3');
+  assert.equal(copyName('reel-2', ['reel-2']), 'reel-3');
+  assert.equal(copyName('a'.repeat(64), []).length, 64);
+  assert.ok(renamePipeline(FLOW, 'other').startsWith('# My reel maker\nname: other\n'));
+});
+
+test('agent text changes below the settings only', () => {
+  const settings = '---\nformat: 1 # keep\nname: x\n---\n';
+  assert.equal(changeBody(`${settings}\n# Old\n`, '\nNew\n---\nmore'), `${settings}New\n---\nmore\n`);
+  assert.equal(changeBody(settings.replaceAll('\n', '\r\n') + 'Old', 'a\nb'), (`${settings}a\nb\n`).replaceAll('\n', '\r\n'));
+  assert.throws(() => changeBody('no settings', 'x'), { code: 'edit_by_hand' });
+});

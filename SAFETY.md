@@ -103,7 +103,8 @@
 
 - The page and its API, and the MCP address of a single agent, have no login.
   Anyone who can reach them can start runs that cost money, read results and
-  files, and sign off actions.
+  files, and sign off actions. In a project they can also change pipelines and
+  the texts of agents and skills, but not tools, workflows or settings.
 - By default they listen on `127.0.0.1`, which only this computer can reach.
   Any program or user on this computer can still use them.
 - Two settings change that address: `host` in `pipeotter.config.mjs` (in

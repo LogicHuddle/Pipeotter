@@ -1,5 +1,6 @@
 import { createCanvas } from './canvas.js';
 import { button, el, icon, makeText, place, setStatus, setText, svg } from './dom.js';
+import { AGENT, agentForm, countDrafts, hasDraft, NEW_STEP, SETTINGS, settingsForm, slug, stepForm, stepKey } from './edit.js';
 import { INPUT, RESULT } from './layout.js';
 import { asText, bytes, clock, describeEvents, duration, money, WORDS } from './text.js';
 
@@ -26,6 +27,8 @@ const wide = matchMedia('(min-width: 1181px)');
 // ---------- state ----------
 /** What `/api/project` gave; null until then. */
 let project = null;
+/** Counts the states of the project, to tell whether one overtook a request. */
+let projectCount = 0;
 /** Every known run by id, each in its newest known state. */
 const runs = new Map();
 /** Counts live messages, to tell whether one overtook a request. */
@@ -49,7 +52,7 @@ const canvas = createCanvas({ view: $('view'), sizer: $('sizer'), world: $('step
 
 /** A new run starts at its input, so that is open as long as it covers nothing. */
 function newView(pipeline, runId) {
-  return { pipeline: pipeline, runId: runId, picked: runId || !wide.matches ? '' : INPUT, missing: false };
+  return { pipeline: pipeline, runId: runId, picked: runId || !wide.matches ? '' : INPUT, missing: false, after: null, agent: '', skill: '', from: '' };
 }
 
 // ---------- helpers ----------
@@ -173,7 +176,9 @@ function takeEvents(list) {
 }
 
 async function loadProject() {
+  const count = (projectCount += 1);
   const result = await request('/api/project');
+  if (count !== projectCount) return;
   if (!result.ok) return failed(result);
   project = result.data;
   if (!view.pipeline && !view.runId && project.pipelines.length) view.pipeline = project.pipelines[0].name;
@@ -221,6 +226,8 @@ function connect() {
       pulseCount += 1;
       pulsed.set(data.runId, pulseCount);
       takeRun(data.run);
+    } else if (data.type === 'project') {
+      loadProject();
     } else if (data.type === 'step' && data.runId === view.runId) {
       takeEvents([data.event]);
       if (panel && panel.stepId === data.stepId && /^(tool_result|build)$/.test(data.event.type)) loadFilesSoon(panel);
@@ -341,6 +348,7 @@ function draw() {
   clearTimeout(tickTimer);
   drawTimer = null;
   $('offline').hidden = !offline;
+  drawBroken();
   const run = view.runId ? runs.get(view.runId) : undefined;
   const pipeline = findPipeline(view.pipeline);
   drawPipelines();
@@ -428,6 +436,9 @@ function drawTop(run, pipeline) {
   setText($('about'), (run ? run.definition : pipeline).description || '');
   $('totals').hidden = !run;
   $('open-input').hidden = !pipeline || view.picked === INPUT;
+  $('edit-pipeline').hidden = !run || !pipeline;
+  $('add-step').hidden = $('open-settings').hidden = Boolean(run);
+  if (pipeline) for (const [id, target] of [['add-step', NEW_STEP], ['open-settings', SETTINGS]]) $(id).setAttribute('aria-pressed', String(view.picked === target));
   document.title = (run ? WORDS[run.status] + ' · ' : '') + name + ' · Pipeotter';
   if (!run) return;
   setStatus($('run-status'), run.status);
@@ -480,6 +491,11 @@ function checkForm() {
   $('run').disabled = !filled;
   $('run-hint').hidden = filled && fields.length > 0;
   let hint = fields.length ? '' : 'This pipeline needs no input.';
+  const open = countDrafts(stepKey(view.pipeline, '')) + countDrafts('agent ');
+  if (open && !view.runId) {
+    hint = 'Changes you have not saved are not part of a run.';
+    $('run-hint').hidden = false;
+  }
   if (!filled) hint = fields.length > 1 ? 'Fill in every box to start.' : 'Fill in the box to start.';
   setText($('run-hint'), hint);
 }
@@ -538,7 +554,7 @@ function drawCards(run, pipeline) {
     infos.set(definition.id, {
       icon: stepIcon(definition),
       title: definition.id,
-      text: definition.summary || definition.agent,
+      text: !run && hasDraft(stepKey(pipeline.name, definition.id)) ? 'Not saved yet' : definition.summary || definition.agent,
       status: run ? stepStatus(run, step) : 'pending',
       figures: step.startedAt ? duration(stepTime(run, step)) + '  ' + money(step.usage.costUsd) : '',
       tool: definition.name ? { icon: KIND_ICONS[definition.kind], name: definition.name } : undefined,
@@ -562,7 +578,8 @@ function drawDetails(run, pipeline) {
   const shown = run ? run.definition : pipeline;
   const index = shown.steps.findIndex((step) => step.id === view.picked);
   const definition = shown.steps[index];
-  if (view.picked !== INPUT && view.picked !== RESULT && !definition) view.picked = '';
+  const isForm = !run && [NEW_STEP, SETTINGS, AGENT].includes(view.picked);
+  if (view.picked !== INPUT && view.picked !== RESULT && !definition && !isForm) view.picked = '';
   const isInput = view.picked === INPUT;
   const isResult = view.picked === RESULT;
   showDetails(Boolean(view.picked));
@@ -571,6 +588,9 @@ function drawDetails(run, pipeline) {
   if (isInput) head = ['Input', 'What the agents start from', 'flag'];
   if (isResult) head = ['Result', 'What comes out at the end', 'eye'];
   if (definition) head = [definition.id, 'Step ' + (index + 1) + ' of ' + shown.steps.length + ', by ' + definition.agent, stepIcon(definition)];
+  if (view.picked === NEW_STEP) head = ['New step', 'In ' + view.pipeline, 'spark'];
+  if (view.picked === SETTINGS) head = ['Settings', 'Of ' + view.pipeline, 'list'];
+  if (view.picked === AGENT) head = [view.skill || view.agent || 'New agent', view.skill ? 'A skill of ' + view.agent : 'Agent', view.skill ? 'book' : 'chat'];
   setText($('insp-title'), head[0]);
   setText($('insp-about'), head[1]);
   if (detailsFor !== head[2]) {
@@ -581,7 +601,8 @@ function drawDetails(run, pipeline) {
   $('form').hidden = !isInput || !pipeline;
   drawGiven(isInput && !pipeline ? run : null);
   drawAsk(run);
-  drawPanel(run, definition);
+  drawEditor(isForm || (!run && definition) ? view.picked : '');
+  drawPanel(run, run ? definition : undefined);
   drawTrouble(isResult ? run : null);
   $('result').hidden = !isResult;
   if (isResult) drawResult(run);
@@ -780,6 +801,168 @@ function copyButton(read) {
   });
 }
 
+// ---------- editing ----------
+/** The open form; made anew for each thing that is edited. */
+let editor = null;
+
+/** An edit that was not accepted, in words. */
+function explainEdit(result) {
+  const { error, problems } = result.data || {};
+  if (error === 'file_changed') return 'The file was changed in another place just now. Look at it, then save again.';
+  if (error === 'undo_gone') return 'This can no longer be undone.';
+  if (!Array.isArray(problems) || !problems.length) return explain(result);
+  return problems.map((problem) => {
+    const text = problem.replace('pipelines/' + view.pipeline + '.yaml: ', '');
+    return text.charAt(0).toUpperCase() + text.slice(1) + '.';
+  }).join('\n');
+}
+
+/**
+ * Send an edit and take in the project it made.
+ * @param done Runs before anything is drawn.
+ */
+async function sendEdit(url, body, done) {
+  const result = await post(url, body);
+  if (!result.ok) {
+    const changed = Boolean(result.data && result.data.error === 'file_changed');
+    if (changed) await loadProject();
+    return { ok: false, changed: changed, text: explainEdit(result) };
+  }
+  projectCount += 1;
+  project = result.data.project;
+  if (done) done();
+  showSaved(project.undo ? project.undo.label : '');
+  draw();
+  return { ok: true, name: result.data.name };
+}
+
+function pipelinePath(name, tail) { return '/api/pipelines/' + encodeURIComponent(name) + tail; }
+
+function showSaved(text) {
+  if (!text) { without($('saved'), () => { $('saved').hidden = true; }); return; }
+  $('saved-text').textContent = text + '.';
+  $('undo').hidden = !project.undo;
+  $('saved').hidden = false;
+}
+
+async function undo() {
+  if (!project.undo) return;
+  const label = project.undo.label;
+  const before = new Set(project.pipelines.map((item) => item.name));
+  const result = await sendEdit('/api/edits/' + project.undo.id + '/undo', {});
+  if (!result.ok) { notify(result.text); return; }
+  showSaved('Undone: ' + label);
+  const back = project.pipelines.find((item) => !before.has(item.name));
+  if (back) go('pipeline=' + encodeURIComponent(back.name));
+  else if (!view.runId && !findPipeline(view.pipeline)) goFirst();
+}
+
+function goFirst() {
+  const [first] = project.pipelines;
+  if (first) go('pipeline=' + encodeURIComponent(first.name));
+  else { history.replaceState(null, '', location.pathname); show(newView('', '')); }
+}
+
+/** Leave a run for its pipeline as it is now, with this step open. */
+function editStep(id) {
+  go('pipeline=' + encodeURIComponent(view.pipeline));
+  pick(id);
+}
+
+function addStep() {
+  const { steps } = findPipeline(view.pipeline);
+  const at = steps.find((step) => step.id === view.picked) || (view.picked === INPUT ? null : steps[steps.length - 1]);
+  view.after = at ? at.id : null;
+  pick(NEW_STEP);
+}
+
+function editAgent(agent, skill) {
+  if (view.picked !== AGENT) view.from = view.picked;
+  Object.assign(view, { agent: agent, skill: skill || '', picked: AGENT });
+  draw();
+  $('insp-body').scrollTop = 0;
+  $('insp-title').focus({ preventScroll: true });
+}
+
+function makeEditor(target) {
+  const name = view.pipeline;
+  const common = { pipeline: name, project: () => project, onInput: schedule };
+  const change = (body, done) => sendEdit(pipelinePath(name, '/change'), { version: project.versions[name], change: body }, done);
+  if (target === AGENT) {
+    return agentForm({
+      ...common, agent: view.agent, skill: view.skill, send: sendEdit, open: editAgent,
+      back: () => { if (view.skill) editAgent(view.agent); else pick(view.from); },
+    });
+  }
+  if (target === SETTINGS) {
+    return settingsForm({
+      ...common,
+      change: change,
+      copy: async () => {
+        const result = await sendEdit('/api/pipelines', { copyOf: name });
+        if (result.ok) { go('pipeline=' + encodeURIComponent(result.name)); pick(SETTINGS); }
+        return result;
+      },
+      remove: () => sendEdit(pipelinePath(name, '/delete'), { version: project.versions[name] }, goFirst),
+    });
+  }
+  return stepForm({ ...common, id: target, after: view.after, change: change, pick: pick, editAgent: editAgent });
+}
+
+function drawEditor(target) {
+  $('editor').hidden = !target;
+  if (!target) { editor = null; return; }
+  const key = JSON.stringify([view.pipeline, target, target === AGENT && [view.agent, view.skill], target === NEW_STEP && view.after]);
+  if (!editor || editor.id !== key) {
+    editor = makeEditor(target);
+    editor.id = key;
+    const { node } = editor;
+    without($('editor'), () => $('editor').replaceChildren(node));
+  } else editor.sync();
+}
+
+/** Files that cannot be taken in, so that what runs is older than what is on disk. */
+function drawBroken() {
+  const problems = (project && project.problems) || [];
+  $('broken').hidden = !problems.length;
+  const more = problems.length > 1 ? ' (and ' + (problems.length - 1) + ' more)' : '';
+  setText($('broken'), problems.length ? 'A changed file has a problem, so the last working version is used. ' + problems[0] + more : '');
+}
+
+function toggleNew(open) {
+  $('new-pipeline').hidden = !open;
+  $('add-pipeline').hidden = open;
+  $('add-pipeline').setAttribute('aria-expanded', String(open));
+  $('new-error').textContent = '';
+  (open ? $('new-name') : $('add-pipeline')).focus();
+}
+$('add-pipeline').addEventListener('click', () => toggleNew(true));
+$('new-cancel').addEventListener('click', () => toggleNew(false));
+$('new-pipeline').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  once($('new-create'), async () => {
+    const name = slug($('new-name').value);
+    if (!name) { $('new-error').textContent = 'Type a name first.'; $('new-name').focus(); return; }
+    const result = await sendEdit('/api/pipelines', { name: name });
+    if (!result.ok) { $('new-error').textContent = result.text; return; }
+    $('new-name').value = '';
+    toggleNew(false);
+    go('pipeline=' + encodeURIComponent(name));
+    pick(SETTINGS);
+  });
+});
+$('undo').addEventListener('click', () => once($('undo'), undo));
+$('saved-close').addEventListener('click', () => showSaved(''));
+$('edit-pipeline').addEventListener('click', () => {
+  const id = view.picked;
+  go('pipeline=' + encodeURIComponent(view.pipeline));
+  const steps = findPipeline(view.pipeline).steps;
+  pick(steps.some((step) => step.id === id) ? id : steps[0].id);
+});
+$('add-step').addEventListener('click', addStep);
+$('open-settings').addEventListener('click', () => pick(SETTINGS));
+window.addEventListener('beforeunload', (ev) => { if (countDrafts('')) ev.preventDefault(); });
+
 // ---------- selected step ----------
 const TABS = [['output', 'Output'], ['setup', 'Instructions'], ['input', 'Input'], ['activity', 'Activity']];
 
@@ -848,6 +1031,12 @@ function makeTabs(panes) {
 function makeSetup(definition) {
   const agent = project && project.agents.find((item) => item.name === definition.agent);
   const nodes = [];
+  const now = findPipeline(view.pipeline);
+  if (now && now.steps.some((step) => step.id === definition.id)) {
+    const row = el('div', 'actions');
+    row.append(button('btn', 'Edit this step', () => editStep(definition.id)), el('span', 'hint', 'Counts for new runs. This one stays as it is.'));
+    nodes.push(row);
+  }
   const work = makeText(LONG_TEXT);
   work.set(definition.input);
   const titles = { ask: 'What it is asked', skill: 'Its task, with the skill ' + definition.name, workflow: 'What goes into the workflow ' + definition.name };

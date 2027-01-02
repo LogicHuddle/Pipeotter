@@ -82,7 +82,9 @@ my-project/
   data/                     your runs and their files, made on the first start
 ```
 
-Edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
+**On the page:** click a card to change that step, or use **Add step**, **Settings** and **New pipeline**. Every change is checked before it is saved to these files, your comments in them stay, and **Undo** takes back the last changes until Pipeotter stops. **Edit this agent** changes an agent for every pipeline that uses it. The page never changes code.
+
+**In an editor:** edit an `AGENT.md` to change how an agent works. To add an agent or a pipeline:
 
 ```sh
 npx pipeotter new agent editor
@@ -95,7 +97,9 @@ Each command makes a file with example text and prints where it is. Open the fil
 npx pipeotter validate
 ```
 
-`validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it starts again by itself when you save a change. Save between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
+`validate` finds mistakes, such as a misspelled agent, before you spend anything. While `dev` is open, it takes in changed pipelines, `AGENT.md` and `SKILL.md` files by itself. A run that has started keeps its steps. If a file has a mistake, the page says so and goes on with the last version that worked.
+
+After a change to code or settings, `dev` starts again. Save those between runs: if a step is working at that moment, its last question to Claude is asked, and paid for, again.
 
 ### The pipeline file
 

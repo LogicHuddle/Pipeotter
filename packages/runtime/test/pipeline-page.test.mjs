@@ -43,7 +43,7 @@ test('the page and its scripts load nothing from another website', async () => {
 
 test('the page tells how to make the first pipeline', () => {
   const text = html.replace(/<[^>]+>/g, '');
-  assert.ok(text.includes('No pipelines yet. Create one with: pipeotter new pipeline my-pipeline'));
+  assert.ok(text.includes('No pipelines yet. Press New pipeline to make the first one.'));
 });
 
 test('every icon a step may use has a drawing', () => {

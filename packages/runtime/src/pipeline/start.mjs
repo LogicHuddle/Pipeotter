@@ -6,6 +6,7 @@ import { createPulse } from '../http/pulse.mjs';
 import { sendError } from '../http/server.mjs';
 import { createLogger } from '../log.mjs';
 import { boundAddress, closeServer, listen, resolveDrivers, start } from '../start.mjs';
+import { createLiveProject } from './live.mjs';
 import { loadProject } from './load.mjs';
 import { lockProject } from './lock.mjs';
 import { createPipelineRunner } from './runner.mjs';
@@ -26,7 +27,7 @@ import { openPipelineStore } from './store.mjs';
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {boolean} [options.requireIdle] Refuse a project with unfinished pipeline
  *   runs, which would otherwise be taken up again.
- * @returns {Promise<{ url: string | null, app: import('express').Express, project: import('./load.mjs').Project, runner: ReturnType<typeof createPipelineRunner>, stop: () => Promise<void> }>}
+ * @returns {Promise<{ url: string | null, app: import('express').Express, project: import('./load.mjs').Project, runner: ReturnType<typeof createPipelineRunner>, reload: () => Promise<void>, stop: () => Promise<void> }>}
  */
 export async function startProject({
   dir = process.cwd(),
@@ -51,12 +52,15 @@ export async function startProject({
   let store = null;
   /** @type {ReturnType<typeof createPipelineRunner> | null} */
   let runner = null;
+  /** @type {ReturnType<typeof createLiveProject> | null} */
+  let live = null;
   /** @type {import('node:http').Server | null} */
   let server = null;
 
   /** Attempt every close, then report the first that failed. */
   async function shutDown() {
     const closers = [
+      () => live?.close(),
       () => server && closeServer(server),
       () => runner?.stop(),
       ...[...agents.values()].map((agent) => agent.stop),
@@ -102,21 +106,21 @@ export async function startProject({
       );
     }
 
-    for (const name of project.agents.keys()) {
+    /** @param {string} name */
+    const startAgent = async (name) => {
       const home = path.join(data, 'agents', name);
-      agents.set(
-        name,
-        await start({
-          dir: path.join(project.dir, 'agents', name),
-          drivers: driverList,
-          // Both: a loaded agent config already names a database inside the agent folder.
-          config: { benchDir: path.join(home, 'bench'), storePath: path.join(home, 'pipeotter.db') },
-          listen: false,
-          env,
-        }),
-      );
-    }
-    // The runner follows the agents it is given here, so the map has to be full.
+      const agent = await start({
+        dir: path.join(project.dir, 'agents', name),
+        drivers: driverList,
+        // Both: a loaded agent config already names a database inside the agent folder.
+        config: { benchDir: path.join(home, 'bench'), storePath: path.join(home, 'pipeotter.db') },
+        listen: false,
+        env,
+      });
+      agents.set(name, agent);
+      runner?.follow(agent);
+    };
+    for (const name of project.agents.keys()) await startAgent(name);
     const log = createLogger();
     runner = createPipelineRunner({ agents, store, log });
 
@@ -125,13 +129,14 @@ export async function startProject({
     runner.on('update', (run) => pulse.send({ type: 'pipeline', runId: run.id, run }));
     runner.on('event', (event) => pulse.send({ type: 'step', ...event }));
 
-    app.use(createProjectServer({ project, agents, runner, pulse, log }));
+    live = createLiveProject({ project, agents, startAgent, env, onChange: () => pulse.send({ type: 'project' }) });
+    app.use(createProjectServer({ project, live, agents, runner, pulse, log }));
     ready = true;
     runner.resume();
 
     const address = server?.address();
     const url = address && typeof address === 'object' ? `http://${host}:${address.port}` : null;
-    return { url, app, project, runner, stop };
+    return { url, app, project, runner, reload: live.reload, stop };
   } catch (err) {
     await stop().catch(() => {});
     throw err;

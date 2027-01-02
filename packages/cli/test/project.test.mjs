@@ -379,7 +379,7 @@ test('start serves the project; a second one is refused in one line', async (t) 
   assert.equal(server.out.code, 0, server.out.stderr);
 });
 
-test('dev restarts when a pipeline is fixed, and not for data', async (t) => {
+test('dev takes in changed text, restarts for code and settings, and not for data', async (t) => {
   const dir = await project({ 'pipelines/reel-script.yaml': 'name: reel-script\n' });
   const dev = await launch(t, ['dev', '--dir', dir]);
   await dev.saw('needs at least one step');
@@ -387,6 +387,16 @@ test('dev restarts when a pipeline is fixed, and not for data', async (t) => {
 
   await put(dir, 'pipelines/reel-script.yaml', REEL);
   await dev.saw('listening on');
+
+  const url = dev.out.stdout.match(/http:\S+/)?.[0];
+  await put(dir, 'pipelines/second.yaml', REEL.replace('name: reel-script', 'name: second'));
+  await put(dir, 'agents/writer/AGENT.md', `${agentFile('writer')}You rhyme.\n`);
+  for (let i = 0; ; i += 1) {
+    const { pipelines, agents } = await (await fetch(`${url}/api/project`)).json();
+    if (pipelines.length === 2 && JSON.stringify(agents).includes('You rhyme.')) break;
+    assert.ok(i < 100, 'the changes were not taken in');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 
   await put(dir, 'data/agents/writer/bench/note.txt', 'made by a run');
   await new Promise((resolve) => setTimeout(resolve, 1500));

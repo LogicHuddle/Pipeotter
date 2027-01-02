@@ -2,15 +2,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isCollection, parseDocument, visit } from 'yaml';
-import { loadAgent } from '../loader/index.mjs';
+import { disk, versionOf } from '../loader/disk.mjs';
+import { loadAgent, rereadAgent } from '../loader/index.mjs';
 import { validateAgent } from '../loader/validate.mjs';
 import { STEP_ICONS } from './page/icons.js';
 import { findRefs } from './template.mjs';
 
-const NAME = /^[a-z][a-z0-9-]{0,63}$/;
+export const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const INPUT_NAME = /^[A-Za-z0-9_-]+$/;
 const PIPELINE_KEYS = ['name', 'description', 'input', 'steps', 'output'];
-const LOOK_KEYS = ['stage', 'icon', 'summary'];
+export const LOOK_KEYS = ['stage', 'icon', 'summary'];
 const STEP_KEYS = ['id', 'agent', 'ask', 'skill', 'task', 'workflow', 'input', 'files', ...LOOK_KEYS];
 const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
 
@@ -45,6 +46,8 @@ const KINDS = /** @type {const} */ (['ask', 'skill', 'workflow']);
  * @property {{ host: string, port: number }} config
  * @property {Map<string, Agent>} agents
  * @property {Map<string, Pipeline>} pipelines Only those without problems.
+ * @property {Map<string, { file: string, version: string }>} sources The file of each
+ *   pipeline, from the project folder, and the state in which it was read.
  * @property {string[]} problems
  * @property {string[]} warnings
  */
@@ -71,11 +74,11 @@ function isText(value) {
 /**
  * @param {Project} project
  * @param {'agents' | 'pipelines'} folder
- * @returns {Promise<import('node:fs').Dirent[]>}
+ * @param {import('../loader/disk.mjs').Disk} from
  */
-async function entries(project, folder) {
+async function entries(project, folder, from) {
   try {
-    const found = await fs.readdir(path.join(project.dir, folder), { withFileTypes: true });
+    const found = await from.list(path.join(project.dir, folder));
     return found.sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') {
@@ -179,14 +182,19 @@ function hasSchedules(agent) {
 
 /**
  * @param {Project} project
+ * @param {import('../loader/disk.mjs').Disk} from
+ * @param {Map<string, Agent>} [running]
  */
-async function loadAgents(project) {
-  for (const entry of await entries(project, 'agents')) {
+async function loadAgents(project, from, running) {
+  for (const entry of await entries(project, 'agents', from)) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const prefix = `agents/${entry.name}: `;
     if (!NAME.test(entry.name)) project.problems.push(`${prefix}name must match ${NAME}`);
     try {
-      const agent = await loadAgent(path.join(project.dir, 'agents', entry.name));
+      const known = running?.get(entry.name);
+      const agent = known
+        ? await rereadAgent(known, from)
+        : await loadAgent(path.join(project.dir, 'agents', entry.name), from);
       project.agents.set(entry.name, agent);
       // Without a readable AGENT.md, validation would only repeat that in other words.
       const unread = agent.problems.some((problem) => problem.startsWith('AGENT.md'));
@@ -442,11 +450,12 @@ function parseYaml(text, report) {
 
 /**
  * @param {Project} project
+ * @param {import('../loader/disk.mjs').Disk} from
  */
-async function loadPipelines(project) {
+async function loadPipelines(project, from) {
   /** @type {Set<string>} */
   const seen = new Set();
-  for (const entry of await entries(project, 'pipelines')) {
+  for (const entry of await entries(project, 'pipelines', from)) {
     const match = /^(.+)\.ya?ml$/.exec(entry.name);
     if (!match || entry.isDirectory() || entry.name.startsWith('.')) continue;
     const [, name] = match;
@@ -462,7 +471,8 @@ async function loadPipelines(project) {
     /** @type {Pipeline | null} */
     let pipeline = null;
     try {
-      const text = await fs.readFile(path.join(project.dir, 'pipelines', entry.name), 'utf8');
+      const text = await from.read(path.join(project.dir, 'pipelines', entry.name));
+      project.sources.set(name, { file: `pipelines/${entry.name}`, version: versionOf(text) });
       const parsed = parseYaml(text, report);
       if (parsed) pipeline = readPipeline(parsed.value, name, project, report);
     } catch (err) {
@@ -478,10 +488,11 @@ async function loadPipelines(project) {
 /**
  * Load a project folder. Content problems are collected on `problems` and do not throw.
  * @param {string} dir
- * @param {{ env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, from?: import('../loader/disk.mjs').Disk, running?: Map<string, Agent> }} [options]
+ *   `running` agents keep their code: only their text is read again.
  * @returns {Promise<Project>}
  */
-export async function loadProject(dir, { env = process.env } = {}) {
+export async function loadProject(dir, { env = process.env, from = disk, running } = {}) {
   const resolved = path.resolve(dir);
   /** @type {string[]} */
   const problems = [];
@@ -492,6 +503,7 @@ export async function loadProject(dir, { env = process.env } = {}) {
     config: await loadProjectConfig(resolved, problems, env),
     agents: new Map(),
     pipelines: new Map(),
+    sources: new Map(),
     problems,
     warnings: [],
   };
@@ -501,7 +513,7 @@ export async function loadProject(dir, { env = process.env } = {}) {
         + 'a single agent (remove pipelines/) or a project (move the agent into agents/<name>/)',
     );
   }
-  await loadAgents(project);
-  await loadPipelines(project);
+  await loadAgents(project, from, running);
+  await loadPipelines(project, from);
   return project;
 }

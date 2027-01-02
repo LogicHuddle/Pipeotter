@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { z } from 'zod';
 import { isGone, listFiles } from '../bench/archive.mjs';
 import { parseLimit, sendError } from '../http/server.mjs';
 
@@ -15,24 +16,76 @@ const INLINE = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.webm
 /** Status of the errors the pipeline runner throws, by their code. */
 const RUNNER_ERRORS = { invalid_input: 400, unknown_run: 404, not_failed: 409, not_waiting: 409, stale_question: 409 };
 
+/** The same for the errors of edits. */
+const EDIT_ERRORS = {
+  not_valid: 400, unknown_pipeline: 404, unknown_step: 404, unknown_agent: 404, unknown_skill: 404,
+  file_changed: 409, name_taken: 409, edit_by_hand: 409, not_writable: 409, undo_gone: 409, stopping: 503,
+};
+
 /** @param {unknown} value */
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** @param {import('./load.mjs').Project} project */
-function describe(project) {
+/**
+ * @param {import('./load.mjs').Project} project
+ * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} live
+ */
+function describe(project, live) {
   return {
     name: project.name,
     agents: [...project.agents].map(([name, agent]) => ({
       name,
       about: agent.identity,
+      version: agent.version,
       model: String(agent.meta.brains.maker),
-      skills: [...agent.skills.values()].map((skill) => ({ name: skill.name, description: skill.description })),
+      skills: [...agent.skills.values()].map(({ name: id, description, body, version }) => ({ name: id, description, about: body, version })),
       workflows: [...agent.workflows].map(([id, { meta }]) => ({ name: id, description: meta.description ?? '' })),
     })),
     pipelines: [...project.pipelines.values()],
+    versions: Object.fromEntries([...project.pipelines.keys()].map((name) => [name, project.sources.get(name)?.version])),
+    problems: live.problems,
+    undo: live.newest,
   };
+}
+
+const text = z.string();
+const CHANGE = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('info'),
+    description: text.optional(),
+    output: text.optional(),
+    input: z.array(z.strictObject({ name: text, label: text, was: text.optional() })).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('step'),
+    id: text.nullable(),
+    after: text.nullable().optional(),
+    step: z.strictObject({
+      id: text,
+      agent: text,
+      kind: z.enum(['ask', 'skill', 'workflow']),
+      name: text.nullable().optional(),
+      input: z.unknown(),
+      files: z.array(text).optional(),
+      stage: text.optional(),
+      icon: text.optional(),
+      summary: text.optional(),
+    }),
+  }),
+  z.strictObject({ type: z.literal('copy-step'), id: text }),
+  z.strictObject({ type: z.literal('remove-step'), id: text }),
+]);
+
+/**
+ * @param {unknown} value
+ * @returns {import('./edit-text.mjs').Change}
+ */
+function readChange(value) {
+  const read = CHANGE.safeParse(value);
+  if (read.success) return /** @type {*} */ (read.data);
+  const [issue] = read.error.issues;
+  throw Object.assign(new Error(`change.${issue.path.join('.')}: ${issue.message}`), { code: 'not_valid' });
 }
 
 /** @param {import('express').Response} res */
@@ -46,13 +99,14 @@ function sendExpired(res) {
  * being JSON, which a page of another website cannot send here.
  * @param {object} options
  * @param {import('./load.mjs').Project} options.project
+ * @param {ReturnType<typeof import('./live.mjs').createLiveProject>} options.live
  * @param {Map<string, import('./runner.mjs').RunningAgent>} options.agents
  * @param {ReturnType<typeof import('./runner.mjs').createPipelineRunner>} options.runner
  * @param {{ handler: (req: import('express').Request, res: import('express').Response) => void }} options.pulse
  * @param {import('../store/runs.mjs').Logger} [options.log]
  * @returns {import('express').Express}
  */
-export function createProjectServer({ project, agents, runner, pulse, log }) {
+export function createProjectServer({ project, live, agents, runner, pulse, log }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -121,7 +175,71 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
   app.use('/page', express.static(PAGE_DIR, { index: false, redirect: false }));
 
   app.get('/api/project', (_req, res) => {
-    res.status(200).json(describe(project));
+    res.status(200).json(describe(project, live));
+  });
+
+  /**
+   * @param {import('express').Request} req
+   * @param {string[]} names
+   * @returns {string[]} The values of these keys of the body, which must be text.
+   */
+  function texts(req, ...names) {
+    return names.map((name) => {
+      const value = req.body?.[name];
+      if (typeof value !== 'string') throw Object.assign(new Error(`${name} must be text`), { code: 'not_valid' });
+      return value;
+    });
+  }
+
+  /**
+   * @param {import('express').Response} res
+   * @param {object} [more]
+   */
+  function sendEdited(res, more) {
+    res.status(200).json({ ok: true, ...more, project: describe(project, live) });
+  }
+
+  app.post('/api/pipelines', async (req, res) => {
+    const { name = null, copyOf } = req.body ?? {};
+    if (copyOf !== undefined) texts(req, 'copyOf');
+    const made = await live.addPipeline(name, copyOf);
+    sendEdited(res, { name: made.name });
+  });
+
+  app.post('/api/pipelines/:name/change', async (req, res) => {
+    const [version] = texts(req, 'version');
+    const change = readChange(req.body.change);
+    await live.changePipeline(req.params.name, version, change);
+    sendEdited(res);
+  });
+
+  app.post('/api/pipelines/:name/delete', async (req, res) => {
+    const [version] = texts(req, 'version');
+    await live.removePipeline(req.params.name, version);
+    sendEdited(res);
+  });
+
+  app.post('/api/agents', async (req, res) => {
+    const [name, text] = texts(req, 'name', 'text');
+    await live.addAgent(name, text);
+    sendEdited(res);
+  });
+
+  app.post('/api/agents/:name/text', async (req, res) => {
+    const [version, text] = texts(req, 'version', 'text');
+    await live.changeText(req.params.name, null, version, text);
+    sendEdited(res);
+  });
+
+  app.post('/api/agents/:name/skills/:skill/text', async (req, res) => {
+    const [version, text] = texts(req, 'version', 'text');
+    await live.changeText(req.params.name, req.params.skill, version, text);
+    sendEdited(res);
+  });
+
+  app.post('/api/edits/:id/undo', async (req, res) => {
+    await live.undo(req.params.id);
+    sendEdited(res);
   });
 
   app.post('/api/pipelines/:name/runs', (req, res) => {
@@ -244,6 +362,10 @@ export function createProjectServer({ project, agents, runner, pulse, log }) {
     }
     // An agent that stopped waiting just now says so only in the message.
     const code = err?.message === 'not_waiting' ? 'not_waiting' : err?.code;
+    if (Object.hasOwn(EDIT_ERRORS, code)) {
+      res.status(EDIT_ERRORS[code]).json({ error: code, message: err.message, problems: err.problems ?? [err.message] });
+      return;
+    }
     if (Object.hasOwn(RUNNER_ERRORS, code)) {
       sendError(res, RUNNER_ERRORS[code], code, err.message);
       return;

@@ -184,6 +184,7 @@ test('serves the page and describes the project', async (t) => {
   assert.deepEqual(body.agents[1], {
     name: 'writer',
     about: '# Who you are\nYou are writer.',
+    version: body.agents[1].version,
     model: 'claude-code/sonnet',
     skills: [],
     workflows: [],
